@@ -16,7 +16,8 @@ use crate::tenants;
 
 const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
 const SCHEMA_V2: &str = include_str!("../migrations/0002.sql");
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_V3: &str = include_str!("../migrations/0003.sql");
+const SCHEMA_VERSION: i64 = 3;
 
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,8 @@ pub struct Domain {
     pub verified_at: Option<i64>,
     /// When the helper last attempted verification.
     pub checked_at: Option<i64>,
+    /// When re-validation started failing (advisory).
+    pub failed_at: Option<i64>,
 }
 
 /// A tenant to insert.
@@ -141,6 +144,10 @@ impl Store {
         }
         if version == 1 {
             self.conn.execute_batch(SCHEMA_V2)?;
+            version = 2;
+        }
+        if version == 2 {
+            self.conn.execute_batch(SCHEMA_V3)?;
         }
         self.schema_version()
     }
@@ -357,7 +364,7 @@ impl Store {
     /// Every hostname binding, ordered by host.
     pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at
+            "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at, failed_at
                FROM domains ORDER BY host",
         )?;
         let rows = statement.query_map([], |row| {
@@ -368,6 +375,7 @@ impl Store {
                 status: row.get(3)?,
                 verified_at: row.get(4)?,
                 checked_at: row.get(5)?,
+                failed_at: row.get(6)?,
             })
         })?;
         let mut domains = Vec::new();
@@ -382,7 +390,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at
+                "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at, failed_at
                    FROM domains WHERE host = ?1",
                 params![host],
                 |row| {
@@ -393,6 +401,7 @@ impl Store {
                         status: row.get(3)?,
                         verified_at: row.get(4)?,
                         checked_at: row.get(5)?,
+                        failed_at: row.get(6)?,
                     })
                 },
             )
@@ -403,7 +412,20 @@ impl Store {
     pub fn mark_verified(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE domains
-                SET verify_status = 'verified', verified_at = ?2, checked_at = ?2
+                SET verify_status = 'verified', verified_at = ?2, checked_at = ?2,
+                    failed_at = NULL
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
+    }
+
+    /// Record a re-validation failure inside the grace window.
+    pub fn mark_failing(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'failing', checked_at = ?2,
+                    failed_at = COALESCE(failed_at, ?2)
               WHERE host = ?1",
             params![host, now],
         )?;
@@ -414,7 +436,8 @@ impl Store {
     pub fn mark_checked(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE domains
-                SET verify_status = 'pending', verified_at = NULL, checked_at = ?2
+                SET verify_status = 'pending', verified_at = NULL, checked_at = ?2,
+                    failed_at = NULL
               WHERE host = ?1",
             params![host, now],
         )?;
@@ -472,19 +495,19 @@ mod tests {
     #[test]
     fn schema_is_applied_once() {
         let mut store = open("schema");
-        assert_eq!(store.schema_version().unwrap(), 2);
-        assert_eq!(store.migrate().unwrap(), 2);
+        assert_eq!(store.schema_version().unwrap(), 3);
+        assert_eq!(store.migrate().unwrap(), 3);
     }
 
     #[test]
-    fn v1_database_migrates_to_v2() {
+    fn v1_database_migrates_to_v3() {
         let path = temp_db("migrate-v1");
         {
             let connection = rusqlite::Connection::open(&path).unwrap();
             connection.execute_batch(SCHEMA_V1).unwrap();
         }
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.migrate().unwrap(), 2);
+        assert_eq!(store.migrate().unwrap(), 3);
         let tenant = store
             .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
@@ -683,6 +706,27 @@ mod tests {
             .unwrap();
         assert_eq!(store.remove_domains_for(tenant.id).unwrap(), 2);
         assert!(store.domains().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failing_state_is_recorded_and_cleared() {
+        let mut store = open("failing-state");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
+        store.mark_verified("shop.example.com", 10).unwrap();
+        store.mark_failing("shop.example.com", 20).unwrap();
+        let domain = store.domain("shop.example.com").unwrap().unwrap();
+        assert_eq!(domain.status, "failing");
+        assert_eq!(domain.verified_at, Some(10));
+        assert_eq!(domain.failed_at, Some(20));
+        store.mark_verified("shop.example.com", 30).unwrap();
+        let domain = store.domain("shop.example.com").unwrap().unwrap();
+        assert_eq!(domain.status, "verified");
+        assert_eq!(domain.failed_at, None);
     }
 
     #[test]

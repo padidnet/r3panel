@@ -258,8 +258,12 @@ the record no longer matches, the host enters a grace window of
 `domain_reverify_grace_hours` (default 24): routing continues while the helper
 retries, so a transient resolver failure cannot take a site offline. Only a
 sustained failure removes the proof; the host then leaves the map and answers
-`421`. A successful re-validation refreshes the timestamp and clears the
-failure.
+`421`. A successful re-validation refreshes the timestamp and clears the failure.
+
+`domain list` surfaces three display states: `pending` (not routed), `verified`,
+and `failing` (re-validation failed, routing continues through the grace
+window). The status lives in the panel database for operators; routing decisions
+still come from the root proof store, so a forged status cannot route a host.
 
 Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a

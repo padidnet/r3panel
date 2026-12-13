@@ -315,13 +315,22 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("list") => {
             for domain in store.domains()? {
-                if domain.status == "verified" {
-                    println!("{} tenant={} verified", domain.host, domain.tenant_id);
-                } else {
-                    println!(
-                        "{} tenant={} pending token={}",
-                        domain.host, domain.tenant_id, domain.token
-                    );
+                match domain.status.as_str() {
+                    "verified" => {
+                        println!("{} tenant={} verified", domain.host, domain.tenant_id);
+                    }
+                    "failing" => {
+                        println!(
+                            "{} tenant={} failing (routing continues during grace)",
+                            domain.host, domain.tenant_id
+                        );
+                    }
+                    _ => {
+                        println!(
+                            "{} tenant={} pending token={}",
+                            domain.host, domain.tenant_id, domain.token
+                        );
+                    }
                 }
             }
             Ok(())

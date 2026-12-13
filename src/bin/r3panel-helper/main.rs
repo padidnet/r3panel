@@ -496,6 +496,9 @@ fn verify_domains(
                             domain.host
                         );
                     } else {
+                        store
+                            .mark_failing(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
                         eprintln!(
                             "revalidation failed for {}; {}s of grace remaining",
                             domain.host,

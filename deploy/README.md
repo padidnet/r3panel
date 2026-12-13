@@ -174,6 +174,20 @@ A-label (`xn--bcher-kva.example`); the TXT record is at
 `_r3panel.xn--bcher-kva.example`. Clients must send the A-label in `Host` and
 SNI, which browsers do automatically.
 
+### Status
+
+`r3panel domain list` shows one of three states:
+
+| Status | Meaning | Routing |
+|---|---|---|
+| `pending` | not verified (or re-validation revoked) | `421` |
+| `verified` | proof is current | routed |
+| `failing` | re-validation failed, inside the grace window | still routed; fix the TXT before grace expires |
+
+`failing` is a display state in the panel database. Routing is always decided
+from the root-owned proof store, so editing the status column cannot route or
+de-route a host.
+
 ### Notes
 
 - Use the exact token printed by `domain add`; one TXT record, no extra quotes

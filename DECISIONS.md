@@ -283,3 +283,13 @@ input is converted with the audited `idna` crate and stored as an A-label; that
 is what `Host` and SNI carry, so no decoding is needed in the router. Rejected:
 wildcards in arbitrary positions (ambiguous matching), `*.com` (a whole TLD),
 requiring users to type punycode, hand-rolled punycode conversion.
+
+## ADR-039 — Verification status is a display surface, not policy
+
+The panel database carries `pending`, `verified` and `failing` for operators.
+`failing` means re-validation failed but the grace window is still open, so the
+host keeps routing. The map is rendered from the root-owned proof store, which
+means a forged status can neither route an unverified host nor de-route a
+verified one. Rejected: deriving status only from journal logs (invisible),
+letting the display column drive routing (forgeable), a separate status daemon
+(needless moving part).

@@ -241,6 +241,9 @@ fn failed_revalidation_keeps_routing_within_grace() {
         .unwrap()
         .expect("entry kept during grace");
     assert!(entry.failed_at.is_some());
+    let domain = fixture.store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.status, "failing");
+    assert!(domain.failed_at.is_some());
     let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
     assert!(map.contains("shop.example.com"));
 }
