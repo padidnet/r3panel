@@ -44,3 +44,12 @@ Binary: `v0.1.0-rc.3` static musl, installed from the GitHub release.
 - TLS (out of core scope).
 - Panel web API (`r3panel serve` not implemented yet).
 - aarch64 (built by CI, not run here).
+
+## Host state after the rehearsal
+
+- `nginx.service` enabled and listening on `:80` with the r3panel includes.
+- `caddy.service` disabled; it held `:80`/`:443` before. The previous nginx
+  configuration is backed up at
+  `/root/r3panel-rehearsal/nginx-backup/etc-nginx.tgz`.
+- `r3panel-queue.path` and `r3panel-helper.timer` enabled; no tenant timers.
+- Panel database empty, queue empty, generated map contains only defaults.
