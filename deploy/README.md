@@ -10,9 +10,11 @@ groupadd --system r3panel-web
 useradd --system --no-create-home --home-dir /nonexistent \
     --shell /usr/sbin/nologin --gid r3panel-web r3panel
 usermod -aG r3panel-web www-data        # the nginx worker
-install -d -m 0750 /var/lib/r3panel /etc/nginx/r3panel /etc/r3panel
+install -d -m 0750 /var/lib/r3panel /etc/r3panel /etc/nginx/r3panel
+install -d -m 0750 /etc/nginx/r3panel/generated
 install -d -m 0755 /srv/r3panel
-chown r3panel:r3panel /var/lib/r3panel /etc/nginx/r3panel
+chgrp r3panel-web /etc/nginx/r3panel
+chown r3panel:r3panel-web /var/lib/r3panel /etc/nginx/r3panel/generated
 install -m 0644 deploy/tmpfiles/r3panel.conf /etc/tmpfiles.d/r3panel.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 ```
@@ -35,7 +37,7 @@ Create `/etc/r3panel/r3panel.conf` (mode `0640`):
 state_dir       = /var/lib/r3panel
 tenant_root     = /srv/r3panel
 run_dir         = /run/r3panel
-nginx_map       = /etc/nginx/r3panel/tenants.map
+nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
 
 php_pool_dir    = /etc/php/{version}/fpm/pool.d
@@ -56,7 +58,7 @@ quota_backend   = ext4
 Include the generated map and the static site inside `http {}`:
 
 ```nginx
-include /etc/nginx/r3panel/tenants.map;
+include /etc/nginx/r3panel/generated/*.map;
 include /etc/nginx/r3panel/site.conf;
 ```
 

@@ -306,6 +306,18 @@ impl Store {
         Ok(owner)
     }
 
+    /// Tenant that owns a hostname, if any.
+    pub fn domain_owner(&self, host: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT tenant_id FROM domains WHERE host = ?1",
+                params![host],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Remove every hostname bound to a tenant; returns how many were removed.
     pub fn remove_domains_for(&mut self, tenant_id: i64) -> Result<usize, StoreError> {
         Ok(self.conn.execute(

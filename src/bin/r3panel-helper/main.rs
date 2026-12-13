@@ -321,9 +321,9 @@ fn ensure_run_dir(
 
 fn ensure_tree(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String> {
     let user = names::unix_user(tenant.id);
-    for (path, mode) in [
-        (tenant.root.clone(), "0750"),
-        (format!("{}/tmp", tenant.root), "0700"),
+    for (path, group, mode) in [
+        (tenant.root.clone(), names::WEB_GROUP, "2750"),
+        (format!("{}/tmp", tenant.root), user.as_str(), "0700"),
     ] {
         runner.exec(
             "install",
@@ -332,7 +332,7 @@ fn ensure_tree(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String
                 "-o".into(),
                 user.clone(),
                 "-g".into(),
-                user.clone(),
+                group.into(),
                 "-m".into(),
                 mode.into(),
                 path,

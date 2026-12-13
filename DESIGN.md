@@ -90,7 +90,7 @@ Isolation layers, each enforced by something we do not write:
 
 | Layer | Mechanism |
 |---|---|
-| filesystem | tenant tree owned `r3panel_<id>`, mode `0750` |
+| filesystem | tenant tree owned `r3panel_<id>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner tenant, group `r3panel-web`, `0660` |
 | database | one database, one account, grants scoped to it |
@@ -231,7 +231,7 @@ The split is *static logic* versus *panel data*:
 | File | Owner | Contents |
 |---|---|---|
 | `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
-| `/etc/nginx/r3panel/tenants.map` | panel | only `map` entries: host → root, socket |
+| `/etc/nginx/r3panel/generated/tenants.map` | panel | only `map` entries: host → root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
 | `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per tenant, from a template |
 | `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3_%i` |

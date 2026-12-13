@@ -53,7 +53,7 @@ impl Default for Config {
             state_dir: PathBuf::from("/var/lib/r3panel"),
             tenant_root: PathBuf::from("/srv/r3panel"),
             run_dir: PathBuf::from("/run/r3panel"),
-            nginx_map: PathBuf::from("/etc/nginx/r3panel/tenants.map"),
+            nginx_map: PathBuf::from("/etc/nginx/r3panel/generated/tenants.map"),
             id_base: 30_000,
             php_pool_dir: "/etc/php/{version}/fpm/pool.d".to_string(),
             php_fpm_bin: "php-fpm{version}".to_string(),

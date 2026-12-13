@@ -102,6 +102,16 @@ fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
+    if let Some(parent) = config.nginx_map.parent() {
+        if parent.is_dir() {
+            if let Err(error) = map::write(&config.nginx_map, &map::render(&[], &config)) {
+                eprintln!(
+                    "warning: could not write {}: {error}",
+                    config.nginx_map.display()
+                );
+            }
+        }
+    }
     let queue_dir = config.queue_dir();
     fs::create_dir_all(&queue_dir)?;
     fs::set_permissions(&queue_dir, fs::Permissions::from_mode(0o700))?;
@@ -284,7 +294,12 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             if store.tenant(id)?.is_none() {
                 return Err(format!("tenant {id} does not exist").into());
             }
-            store.add_domain(&host, id)?;
+            match store.add_domain(&host, id) {
+                Ok(()) => {}
+                Err(store::StoreError::DuplicateDomain(_))
+                    if store.domain_owner(&host)? == Some(id) => {}
+                Err(error) => return Err(error.into()),
+            }
             refresh_map(&config, &store)?;
             queue::enqueue(&config.run_dir, id)?;
             println!("domain {host} -> tenant {id}");
