@@ -226,8 +226,10 @@ Ownership is proven before a host is routed:
 
 1. `domain add` stores a random 64-hex token and the binding starts `pending`.
 2. The operator publishes `_r3panel.<host> TXT "r3panel-verify=<token>"`.
-3. The helper queries the record (`dig +short TXT`) and records the proof in a
-   **root-only** database, `/var/lib/r3panel-verified/verified.db` (`0700`).
+3. The helper queries the record (`dig +short TXT`), parses it with a bounded,
+   exact matcher (`src/txt.rs`: chunk concatenation, escapes, size limits), and
+   records the proof in a **root-only** database,
+   `/var/lib/r3panel-verified/verified.db` (`0700`).
 4. The map includes a host only if that store contains the same tenant and
    token. The panel's `verify_status` column is for display; a compromised panel
    can set it, but cannot route the host without DNS proof.

@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod verified;
 
-use r3panel::{config, map, names, plan, queue, quota, store, tenants};
+use r3panel::{config, map, names, plan, queue, quota, store, tenants, txt};
 
 const USAGE: &str = "\
 r3panel-helper <command>
@@ -457,9 +457,7 @@ fn verify_domains(
         let expected = format!("r3panel-verify={}", domain.token);
         let matched =
             match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
-                Ok(Some(output)) => output
-                    .lines()
-                    .any(|line| line.trim().trim_matches('"') == expected),
+                Ok(Some(output)) => txt::txt_matches(&output, &expected),
                 Ok(None) => false,
                 Err(error) => {
                     eprintln!("verify {}: {error}", domain.host);

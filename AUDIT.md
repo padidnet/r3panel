@@ -40,7 +40,7 @@ without a test is a finding, not a note.
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
 | I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
-| I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed` |
+| I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`; `txt::tests`; fuzz target `txt` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 
 ## Trust boundaries
@@ -82,6 +82,7 @@ into a privileged path, that is a finding.
 | Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, DNS proof store |
 | SSRF | Can a target become an arbitrary socket or address? | `map.rs` (targets derived), helper |
 | Target injection | Can data become policy without validation? | `render_checked`, `domains::normalize` |
+| Resolver output abuse | Can a long, malformed or escaped TXT answer bypass or exhaust verification? | `txt.rs` bounds, exact match, fuzz target `txt` |
 | Symlink escape | Can a tenant symlink expose another path? | `disable_symlinks`, rehearsal |
 | TOCTOU | Is a file validated then reopened? | `map::write`, queue `pending`, tree moves |
 | Privilege escalation | Can the panel become root? | units, queue, generated files |
