@@ -50,6 +50,8 @@ impl Verified {
         }
         let conn =
             Connection::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS verified (
@@ -150,6 +152,8 @@ mod tests {
     fn store_upsert_retain_remove() {
         let path = temp("store");
         let mut store = Verified::open(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         let token = "a".repeat(64);
         store
             .upsert("shop.example.com", 30_000, &token, 10)
