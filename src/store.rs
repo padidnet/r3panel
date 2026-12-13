@@ -14,8 +14,9 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 
 use crate::tenants;
 
-const SCHEMA: &str = include_str!("../migrations/0001.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
+const SCHEMA_V2: &str = include_str!("../migrations/0002.sql");
+const SCHEMA_VERSION: i64 = 2;
 
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,11 +131,16 @@ impl Store {
 
     /// Apply the schema if needed and return the resulting version.
     pub fn migrate(&mut self) -> Result<i64, StoreError> {
-        let version = self.schema_version()?;
-        if version == 0 {
-            self.conn.execute_batch(SCHEMA)?;
-        } else if version > SCHEMA_VERSION {
+        let mut version = self.schema_version()?;
+        if version > SCHEMA_VERSION {
             return Err(StoreError::NewerSchema(version));
+        }
+        if version == 0 {
+            self.conn.execute_batch(SCHEMA_V1)?;
+            version = 1;
+        }
+        if version == 1 {
+            self.conn.execute_batch(SCHEMA_V2)?;
         }
         self.schema_version()
     }
@@ -466,8 +472,25 @@ mod tests {
     #[test]
     fn schema_is_applied_once() {
         let mut store = open("schema");
-        assert_eq!(store.schema_version().unwrap(), 1);
-        assert_eq!(store.migrate().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), 2);
+        assert_eq!(store.migrate().unwrap(), 2);
+    }
+
+    #[test]
+    fn v1_database_migrates_to_v2() {
+        let path = temp_db("migrate-v1");
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection.execute_batch(SCHEMA_V1).unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.migrate().unwrap(), 2);
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
     }
 
     #[test]
