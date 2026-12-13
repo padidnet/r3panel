@@ -37,6 +37,19 @@ These are enforced in review and, where possible, by CI.
 - No shell. Process launches use fixed argv arrays.
 - Bound every read: configuration size, line length, path length.
 
+## Naming
+
+- System object names are built only in `names.rs`. No other module may
+  concatenate a database, unit, socket or path name.
+- Pattern: `r3` + purpose + bot id, separator by target (`/`, `_`, `-`/`@`).
+
+## Privilege
+
+- Only `r3-install` runs as root. It takes typed arguments, never paths, never
+  shell input, and reads no network.
+- The panel writes data, never logic: no unit files, no nginx directives, no
+  php-fpm pools.
+
 ## Naming and comments
 
 - Names say what the thing is, not how it is implemented.

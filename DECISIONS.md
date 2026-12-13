@@ -6,22 +6,25 @@ the reason, and what was rejected.
 ## ADR-001 — Rust, single static binary
 
 Rust gives memory safety without a garbage collector, a small runtime footprint
-and a static musl artifact. Rejected: Go (fine, but larger runtime and a weaker
-story for FFI-free SQLite), PHP (the panel would run on the thing it manages).
+and a static musl artifact. Rejected: Go (larger runtime, weaker story for
+FFI-free SQLite), PHP (the panel would run on the thing it manages).
 
-## ADR-002 — Caddy is the only public component
+## ADR-002 — nginx is the edge, not Caddy
 
-Caddy terminates TLS, obtains and renews certificates via ACME, routes by host,
-serves static files and speaks FastCGI (`php_fastcgi`). It replaces nginx *and*
-a separate ACME client. Rejected: nginx + lego (two components, more config),
-panel-terminated TLS (would put public HTTP parsing into our code).
+nginx wins on performance per dollar: lower memory per worker, a mature
+event loop, and the most battle-tested FastCGI implementation available. The
+cost is honest and bounded: nginx has no ACME, so certificates come from a
+separate tool (ADR-014), and reloading requires root, so a small path unit does
+it (ADR-015). Rejected: Caddy (one binary and built-in ACME, but more memory
+and CPU per request), panel-terminated TLS (puts public HTTP parsing into our
+code), Apache (heavier).
 
 ## ADR-003 — The panel has no network listener
 
-The operator API is an HTTP-over-unix-socket interface; Caddy proxies the UI to
-it. With `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any`, the panel
-cannot open a TCP connection. Rejected: a localhost TCP port (reachable by any
-local process, needs extra auth).
+The operator API is HTTP over a unix socket; nginx proxies the UI to it. With
+`RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any`, the panel cannot open
+a TCP connection. Rejected: a localhost TCP port (reachable by any local
+process, needs extra auth).
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
@@ -46,16 +49,16 @@ availability and grants), JSON files (no transactions, no constraints).
 
 ## ADR-007 — No secrets in the panel database
 
-Bot tokens live in tenant config (`0600`). Webhook secrets live in Caddy config
-and the tenant `.env`. Nothing to encrypt, rotate or leak from `state.db`.
-Rejected: encrypted secrets with a local key (same-disk key adds no protection).
+Bot tokens live in tenant config (`0600`). Webhook secrets live in the nginx map
+include and the tenant `.env`. Nothing to encrypt, rotate or leak from
+`state.db`. Rejected: encrypted secrets with a local key (same-disk key adds no
+protection).
 
 ## ADR-008 — Static systemd templates; the panel never authors units
 
 A panel that writes unit files consumed by root is a privilege-escalation path.
 Templates are root-owned and static; per-tenant instances only vary the
-validated instance name. Rejected: generated unit content, a root helper
-daemon.
+validated instance name. Rejected: generated unit content, a root helper daemon.
 
 ## ADR-009 — Quotas via filesystem project quotas
 
@@ -77,11 +80,43 @@ state).
 
 ## ADR-012 — Hand-written CLI, no argument framework
 
-The CLI is ~150 lines of `match`. Rejected: `clap` (large dependency tree for a
-handful of commands).
+The CLI is a `match` over a handful of commands. Rejected: `clap` (large
+dependency tree for a small surface).
 
 ## ADR-013 — No build scripts, minimal dependencies
 
 Ten to twelve direct dependencies, pinned, reviewed. No `build.rs`, no proc
 macros beyond `serde` derives. `cargo-deny` and a dependency-count check run in
 CI.
+
+## ADR-014 — lego for ACME certificates
+
+One wildcard certificate per zone via DNS-01, renewed by a systemd timer. This
+replaces per-tenant certificates and any ACME code in the panel. Rejected:
+certbot (heavier, plugin model), in-panel ACME (public HTTP parsing and
+renewal state in our code), per-host certificates (many server blocks, more
+generated config).
+
+## ADR-015 — The panel writes data, not logic
+
+The panel may write only `/etc/nginx/r3/tenants.map`, a file of `map` entries
+(host → root, socket, secret). The nginx `server` block is static and
+root-owned. A `map` entry cannot execute, load modules or add directives.
+Reloading is a root-owned path unit running `nginx -t` and `nginx -s reload`.
+Rejected: generated server blocks per tenant (arbitrary nginx logic from panel
+data).
+
+## ADR-016 — One small privileged installer
+
+Writing a php-fpm pool means writing a file a root master trusts, so it cannot
+be panel data. `r3-install` is the only privileged code we write: fixed argv,
+typed arguments, no shell, no network, static templates. Rejected: the panel
+running as root (worst), a privileged daemon with a protocol (more surface),
+generated pools by the panel (root-equivalent).
+
+## ADR-017 — Names live in one module
+
+Every system object is `r3` + purpose + bot id, with the separator chosen by
+the target grammar. `src/names.rs` is the only place that builds them; tests
+assert the exact strings. Rejected: formatting names at call sites (drift
+between docs, units, databases and paths).

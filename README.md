@@ -9,11 +9,15 @@ One tenant is three things:
 - one scheduler (`r3-cron@<bot_id>.timer`).
 
 The panel is a **control plane only**. It has no public listener and no
-capabilities. TLS, HTTP parsing, static files and FastCGI are delegated to
-[Caddy][caddy]; sandboxing and scheduling are delegated to systemd; isolation
-between tenants is delegated to the kernel (uid, permissions, sockets).
+capabilities. TLS, HTTP parsing, static files and FastCGI are delegated to [nginx][nginx];
+certificates to [lego][lego]; sandboxing and scheduling to systemd; isolation
+between tenants to the kernel (uid, permissions, sockets).
 
-[caddy]: https://caddyserver.com
+[nginx]: https://nginx.org
+[lego]: https://go-acme.github.io/lego/
+
+Every per-tenant object follows one naming contract (`r3_<bot_id>`,
+`r3-cron@<bot_id>`, `/srv/r3/<bot_id>`), built only in `src/names.rs`.
 
 ## Status
 

@@ -17,6 +17,7 @@
 
 pub mod config;
 pub mod files;
+pub mod names;
 pub mod quota;
 pub mod store;
 pub mod tenants;

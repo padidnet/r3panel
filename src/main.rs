@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use r3panel::{config, quota, store, tenants};
+use r3panel::{config, names, quota, store, tenants};
 
 use std::env;
 use std::error::Error;
@@ -196,7 +196,7 @@ fn add_tenant(
     tenants::validate_php(&php)?;
     quota::validate(quota_mb)?;
 
-    let root = config.tenant_root.join(bot_id);
+    let root = names::tree(&config.tenant_root, bot_id);
     let root = root
         .to_str()
         .ok_or("tenant root is not valid UTF-8")?
@@ -214,9 +214,12 @@ fn add_tenant(
     )?;
 
     println!(
-        "tenant {} uid={} state={} root={}",
-        tenant.bot_id, tenant.uid, tenant.state, tenant.root
+        "tenant {} uid={} state={}",
+        tenant.bot_id, tenant.uid, tenant.state
     );
+    println!("  tree   {}", tenant.root);
+    println!("  db     {}", names::database(&tenant.bot_id));
+    println!("  timer  {}", names::cron_timer(&tenant.bot_id));
     Ok(())
 }
 
