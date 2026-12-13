@@ -186,6 +186,7 @@ that tenant's database. That is the isolation boundary.
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |
+| Wildcard TLS private key compromise | high | root-only key (`0600` in a `0700` directory), narrow SANs, never in tenant trees or backups |
 | Disk theft | low | LUKS if required; no app-level secret encryption |
 
 ## Deliberate omissions

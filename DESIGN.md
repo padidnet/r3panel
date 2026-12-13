@@ -279,6 +279,13 @@ TLS is optional: if the operator supplies a certificate include, nginx serves
 `:443`; otherwise the tenant is plain HTTP. The core never issues, stores or
 renews certificates.
 
+Wildcard bindings need wildcard certificates, and a wildcard covers exactly one
+label. `*.example.com` does not cover the apex or `a.b.example.com`; add SANs or
+separate certificates for those. The deploy guide and
+`deploy/nginx/r3panel-site-tls.conf.example` cover issuance, renewal, key
+permissions and the nginx block. TLS is a transport control, not an ownership
+proof; the TXT verification described above remains the authorization step.
+
 ## Configuration generation
 
 The split is *static logic* versus *panel data*:

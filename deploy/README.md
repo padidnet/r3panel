@@ -202,3 +202,70 @@ de-route a host.
 - Only verified hosts enter the nginx map. The proof lives in
   `/var/lib/r3panel-verified/verified.db` (root, `0700`); the panel's
   `verify_status` column is advisory and cannot route a host.
+
+## 7. TLS (optional, operator-managed)
+
+r3panel does not issue, store or renew certificates. nginx terminates TLS with
+files supplied by the operator or a companion ACME component. The map and
+readiness files are unchanged, so routing and exact-over-wildcard precedence
+are identical over HTTPS.
+
+### Coverage
+
+A certificate must cover every `Host` you serve. Wildcards cover exactly one
+label:
+
+| Certificate names | Covers | Does not cover |
+|---|---|---|
+| `example.com` | `example.com` | any subdomain |
+| `*.example.com` | `a.example.com` | `example.com`, `a.b.example.com` |
+| `*.example.com` + `example.com` (SAN) | apex and one level | `a.b.example.com` |
+| `*.sub.example.com` | `a.sub.example.com` | `sub.example.com`, `example.com` |
+
+Add each level as a SAN or issue a separate certificate. This is a TLS rule, not
+an r3panel rule; the router will happily route a name the certificate does not
+cover, and the browser will warn.
+
+IDN names use A-labels (`xn--bcher-kva.example`) in certificate SANs and SNI.
+
+### Issuance
+
+Wildcard certificates require **DNS-01**; HTTP-01 cannot validate `*.example.com`.
+Use a DNS plugin with certbot or a DNS provider with lego, and keep credentials
+outside the tenant tree, for example:
+
+```sh
+# illustrative; use your provider's plugin
+certbot certonly --dns-cloudflare -d '*.example.com' -d example.com
+```
+
+Store certificates and keys in a root-only directory (`0700` directory, `0600`
+key). A renewal hook must run `nginx -t && systemctl reload nginx`; never reload
+an untested configuration.
+
+### nginx
+
+Copy [`deploy/nginx/r3panel-site-tls.conf.example`](nginx/r3panel-site-tls.conf.example)
+to `/etc/nginx/r3panel/site-tls.conf`, edit the certificate paths, and include it
+from `http {}`:
+
+```nginx
+include /etc/nginx/r3panel/generated/*.map;
+include /etc/nginx/r3panel/site.conf;
+include /etc/nginx/r3panel/site-tls.conf;
+```
+
+The template mirrors the HTTP locations. Keep them in sync when upgrading; a
+future release may factor them into a shared include.
+
+### Security notes
+
+- A wildcard private key covers every unbound subdomain of its base. Treat it
+  as a high-value secret: root-only, never inside `/srv/r3panel`, never in a
+  tenant backup.
+- One shared wildcard means one key for all tenants. Per-tenant keys require
+  per-host certificates and server blocks, which the core does not manage.
+- Prefer TLS 1.2/1.3, enable HSTS only after every served host is HTTPS, and
+  keep the certificate's SAN list as narrow as the names you actually serve.
+- HTTP on `:80` can stay for ACME HTTP-01 on non-wildcard names, or redirect to
+  HTTPS once the certificate is installed.

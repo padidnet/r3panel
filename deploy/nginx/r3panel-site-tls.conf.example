@@ -1,0 +1,52 @@
+# Optional TLS front for r3panel.
+#
+# Install as /etc/nginx/r3panel/site-tls.conf, edit the certificate paths, and
+# include it from http{} after the generated map:
+#
+#   include /etc/nginx/r3panel/generated/*.map;
+#   include /etc/nginx/r3panel/site.conf;
+#   include /etc/nginx/r3panel/site-tls.conf;
+#
+# r3panel never issues or renews certificates. The certificate must cover every
+# Host you intend to serve over HTTPS; wildcard certificates cover one label
+# only (`*.example.com` covers `a.example.com`, not `example.com` or
+# `a.b.example.com`).
+#
+# The locations mirror r3panel-site.conf. Keep them in sync when upgrading.
+
+server {
+    listen 443 ssl default_server;
+
+    ssl_certificate     /etc/r3panel-tls/fullchain.pem;
+    ssl_certificate_key /etc/r3panel-tls/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache   shared:r3panel_tls:10m;
+    ssl_session_timeout 1d;
+
+    # Enable after every served host is HTTPS.
+    # add_header Strict-Transport-Security "max-age=31536000" always;
+
+    root $r3panel_root;
+    index index.php index.html;
+    client_max_body_size 64m;
+    disable_symlinks on;
+
+    location / {
+        if ($r3panel_known = 0) { return 421; }
+        if (!-f $r3panel_ready) { return 503; }
+        try_files $uri $uri/ =404;
+        error_page 404 = /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        if ($r3panel_known = 0) { return 421; }
+        if (!-f $r3panel_ready) { return 503; }
+        try_files $uri =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_read_timeout 60s;
+        fastcgi_pass $r3panel_socket;
+    }
+}
