@@ -2,57 +2,56 @@
 
 ## What this is
 
-A minimal shared hosting panel for PHP applications. It is not tied to any
-particular application shape: no runtime or application type gets special
-treatment.
+A minimal shared hosting panel for PHP applications. One instance manages one
+server; there is no notion of a zone, region or cluster in the core.
 
 - **Tenant** = one file tree, one database, one scheduler, isolated from every
   other tenant.
-- **User** = a panel account bound to one or more tenants with a role.
+- **User** = a panel account with zero or more tenant assignments.
 
 ## Goals
 
 1. Host many PHP applications on one host with real isolation between tenants.
-2. Keep the public request path out of the panel: nginx terminates TLS and
+2. Keep the public request path out of the panel: nginx terminates HTTP and
    speaks FastCGI; the panel never parses public HTTP.
-3. Delegate privilege, sandboxing, scheduling and certificate renewal to
-   systemd and dedicated tools; keep the panel unprivileged and small.
-4. Make the whole thing auditable: one configuration file, one SQLite database,
-   flat modules, no generated code, no shell.
-5. Enforce a per-tenant disk quota at the filesystem level.
-6. Give every tenant a database identity that cannot reach another tenant's
-   data, without storing database passwords.
+3. Delegate privilege, sandboxing, scheduling and filesystem quotas to systemd
+   and the kernel; keep the panel unprivileged and small.
+4. Be auditable: one configuration file, one SQLite database, flat modules, no
+   generated code, no shell.
+5. Stay out of adjacent businesses: no DNS, no zone model, no certificate
+   authority, no billing.
 
 ## Non-goals
 
-- Mail, DNS, FTP, resellers, hosting packages, one-click installers.
-- Multi-zone replication.
+- DNS management, zone concepts, registrar or billing integrations.
+- Certificate issuance and renewal in the core (TLS is optional and external).
+- Mail, FTP, resellers, hosting packages, one-click installers.
+- Multi-server orchestration.
 - Git-based deployment in v1.
 - A public file API.
-- Supporting non-PHP runtimes.
+- Non-PHP runtimes.
 
 ## Components
 
 | Component | Responsibility | Privilege |
 |---|---|---|
 | **r3panel** | state, operator API, orchestration | unprivileged, `AF_UNIX` only, no network |
-| **r3-install** | the only privileged helper: users, trees, pool files, map, grants, quotas | root, no network, fixed argv |
-| **nginx** | TLS, host routing, static files, FastCGI | binds 80/443, worker as `r3web` |
-| **lego** | ACME certificates (wildcard, DNS-01) | dedicated user, cert dir only |
+| **r3-install** | the only privileged helper: users, trees, pool files, map, grants, quotas, purges | root, no network, fixed argv |
+| **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
 | **php-fpm** | tenant PHP execution | root master, per-pool uid drop |
 | **MariaDB** | tenant databases | unix socket |
-| **systemd** | cron timers, sandboxing, config reload | PID 1 |
+| **systemd** | cron timers, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
 
-`r3-install` exists because a php-fpm pool file is trusted by a root master.
-Rather than let the panel author that file, one small, non-networked installer
-does it from static templates and validated arguments.
+TLS is deliberately absent from this table: certificates are operator- or
+tenant-managed, like in established panels. The core generates plain HTTP
+server blocks; an optional, operator-owned include adds `:443`.
 
 ## Request path
 
 ```
-internet :443
-  → nginx            TLS (wildcard cert), host → tenant via map, private paths
+internet :80[/:443]
+  → nginx            host → tenant via map, private paths
   → FastCGI unix     /run/r3/<id>/web.sock
   → php-fpm pool     user=r3_<id>
   → tenant app       /srv/r3/<id>/…
@@ -62,15 +61,13 @@ The panel is not in this path.
 
 ## Tenancy model
 
-A tenant row owns:
-
 | Field | Meaning |
 |---|---|
 | `id` | immutable numeric key, `20000`-`59999`; also the Unix uid and gid |
 | `username` | changeable label, unique, never used in a system name |
 | `root` | `<tenant_root>/<id>`, derived, never caller-supplied |
-| `php` | `8.2` or `8.5` |
-| `state` | `starting`, `running`, `stopping`, `stopped`, `error` |
+| `php` | a configured PHP version |
+| `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |
 
 Isolation layers, each enforced by something we do not write:
@@ -80,51 +77,47 @@ Isolation layers, each enforced by something we do not write:
 | filesystem | tenant tree owned `r3_<id>`, mode `0750` |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner tenant, group `r3web`, `0660` |
-| database | one database, one account, grants scoped to it (below) |
+| database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
-| panel data | `tenant` on every row, one authorization function |
+| panel data | `tenant_id` on every row, one authorization check |
 
-## Database credentials
+## Identity
 
-Every tenant gets a **dedicated MariaDB account whose name equals its Unix
-user**, authenticated by `unix_socket` rather than a password:
+Tenants and panel users share one rule:
 
-```sql
-CREATE USER 'r3_30000'@'localhost' IDENTIFIED VIA unix_socket;
-CREATE DATABASE `r3_30000`;
-GRANT ALL PRIVILEGES ON `r3_30000`.* TO 'r3_30000'@'localhost';
+- the key is an **immutable numeric id**, never reused, never displayed as a
+  path authority;
+- the **username is a changeable label**, unique while in use.
+
+Renaming a tenant touches one column. Paths, sockets, databases, Unix users and
+units derive from the id, so nothing breaks. This avoids the classic mistake of
+a human-readable canonical key that can never change.
+
+## Deletion
+
+```
+running → deleting → (purge after 7 days) → gone
 ```
 
-Why this is the default:
+Deletion is soft. `deleting` refuses requests and cron immediately; the tree is
+moved aside and the database kept for seven days so an operator can change their
+mind. A systemd timer purges expired tenants. Ids and uids are never recycled.
 
-- **The kernel is the credential.** MariaDB maps the connecting process's uid to
-  the account name. There is no password to store, rotate, leak or forget.
-- **Isolation is enforced twice.** The account has no privileges outside
-  `r3_30000.*`, and only processes running as `r3_30000` can use it at all.
-- **Nothing secret is written.** The panel stores no database password; the
-  tenant's `.env` needs only `localhost`, database name and user name.
+## Users and roles
 
-Constraints and the escape hatch:
+| Role | Can do |
+|---|---|
+| `root` | everything: all tenants, user management |
+| `user` | only the tenants assigned in `user_tenants` |
 
-- `unix_socket` works over the local socket, which is what PHP uses for
-  `localhost`. An application that insists on `127.0.0.1` (TCP) cannot use it.
-- For those cases `r3-install` can create a password-authenticated account with a
-  generated password written only to the tenant `.env` (`0600`). This is an
-  explicit, logged exception, not the default; it weakens isolation to
-  "password in a file", so it is opt-in per tenant.
-- The provisioning account is `root@localhost` over the socket, used only by
-  `r3-install`. The panel never holds database credentials.
-
-Rejected alternatives: one shared account for all tenants (any tenant could read
-every database), per-tenant passwords only (secret storage and rotation for no
-security gain over uid mapping), and MySQL roles (they do not express the
-per-database boundary more simply).
+`user_tenants` is a plain binding table: a user has zero or more tenants. There
+is no per-tenant role in v1; a read-only role is an additive later change.
 
 ## Naming
 
-`r3` is the namespace; the immutable id is the only variable. The separator follows the
-target grammar, and [`src/names.rs`](src/names.rs) is the only place that builds
-these strings:
+`r3` is the namespace; the immutable id is the only variable. Usernames never
+appear in a system name. [`src/names.rs`](src/names.rs) is the only place that
+builds these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
@@ -146,20 +139,34 @@ The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
 ```
 (absent) → starting → running ⇄ stopping → stopped
                  ↘ error (requires operator action)
+running → deleting → gone
 ```
 
 - `running` is the only state in which nginx routes requests and the cron timer
   is enabled.
-- `stopped` is enforced twice: nginx returns 503 and the cron unit is disabled.
+- `stopped` and `deleting` are enforced twice: nginx returns 503 and the cron
+  unit is disabled.
 - Transitions are idempotent and recorded in SQLite inside a transaction.
 - A failed provisioning step runs its inverse steps and ends in `error`.
 
 ## Scheduler
 
 One static systemd template per tenant: `r3-cron@<id>.timer` runs
-`r3-cron@<id>.service` as `User=r3_<id>`. The application decides which of
-its own jobs are due; its schedule state lives in the tenant's database, not in
-the panel. systemd guarantees a job never overlaps itself.
+`r3-cron@<id>.service` as `User=r3_<id>`. The application decides which of its
+own jobs are due; schedule state lives in the tenant's database. systemd
+guarantees a job never overlaps itself. Runtime limit, timezone and retention
+are defaults configurable globally and per tenant.
+
+## Domains
+
+A tenant has **zero or more domains**. The core has no concept of a zone and
+does not create `<id>.<zone>` names; an external control plane may add one
+through the API as a bootstrap, but that is not default behaviour.
+
+Domains are stored as host → tenant and emitted as nginx `map` entries. TLS is
+optional: if the operator supplies a certificate include, nginx serves `:443`;
+otherwise the tenant is plain HTTP. The core never issues, stores or renews
+certificates.
 
 ## Configuration generation
 
@@ -167,29 +174,78 @@ The split is *static logic* versus *panel data*:
 
 | File | Owner | Contents |
 |---|---|---|
-| `/etc/nginx/r3/site.conf` | root | one static `server` block using `$r3_root` and `$r3_socket` |
+| `/etc/nginx/r3/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
 | `/etc/nginx/r3/tenants.map` | panel | only `map` entries: host → root, socket |
+| `/etc/nginx/r3/tls/` | operator | optional `:443` include and certificates |
 | `/etc/php/*/fpm/pool.d/r3_<id>.conf` | r3-install | one pool per tenant, from a template |
 | `/etc/systemd/system/r3-cron@.service/.timer` | root | static templates, `User=r3_%i` |
-| `/etc/r3/tls/` | lego | wildcard certificate per zone |
 
-A `map` file cannot execute anything and cannot add directives: the worst a
-malicious entry can do is point a host at a root and a socket the panel already
-manages. The panel writes it atomically; a root-owned path unit runs
-`nginx -t` and reloads.
+A `map` file cannot execute anything and cannot add directives. The panel writes
+it atomically; a root-owned path unit runs `nginx -t` and reloads.
 
-## Certificates
+## Database credentials
 
-One wildcard certificate per zone (`*.example.com`), issued by lego with DNS-01
-and renewed by a systemd timer. One static `server` block handles every host;
-there is no per-tenant certificate and no ACME code in the panel.
+Every tenant gets a dedicated MariaDB account named `r3_<id>`, authenticated by
+`unix_socket`, with grants only on `r3_<id>.*`:
 
-## Quotas
+```sql
+CREATE USER 'r3_30000'@'localhost' IDENTIFIED VIA unix_socket;
+CREATE DATABASE `r3_30000`;
+GRANT ALL PRIVILEGES ON `r3_30000`.* TO 'r3_30000'@'localhost';
+```
 
-Filesystem project quotas (XFS `pquota`, or ext4 project quotas). The panel
-records the limit, `r3-install` applies it; the kernel refuses writes past it.
-There is no userspace accounting loop. If the filesystem cannot enforce quotas,
-provisioning fails closed.
+The kernel uid is the credential: nothing to store, rotate or leak, and another
+tenant cannot use the account even if it knows the name. An application that
+requires TCP can opt into a generated password account written only to its
+`.env` (`0600`), logged as an exception. The provisioning account is
+`root@localhost` over the socket and is used only by `r3-install`.
+
+## Defaults and tenant options
+
+Defaults ship sane and are configurable **globally and per tenant**:
+
+| Area | Examples |
+|---|---|
+| database | charset/collation, `sql_mode`, connection limit |
+| PHP | memory limit, upload/post sizes, execution time, opcache, sessions |
+| cron | max runtime, retention, timezone |
+| logs | rotation, retention, size cap (default 14 days, 100 MB) |
+
+Security-critical PHP directives are **not** tenant-editable: `open_basedir`,
+`disable_functions`, `auto_prepend_file`, `extension_dir`. Everything a panel
+like cPanel safely exposes per account is fair game; anything that would step
+outside the tenant boundary is not.
+
+## Backups
+
+Backups are tenant-run, not a privileged panel feature. A tenant-owned systemd
+unit dumps its database over its own `unix_socket` account and archives its tree
+as its own uid, writing to `/var/backups/r3/<id>`. The panel schedules and
+reports it; `r3-install` is not involved, and restoring needs no root either.
+
+## Resource isolation
+
+One php-fpm master per PHP version, per-pool `max_children` and `memory_limit`,
+and a host-level cgroup for the FPM service. This means neighbours can still
+affect each other; per-tenant cgroups would require one FPM master per tenant.
+That trade-off is accepted and documented rather than hidden.
+
+## Migrations
+
+Forward-only. `PRAGMA user_version` is the schema version; the binary refuses a
+database written by a newer release, and takes a consistent copy of `state.db`
+before applying a migration.
+
+## Engineering rules
+
+- Flat modules: one responsibility each, no traits for indirection.
+- A module stays under 800 lines; the whole `src/` under 6000.
+- No `unsafe`, no `build.rs`, at most 12 direct dependencies.
+- One error enum per module; no `anyhow` in state paths.
+- Fail closed: unknown config key, unknown state, invalid input are errors.
+- The panel writes data, never logic: no units, no nginx directives, no pools.
+- Usernames never become paths, units or database names; only ids do.
+- Every generated file is validated before reload, with the previous one kept.
 
 ## Failure modes
 
@@ -204,9 +260,9 @@ provisioning fails closed.
 
 ## Milestones
 
-1. **State and rules** — done: schema, tenant/quota/path policy, names, CLI.
-2. **Installer** — `r3-install`: users, trees, pools, map entries, DB grants, quotas.
+1. **State and rules** — done: schema, identity, quotas, names, CLI.
+2. **Installer** — `r3-install`: users, trees, pools, map, database accounts, quotas.
 3. **Generation** — nginx map + static site, php-fpm template, systemd units.
-4. **Control API + auth** — unix socket JSON, sessions, one `can()` check.
+4. **Control API + auth** — unix socket JSON, sessions, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.
 6. **Migration** — import tenants from the existing panel.

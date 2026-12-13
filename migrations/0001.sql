@@ -49,7 +49,7 @@ CREATE TABLE users (
     id            INTEGER PRIMARY KEY,
     username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('root', 'user')),
     disabled      INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
     created_at    INTEGER NOT NULL,
     CHECK (length(username) BETWEEN 2 AND 32)
@@ -58,7 +58,6 @@ CREATE TABLE users (
 CREATE TABLE user_tenants (
     user_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     tenant_id INTEGER NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
-    role      TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'viewer')),
     PRIMARY KEY (user_id, tenant_id)
 ) STRICT;
 

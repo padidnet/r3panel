@@ -1,6 +1,7 @@
 # r3panel
 
-A minimal, auditable shared hosting panel for PHP applications.
+A minimal, auditable shared hosting panel for PHP applications. *r3* is short
+for **rock**: as few moving parts as possible.
 
 One tenant is three things:
 
@@ -8,37 +9,37 @@ One tenant is three things:
 - one database (`r3_<id>` in MariaDB),
 - one scheduler (`r3-cron@<id>.timer`).
 
-One user is a permission binding to one or more tenants.
+One user is a panel account with zero or more tenant assignments.
 
 The panel is a **control plane only**. It has no public listener and no
-capabilities. TLS, HTTP parsing, static files and FastCGI are delegated to
-[nginx][nginx]; certificates to [lego][lego]; sandboxing and scheduling to
-systemd; isolation between tenants to the kernel (uid, permissions, sockets,
-database grants).
+capabilities. HTTP, host routing, static files and FastCGI are delegated to
+[nginx][nginx]; sandboxing and scheduling to systemd; isolation between tenants
+to the kernel (uid, permissions, sockets, database grants). TLS is optional and
+operator-managed, not part of the core.
 
 [nginx]: https://nginx.org
-[lego]: https://go-acme.github.io/lego/
 
-Every per-tenant object follows one naming contract (`r3_<id>`,
-`r3-cron@<id>`, `/srv/r3/<id>`), built only in `src/names.rs`. The numeric id is
-immutable; the username is a changeable label and never appears in a path, unit
-or database name.
+The tenant key is an immutable numeric id that is also the Unix uid; the
+username is a changeable label and never appears in a path, unit or database
+name. Every per-tenant object follows one naming contract, built only in
+`src/names.rs`.
 
 ## Status
 
-Early. This repository currently contains the state model (SQLite + WAL),
-tenant identity, quota and path rules, naming, and a small CLI:
+Early. This repository contains the state model (SQLite + WAL), identity,
+quota and path rules, naming, and a small CLI:
 
 ```
 r3panel init
 r3panel doctor
 r3panel tenant add shop --php 8.2 --quota-mb 2048
 r3panel tenant list
+r3panel tenant rename 30000 store
 r3panel tenant state 30000 running
 ```
 
-Provisioning, nginx/php-fpm/systemd configuration generation and the web UI
-are the next milestones. See [DESIGN.md](DESIGN.md).
+Provisioning, nginx/php-fpm/systemd generation and the web UI are the next
+milestones. See [DESIGN.md](DESIGN.md).
 
 ## Build
 
@@ -50,16 +51,15 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ## Documentation
 
-- [DESIGN.md](DESIGN.md) — architecture, tenancy, database credentials, quotas.
+- [DESIGN.md](DESIGN.md) — architecture, identity, roles, domains, quotas.
 - [SECURITY.md](SECURITY.md) — threat model, privilege surface, invariants.
-- [DECISIONS.md](DECISIONS.md) — why each piece exists, and what was rejected.
-- [RULES.md](RULES.md) — code rules enforced in review and CI.
+- [DECISIONS.md](DECISIONS.md) — every choice, and what was rejected.
 
 ## Non-goals
 
-No mail, DNS or FTP management, no resellers or hosting packages, no plugin
-system, no multi-zone replication, no Git-based deployment in v1, no public
-file API.
+No DNS or zone management, no certificate authority, no billing, no mail, FTP,
+resellers or hosting packages, no plugin system, no multi-server orchestration,
+no Git-based deployment in v1, no public file API.
 
 ## License
 

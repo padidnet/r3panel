@@ -17,10 +17,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all --locked
-      - run: ./scripts/budget.sh
+      - run: ./scripts/ci.sh
 
   deps:
     runs-on: ubuntu-latest

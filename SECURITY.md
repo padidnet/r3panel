@@ -11,7 +11,7 @@ we deliberately refuse to build.
 3. The host itself.
 
 The panel stores no application secrets: no database passwords by default, no
-API tokens.
+API tokens, no certificates.
 
 ## Adversaries
 
@@ -19,10 +19,10 @@ API tokens.
 |---|---|---|
 | A1 | anonymous internet | arbitrary HTTP to nginx |
 | A2 | compromised tenant application | code execution as the tenant uid |
-| A3 | authenticated panel user | operator API within their scope |
+| A3 | authenticated panel user | operator API within their tenant assignments |
 | A4 | attacker with a stolen session | operator API as that user |
 | A5 | local unprivileged process | read world-readable files, connect to world sockets |
-| A6 | supply chain | malicious crate, nginx/php-fpm/lego update |
+| A6 | supply chain | malicious crate, nginx/php-fpm update |
 | A7 | physical/disk access | read the database at rest |
 
 ## Trust boundaries
@@ -38,6 +38,9 @@ tenant code → MariaDB unix socket (identity = uid)
 The panel has **no TCP listener** and no outbound network:
 `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` in its unit.
 
+TLS is outside the core. If the operator enables it, certificates and the `:443`
+include are operator-owned files; the panel neither reads nor writes them.
+
 ## Privilege surface
 
 | Thing | Privilege | Why it is acceptable |
@@ -45,7 +48,7 @@ The panel has **no TCP listener** and no outbound network:
 | nginx master | root, worker `r3web` | binds 80/443; standard distro component |
 | php-fpm master | root | distro component; drops to the pool user |
 | **r3-install** | root | the only privileged code we write: fixed argv, no network, ~300 lines |
-| lego timer | dedicated user, cert dir only | ACME client, no tenant input |
+| purge timer | root | deletes expired tenant trees and databases |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
 | MariaDB `root@localhost` | socket only | used only by r3-install for grants |
 | systemd | PID 1 | trusted base system |
@@ -68,23 +71,22 @@ Each tenant's MariaDB account is named `r3_<id>` and authenticated by
 | Panel is compromised | it holds no database password and no grant rights |
 | TCP is required by an app | explicit opt-in password account, `.env` `0600`, logged |
 
-The accepted exposure is that *any process running as the tenant uid* can reach
-that tenant's database. That is the isolation boundary; a compromise inside the
-tenant was already a compromise of its data.
+The accepted exposure is that any process running as the tenant uid can reach
+that tenant's database. That is the isolation boundary.
 
 ## Invariants
 
-1. Unknown host, tenant, state or secret fails closed (421/503/403).
+1. Unknown host, tenant, state or session fails closed (421/503/403).
 2. The panel never accepts an absolute path from a caller; tenant roots are
    derived from the validated id.
 3. No string is passed to a shell. Every process launch uses fixed argv.
 4. The panel writes data, never logic: map entries only, validated and escaped.
-5. `r3-install` validates every argument (id range, username grammar, PHP enum) and
-   refuses anything else.
+5. `r3-install` validates every argument (id range, username grammar, PHP enum)
+   and refuses anything else.
 6. No tenant shares a database account with another tenant.
-7. Secrets never enter SQLite, logs or error messages.
-8. Every generated file is validated (`nginx -t`, FPM config check) before a
-   reload, with the previous configuration kept for rollback.
+7. Usernames never become paths, units or database names; only ids do.
+8. Secrets never enter SQLite, logs or error messages.
+9. Every generated file is validated before a reload, with the previous one kept.
 
 ## Risk register
 
@@ -99,25 +101,28 @@ tenant was already a compromise of its data.
 | Panel compromise exposes tenants | high (accepted) | small codebase, no network, no secrets |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
-| Wildcard certificate key leak | high | key readable only by nginx master and lego |
-| ACME DNS credentials leak | high | root-only env file for lego, no shell history |
+| Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
+| Tenant-run backups are lost or corrupt | medium | tenant sees the result; offsite copies are the tenant's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, rate limit, `HttpOnly; Secure; SameSite`, hashed tokens |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
-| Log leakage | medium | structured fields, explicit redaction, no request bodies |
+| Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
+| Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |
 | Disk theft | low | LUKS if required; no app-level secret encryption |
-| TLS misconfiguration | low | one static server block, reviewed once |
 
 ## Deliberate omissions
 
+- **No certificate management.** No ACME, no zone model, no automatic HTTPS. TLS
+  is an operator-supplied include, as in established panels.
 - **No application-level encryption.** There are no panel-held secrets to
-  encrypt; database access is by uid; application secrets live in tenant files
-  (`0600`). A key on the same disk adds complexity without protection.
-- **No public file API.** Operator file operations go through the unix socket;
-  tenants serve their own files through their own application.
-- **No TOTP in v1.** A ~150-line addition with a vetted crate; welcome later.
+  encrypt; database access is by uid; application secrets live in tenant files.
+- **No reserved usernames.** Usernames are labels, not system keys; uniqueness
+  and grammar are enough. Panels reserve names because theirs become Unix users
+  or subdomains; ours never do (ADR-028).
+- **No public file API.** Operator file operations go through the unix socket.
+- **No TOTP in v1.** A small, welcome addition later.
 - **No audit of tenant PHP code.** Tenants run their own software.
 
 ## Audit order
@@ -127,7 +132,7 @@ tenant was already a compromise of its data.
 3. `store.rs` — state transitions and constraints.
 4. `r3-install` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
-6. `auth.rs` and the single `can()` check (milestone 4).
+6. `auth.rs` and the single authorization check (milestone 4).
 
 ## Reporting
 
