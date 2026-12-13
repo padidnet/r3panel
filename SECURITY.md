@@ -86,11 +86,12 @@ Controls, in order of importance:
 
 Residual risks, accepted for now:
 
-- A compromised panel can bind an arbitrary *hostname* to a tenant it can write.
-  That is cross-tenant host binding (phishing, host-based auth bypass inside the
-  tenant app), not arbitrary file or code access. Domain ownership verification
-  (DNS TXT or HTTP token) is the planned control; until then the action is
-  logged and audited.
+- Cross-tenant hostname binding is mitigated by DNS verification: the helper
+  checks `_r3panel.<host>` TXT and records the proof in a root-only store. A
+  compromised panel can create *pending* rows and forge the advisory status
+  column, but the map ignores both. Residual: DNS spoofing or an on-path
+  attacker who can forge the TXT answer, and the absence of periodic
+  re-verification (ownership is proven once).
 - The nginx worker can read every tenant tree because it serves them. A bug that
   escaped the derived-target rule would expose that; the rule lives in one
   function and is tested against tampered rows.
@@ -146,11 +147,12 @@ that tenant's database. That is the isolation boundary.
 7. Usernames never become paths, units or database names; only ids do.
 8. Only root writes routing policy; the panel writes intent to SQLite.
 9. Routing targets are derived from the tenant id, never stored or accepted.
+10. Only hosts with a DNS proof in the root-owned verified store are routed.
 8. The queue carries tenant ids, never commands; the helper derives the action
    from the database.
 9. Hostnames are validated DNS names; they become map keys, never directives.
-10. Secrets never enter SQLite, logs or error messages.
-11. Every generated file is validated before a reload, with the previous one kept.
+11. Secrets never enter SQLite, logs or error messages.
+12. Every generated file is validated before a reload, with the previous one kept.
 
 ## Risk register
 
@@ -159,7 +161,8 @@ that tenant's database. That is the isolation boundary.
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
-| Cross-tenant hostname binding by a compromised panel | medium (accepted) | domain ownership verification planned; actions audited |
+| Cross-tenant hostname binding by a compromised panel | medium | DNS TXT proof checked by the helper, stored root-only; panel status cannot route |
+| DNS spoofing of the verification record | low | standard DNS trust; verification is one-shot until periodic re-checks land |
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
 | Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |

@@ -222,6 +222,19 @@ The panel has no write access to nginx configuration, so a panel compromise
 cannot choose a filesystem root or a FastCGI socket. See the routing-policy
 boundary in SECURITY.
 
+Ownership is proven before a host is routed:
+
+1. `domain add` stores a random 64-hex token and the binding starts `pending`.
+2. The operator publishes `_r3panel.<host> TXT "r3panel-verify=<token>"`.
+3. The helper queries the record (`dig +short TXT`) and records the proof in a
+   **root-only** database, `/var/lib/r3panel-verified/verified.db` (`0700`).
+4. The map includes a host only if that store contains the same tenant and
+   token. The panel's `verify_status` column is for display; a compromised panel
+   can set it, but cannot route the host without DNS proof.
+
+Verification attempts are rate-limited by `domain_verify_interval`. A failed or
+unavailable lookup leaves the host pending and out of the map.
+
 Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a
 stopped tenant a clean **503** without touching nginx configuration. Unknown

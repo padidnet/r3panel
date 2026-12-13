@@ -252,3 +252,14 @@ or at another tenant's FastCGI socket. Rejected: panel-written map (confused
 deputy: arbitrary root/socket targets), per-tenant server blocks written by the
 panel (same authority with more config), nginx dynamic configuration APIs (same
 boundary, more surface).
+
+## ADR-036 — Domain ownership is proven by DNS and stored by root
+
+A binding starts pending with a random token. The helper checks
+`_r3panel.<host>` TXT via an external resolver (`dig`) and records the proof in
+a root-only SQLite file outside the panel's state directory. The map renders
+only from that proof, so a compromised panel can neither route an unverified
+host nor forge the advisory status column. Rejected: HTTP file verification
+(circular for a host not yet routed), trusting the panel status (forgeable),
+manual-only approval (weak and unauditable), DNS code in the panel (network and
+parser surface).

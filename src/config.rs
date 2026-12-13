@@ -45,6 +45,12 @@ pub struct Config {
     pub retention_days: i64,
     /// Quota backend: `auto`, `xfs`, `ext4` or `none`.
     pub quota_backend: String,
+    /// Root-only database of DNS-verified hostnames.
+    pub verified_db: PathBuf,
+    /// DNS TXT lookup binary (`dig` by default).
+    pub dns_txt_bin: String,
+    /// Minimum seconds between verification attempts for one host.
+    pub domain_verify_interval: i64,
 }
 
 impl Default for Config {
@@ -66,6 +72,9 @@ impl Default for Config {
             db_collation: "utf8mb4_unicode_ci".to_string(),
             retention_days: 7,
             quota_backend: "auto".to_string(),
+            verified_db: PathBuf::from("/var/lib/r3panel-verified/verified.db"),
+            dns_txt_bin: "dig".to_string(),
+            domain_verify_interval: 300,
         }
     }
 }
@@ -154,6 +163,22 @@ impl Config {
                         return Err(ConfigError::Syntax {
                             line: index + 1,
                             message: "retention_days must be between 1 and 3650".to_string(),
+                        });
+                    }
+                }
+                "verified_db" => config.verified_db = absolute(key, value)?,
+                "dns_txt_bin" => config.dns_txt_bin = word(key, value)?,
+                "domain_verify_interval" => {
+                    config.domain_verify_interval =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_verify_interval must be an integer".to_string(),
+                        })?;
+                    if !(0..=86_400).contains(&config.domain_verify_interval) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_verify_interval must be between 0 and 86400"
+                                .to_string(),
                         });
                     }
                 }

@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod verified;
+
 use r3panel::{config, map, names, plan, queue, quota, store, tenants};
 
 const USAGE: &str = "\
@@ -89,6 +91,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
 /// them, which lets the reconciler be tested without root.
 struct Runner {
     mock: bool,
+    mock_output: Option<(String, String)>,
     mysql: String,
     log: Vec<String>,
 }
@@ -97,6 +100,7 @@ impl Runner {
     fn root(mysql: &str) -> Self {
         Self {
             mock: false,
+            mock_output: None,
             mysql: mysql.to_string(),
             log: Vec::new(),
         }
@@ -106,6 +110,7 @@ impl Runner {
     fn mock() -> Self {
         Self {
             mock: true,
+            mock_output: None,
             mysql: "mysql".to_string(),
             log: Vec::new(),
         }
@@ -136,6 +141,11 @@ impl Runner {
     fn output(&mut self, program: &str, args: &[String]) -> Result<Option<String>, String> {
         if self.mock {
             self.log.push(format!("{program} {}", args.join(" ")));
+            if let Some((expected, output)) = &self.mock_output {
+                if expected == program {
+                    return Ok(Some(output.clone()));
+                }
+            }
             return Ok(None);
         }
         let output = Command::new(program)
@@ -178,6 +188,7 @@ fn reconcile(
     store: &mut store::Store,
     runner: &mut Runner,
 ) -> Result<(), String> {
+    let mut verified = verified::Verified::open(&config.verified_db)?;
     let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
     let mut routing_changed = false;
     for id in ids {
@@ -193,7 +204,8 @@ fn reconcile(
         }
         queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
     }
-    let map_changed = sync_map(config, store)?;
+    verify_domains(config, store, runner, &mut verified)?;
+    let map_changed = sync_map(config, store, &verified)?;
     if routing_changed || map_changed {
         reload_nginx(config, runner)?;
     }
@@ -412,10 +424,78 @@ fn validate_and_reload_fpm(
     runner.exec("systemctl", &["reload".into(), service])
 }
 
+/// Check pending hostnames against DNS TXT records and refresh the root-owned
+/// proof store. A failure keeps the host out of the map.
+fn verify_domains(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    verified: &mut verified::Verified,
+) -> Result<(), String> {
+    let now = now();
+    let mut present = Vec::new();
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    for domain in domains {
+        present.push(domain.host.clone());
+        if let Some(entry) = verified.get(&domain.host)? {
+            if entry.tenant_id == domain.tenant_id && entry.token == domain.token {
+                if domain.status != "verified" {
+                    store
+                        .mark_verified(&domain.host, now)
+                        .map_err(|error| error.to_string())?;
+                }
+                continue;
+            }
+            verified.remove(&domain.host)?;
+        }
+        if let Some(checked) = domain.checked_at {
+            if now - checked < config.domain_verify_interval {
+                continue;
+            }
+        }
+        let name = format!("_r3panel.{}", domain.host);
+        let expected = format!("r3panel-verify={}", domain.token);
+        let matched =
+            match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
+                Ok(Some(output)) => output
+                    .lines()
+                    .any(|line| line.trim().trim_matches('"') == expected),
+                Ok(None) => false,
+                Err(error) => {
+                    eprintln!("verify {}: {error}", domain.host);
+                    false
+                }
+            };
+        if matched {
+            verified.upsert(&domain.host, domain.tenant_id, &domain.token, now)?;
+            store
+                .mark_verified(&domain.host, now)
+                .map_err(|error| error.to_string())?;
+        } else {
+            verified.remove(&domain.host)?;
+            store
+                .mark_checked(&domain.host, now)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    verified.retain(&present)
+}
+
 /// Regenerate the routing map from the database. Only root does this; targets
-/// are derived from the tenant id, never taken from stored rows.
-fn sync_map(config: &config::Config, store: &store::Store) -> Result<bool, String> {
-    let rows = store.domains().map_err(|error| error.to_string())?;
+/// are derived from the tenant id and only DNS-verified hosts are included.
+fn sync_map(
+    config: &config::Config,
+    store: &store::Store,
+    verified: &verified::Verified,
+) -> Result<bool, String> {
+    let mut rows = Vec::new();
+    for domain in store.domains().map_err(|error| error.to_string())? {
+        if let Some(entry) = verified.get(&domain.host)? {
+            if entry.tenant_id == domain.tenant_id && entry.token == domain.token {
+                rows.push((domain.host, domain.tenant_id));
+            }
+        }
+    }
     let content = map::render_checked(&rows, config).map_err(|error| error.to_string())?;
     let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
     if current == content {
@@ -599,165 +679,5 @@ fn effective_uid_is_root() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixture {
-        root: PathBuf,
-        config: config::Config,
-        store: store::Store,
-    }
-
-    fn fixture(name: &str) -> Fixture {
-        let root =
-            std::env::temp_dir().join(format!("r3panel-helper-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("state")).unwrap();
-        fs::create_dir_all(root.join("run")).unwrap();
-        fs::create_dir_all(root.join("tenants")).unwrap();
-        fs::create_dir_all(root.join("pools")).unwrap();
-        fs::create_dir_all(root.join("nginx")).unwrap();
-        let config = config::Config {
-            state_dir: root.join("state"),
-            run_dir: root.join("run"),
-            tenant_root: root.join("tenants"),
-            php_pool_dir: root.join("pools").display().to_string(),
-            nginx_map: root.join("nginx/tenants.map"),
-            quota_backend: "none".to_string(),
-            ..config::Config::default()
-        };
-        let mut store = store::Store::open(&config.state_dir.join("state.db")).unwrap();
-        store.migrate().unwrap();
-        Fixture {
-            root,
-            config,
-            store,
-        }
-    }
-
-    fn add(fixture: &mut Fixture, state: tenants::State) -> store::Tenant {
-        let tenant = fixture
-            .store
-            .add_tenant(
-                &store::NewTenant {
-                    username: "shop".to_string(),
-                    php: "8.2".to_string(),
-                    quota_mb: 0,
-                },
-                1,
-                30_000,
-                &fixture.config.tenant_root,
-            )
-            .unwrap();
-        fixture.store.set_state(tenant.id, state, 2).unwrap();
-        fixture.store.tenant(tenant.id).unwrap().unwrap()
-    }
-
-    #[test]
-    fn starting_tenant_is_provisioned_and_marked_running() {
-        let mut fixture = fixture("provision");
-        let tenant = add(&mut fixture, tenants::State::Starting);
-        fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
-        queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
-        let mut runner = Runner::mock();
-        reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-
-        let stored = fixture.store.tenant(tenant.id).unwrap().unwrap();
-        assert_eq!(stored.state, "running");
-        assert!(runner.log.iter().any(|line| line.contains("useradd")));
-        assert!(runner
-            .log
-            .iter()
-            .any(|line| line.contains("CREATE DATABASE")));
-        assert!(runner.log.iter().any(|line| line.contains("enable --now")));
-        assert!(queue::pending(&fixture.config.run_dir).unwrap().is_empty());
-        assert!(fixture.root.join("pools/r3panel_30000.conf").exists());
-        assert!(names::ready(&fixture.config.run_dir, tenant.id).exists());
-        assert!(names::run_dir(&fixture.config.run_dir, tenant.id)
-            .join("cron")
-            .exists());
-    }
-
-    #[test]
-    fn deleting_moves_the_tree_and_marks_deleted() {
-        let mut fixture = fixture("delete");
-        let tenant = add(&mut fixture, tenants::State::Deleting);
-        fs::create_dir_all(&tenant.root).unwrap();
-        fs::write(Path::new(&tenant.root).join("index.php"), b"<?php").unwrap();
-        queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
-        let mut runner = Runner::mock();
-        reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-
-        let stored = fixture.store.tenant(tenant.id).unwrap().unwrap();
-        assert_eq!(stored.state, "deleted");
-        assert!(stored.deleted_at.is_some());
-        assert!(!Path::new(&tenant.root).exists());
-        assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
-        assert!(fixture
-            .config
-            .tenant_root
-            .join(".trash")
-            .join(tenant.id.to_string())
-            .exists());
-    }
-
-    #[test]
-    fn reconcile_writes_the_map_with_derived_targets() {
-        let mut fixture = fixture("map");
-        let tenant = add(&mut fixture, tenants::State::Starting);
-        fixture
-            .store
-            .add_domain("shop.example.com", tenant.id)
-            .unwrap();
-        queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
-        let mut runner = Runner::mock();
-        reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-        let rendered = fs::read_to_string(&fixture.config.nginx_map).unwrap();
-        assert!(rendered.contains("shop.example.com /"));
-        assert!(rendered.contains("unix:"));
-        assert!(rendered.contains("web.sock"));
-    }
-
-    #[test]
-    fn purge_removes_expired_rows_and_trash() {
-        let mut fixture = fixture("purge");
-        let tenant = add(&mut fixture, tenants::State::Deleted);
-        let trash = fixture
-            .config
-            .tenant_root
-            .join(".trash")
-            .join(tenant.id.to_string());
-        fs::create_dir_all(&trash).unwrap();
-        let old = now() - 8 * 86_400;
-        fixture
-            .store
-            .set_state(tenant.id, tenants::State::Deleted, old)
-            .unwrap();
-        let mut runner = Runner::mock();
-        purge(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-        assert!(fixture.store.tenant(tenant.id).unwrap().is_none());
-        assert!(!trash.exists());
-    }
-
-    #[test]
-    fn stopping_removes_the_pool_and_disables_the_timer() {
-        let mut fixture = fixture("stop");
-        let tenant = add(&mut fixture, tenants::State::Stopping);
-        let pool = plan::pool_path(&fixture.config, &tenant.php, tenant.id);
-        fs::write(
-            &pool, b"[x]
-",
-        )
-        .unwrap();
-        queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
-        let mut runner = Runner::mock();
-        reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-        assert_eq!(
-            fixture.store.tenant(tenant.id).unwrap().unwrap().state,
-            "stopped"
-        );
-        assert!(!pool.exists());
-        assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
-        assert!(runner.log.iter().any(|line| line.contains("disable --now")));
-    }
-}
+#[path = "tests.rs"]
+mod tests;

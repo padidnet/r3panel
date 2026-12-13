@@ -38,6 +38,23 @@ pub struct Tenant {
     pub deleted_at: Option<i64>,
 }
 
+/// A hostname binding and its verification state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Domain {
+    /// Canonical hostname.
+    pub host: String,
+    /// Tenant that claims the hostname.
+    pub tenant_id: i64,
+    /// Public DNS TXT token.
+    pub token: String,
+    /// `pending` or `verified`; advisory only, the map trusts the helper store.
+    pub status: String,
+    /// When the helper last verified the token.
+    pub verified_at: Option<i64>,
+    /// When the helper last attempted verification.
+    pub checked_at: Option<i64>,
+}
+
 /// A tenant to insert.
 #[derive(Debug, Clone)]
 pub struct NewTenant {
@@ -269,14 +286,19 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Bind a hostname to a tenant.
-    pub fn add_domain(&mut self, host: &str, tenant_id: i64) -> Result<(), StoreError> {
+    /// Bind a hostname to a tenant in the pending state.
+    pub fn add_domain(
+        &mut self,
+        host: &str,
+        tenant_id: i64,
+        token: &str,
+    ) -> Result<(), StoreError> {
         if self.tenant(tenant_id)?.is_none() {
             return Err(StoreError::NotFound(tenant_id));
         }
         let inserted = self.conn.execute(
-            "INSERT INTO domains (host, tenant_id) VALUES (?1, ?2)",
-            params![host, tenant_id],
+            "INSERT INTO domains (host, tenant_id, verify_token) VALUES (?1, ?2, ?3)",
+            params![host, tenant_id, token],
         );
         match inserted {
             Ok(_) => Ok(()),
@@ -327,16 +349,70 @@ impl Store {
     }
 
     /// Every hostname binding, ordered by host.
-    pub fn domains(&self) -> Result<Vec<(String, i64)>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT host, tenant_id FROM domains ORDER BY host")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at
+               FROM domains ORDER BY host",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(Domain {
+                host: row.get(0)?,
+                tenant_id: row.get(1)?,
+                token: row.get(2)?,
+                status: row.get(3)?,
+                verified_at: row.get(4)?,
+                checked_at: row.get(5)?,
+            })
+        })?;
         let mut domains = Vec::new();
         for row in rows {
             domains.push(row?);
         }
         Ok(domains)
+    }
+
+    /// Look up one binding.
+    pub fn domain(&self, host: &str) -> Result<Option<Domain>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at
+                   FROM domains WHERE host = ?1",
+                params![host],
+                |row| {
+                    Ok(Domain {
+                        host: row.get(0)?,
+                        tenant_id: row.get(1)?,
+                        token: row.get(2)?,
+                        status: row.get(3)?,
+                        verified_at: row.get(4)?,
+                        checked_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Record a successful verification for display purposes.
+    pub fn mark_verified(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'verified', verified_at = ?2, checked_at = ?2
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
+    }
+
+    /// Record a failed attempt; the binding returns to pending.
+    pub fn mark_checked(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'pending', verified_at = NULL, checked_at = ?2
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
     }
 
     /// Number of tenants.
@@ -532,15 +608,17 @@ mod tests {
         let tenant = store
             .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
-        store.add_domain("shop.example.com", tenant.id).unwrap();
-        store.add_domain("www.shop.example.com", tenant.id).unwrap();
-        assert_eq!(
-            store.domains().unwrap(),
-            vec![
-                ("shop.example.com".to_string(), tenant.id),
-                ("www.shop.example.com".to_string(), tenant.id)
-            ]
-        );
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
+        store
+            .add_domain("www.shop.example.com", tenant.id, &"b".repeat(64))
+            .unwrap();
+        let domains = store.domains().unwrap();
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].host, "shop.example.com");
+        assert_eq!(domains[0].tenant_id, tenant.id);
+        assert_eq!(domains[0].status, "pending");
         assert_eq!(
             store.remove_domain("shop.example.com").unwrap(),
             Some(tenant.id)
@@ -555,13 +633,15 @@ mod tests {
         let tenant = store
             .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
-        store.add_domain("shop.example.com", tenant.id).unwrap();
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
         assert!(matches!(
-            store.add_domain("shop.example.com", tenant.id),
+            store.add_domain("shop.example.com", tenant.id, &"a".repeat(64)),
             Err(StoreError::DuplicateDomain(_))
         ));
         assert!(matches!(
-            store.add_domain("other.example.com", 99999),
+            store.add_domain("other.example.com", 99999, &"c".repeat(64)),
             Err(StoreError::NotFound(_))
         ));
     }
@@ -572,10 +652,51 @@ mod tests {
         let tenant = store
             .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
-        store.add_domain("shop.example.com", tenant.id).unwrap();
-        store.add_domain("www.shop.example.com", tenant.id).unwrap();
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
+        store
+            .add_domain("www.shop.example.com", tenant.id, &"b".repeat(64))
+            .unwrap();
         assert_eq!(store.remove_domains_for(tenant.id).unwrap(), 2);
         assert!(store.domains().unwrap().is_empty());
+    }
+
+    #[test]
+    fn verification_state_is_recorded() {
+        let mut store = open("verify-state");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store
+            .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+            .unwrap();
+        store.mark_verified("shop.example.com", 10).unwrap();
+        let domain = store.domain("shop.example.com").unwrap().unwrap();
+        assert_eq!(domain.status, "verified");
+        assert_eq!(domain.verified_at, Some(10));
+        assert_eq!(domain.checked_at, Some(10));
+
+        store.mark_checked("shop.example.com", 20).unwrap();
+        let domain = store.domain("shop.example.com").unwrap().unwrap();
+        assert_eq!(domain.status, "pending");
+        assert_eq!(domain.verified_at, None);
+        assert_eq!(domain.checked_at, Some(20));
+    }
+
+    #[test]
+    fn tokens_must_be_64_hex_characters() {
+        let mut store = open("verify-token");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        assert!(store.add_domain("short.example", tenant.id, "abc").is_err());
+        assert!(store
+            .add_domain("upper.example", tenant.id, &"A".repeat(64))
+            .is_err());
+        assert!(store
+            .add_domain("ok.example", tenant.id, &"a".repeat(64))
+            .is_ok());
     }
 
     #[test]

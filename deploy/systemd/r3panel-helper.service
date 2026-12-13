@@ -29,4 +29,4 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
-ReadWritePaths=/etc /srv/r3panel /run/r3panel /var/lib/r3panel /var/log
+ReadWritePaths=/etc /srv/r3panel /run/r3panel /var/lib/r3panel /var/lib/r3panel-verified /var/log

@@ -25,3 +25,4 @@ pub mod queue;
 pub mod quota;
 pub mod store;
 pub mod tenants;
+pub mod token;

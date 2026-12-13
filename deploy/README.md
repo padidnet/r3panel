@@ -55,7 +55,14 @@ db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
 quota_backend   = ext4
+verified_db     = /var/lib/r3panel-verified/verified.db
+dns_txt_bin     = dig
+domain_verify_interval = 300
 ```
+
+Domain verification needs a DNS resolver client; install `bind9-dnsutils` (for
+`dig`) or point `dns_txt_bin` at an equivalent command. The verified set is
+stored in a root-only database outside the panel's state directory.
 
 ## 3. nginx
 
@@ -97,3 +104,21 @@ r3panel domain add 30000 shop.example.com
 
 Adding the tenant writes a queue request; systemd starts the helper, which
 creates the user, tree, quota, database account, pool and timer.
+
+## 6. Domain verification
+
+```sh
+r3panel domain add 30000 shop.example.com
+# prints the token and the record to create
+
+# at the DNS provider:
+#   _r3panel.shop.example.com.  TXT  "r3panel-verify=<token>"
+
+r3panel domain verify shop.example.com
+r3panel domain list
+```
+
+Only verified hosts are rendered into the nginx map. The helper checks DNS and
+records the proof in `/var/lib/r3panel-verified/verified.db` (root, `0700`
+directory); the panel's `verify_status` column is advisory and cannot route a
+host on its own.

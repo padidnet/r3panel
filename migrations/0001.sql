@@ -42,8 +42,16 @@ CREATE TABLE tenants (
 ) STRICT;
 
 CREATE TABLE domains (
-    host      TEXT PRIMARY KEY,
-    tenant_id INTEGER NOT NULL REFERENCES tenants (id) ON DELETE CASCADE
+    host          TEXT PRIMARY KEY,
+    tenant_id     INTEGER NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
+    verify_token  TEXT NOT NULL,
+    verify_status TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (verify_status IN ('pending', 'verified')),
+    verified_at   INTEGER,
+    checked_at    INTEGER,
+    CHECK (length(verify_token) = 64),
+    CHECK (verify_token NOT GLOB '*[^0-9a-f]*'),
+    CHECK ((verify_status = 'verified') = (verified_at IS NOT NULL))
 ) STRICT;
 
 CREATE INDEX domains_tenant ON domains (tenant_id);

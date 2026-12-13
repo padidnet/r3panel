@@ -40,6 +40,7 @@ without a test is a finding, not a note.
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
 | I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
+| I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 
 ## Trust boundaries
@@ -64,7 +65,8 @@ Everything here runs as root and deserves line-by-line review:
 | `converge` | choose state transition | state read from DB, validated |
 | `provision`/`ensure_user`/`ensure_tree`/`ensure_quota` | users, tree, quota | ids from DB range, names derived |
 | `write_pool`/`write_cron_wrapper` | root-owned config, tenant wrapper | templates from validated values |
-| `sync_map`/`map::write` | routing policy | host grammar, derived targets, atomic rename |
+| `sync_map`/`map::write` | routing policy | host grammar, derived targets, only root-verified rows, atomic rename |
+| `verified.rs` | DNS proof store | root-only directory, exact tenant+token match |
 | `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
 | `deploy/systemd/*`, `deploy/tmpfiles/*` | unit definitions | static, reviewed |
 
@@ -77,7 +79,7 @@ into a privileged path, that is a finding.
 |---|---|---|
 | Confused deputy | Can a less-trusted component choose a target for a more-privileged one? | map, helper argv, systemd units |
 | Arbitrary file read / traversal | Can `root`, `ready` or a path escape its tenant? | `map.rs`, `site.conf`, `files.rs` |
-| Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, host binding |
+| Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, DNS proof store |
 | SSRF | Can a target become an arbitrary socket or address? | `map.rs` (targets derived), helper |
 | Target injection | Can data become policy without validation? | `render_checked`, `domains::normalize` |
 | Symlink escape | Can a tenant symlink expose another path? | `disable_symlinks`, rehearsal |
@@ -116,6 +118,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-007 | 2026-12-13 | Helper sandbox blocked FPM logging and nginx socket creation | low | four documented exceptions | ADR-034 |
 | F-008 | 2026-12-13 | Panel could have replaced the static nginx site block | high | `site.conf` root-owned; panel has no write access | deploy |
 | F-009 | 2026-12-13 | Map file writable by the panel | critical | map dir root-owned; panel write denied | rehearsal |
+| F-010 | 2026-12-13 | A compromised panel could bind any hostname to any tenant (cross-tenant binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
 
 ## Finding template
 

@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use r3panel::{config, domains, names, queue, quota, store, tenants};
+use r3panel::{config, domains, names, queue, quota, store, tenants, token};
 
 use std::env;
 use std::error::Error;
@@ -31,8 +31,9 @@ Commands:
   tenant delete <id> --yes        soft-delete; purged after the retention period
   tenant rename <id> <username>   change the display label
   domain add <id> <host>          bind a hostname to a tenant
+  domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
-  domain list                     list bindings
+  domain list                     list bindings and status
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -275,14 +276,32 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             if store.tenant(id)?.is_none() {
                 return Err(format!("tenant {id} does not exist").into());
             }
-            match store.add_domain(&host, id) {
+            let new_token = token::random_hex(32)?;
+            match store.add_domain(&host, id, &new_token) {
                 Ok(()) => {}
                 Err(store::StoreError::DuplicateDomain(_))
                     if store.domain_owner(&host)? == Some(id) => {}
                 Err(error) => return Err(error.into()),
             }
             queue::enqueue(&config.run_dir, id)?;
-            println!("domain {host} -> tenant {id}");
+            let domain = store.domain(&host)?.ok_or("domain vanished after insert")?;
+            println!("domain {} -> tenant {} ({})", domain.host, id, domain.status);
+            if domain.status != "verified" {
+                println!(
+                    "  add DNS TXT: _r3panel.{} = r3panel-verify={}",
+                    domain.host, domain.token
+                );
+                println!("  then: r3panel domain verify {}", domain.host);
+            }
+            Ok(())
+        }
+        Some("verify") => {
+            let host = domains::normalize(args.get(1).ok_or("domain verify needs a host")?)?;
+            let Some(id) = store.domain_owner(&host)? else {
+                return Err(format!("domain {host} does not exist").into());
+            };
+            queue::enqueue(&config.run_dir, id)?;
+            println!("verification queued for {host}");
             Ok(())
         }
         Some("remove") => {
@@ -295,12 +314,22 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("list") => {
-            for (host, id) in store.domains()? {
-                println!("{host} {id}");
+            for domain in store.domains()? {
+                if domain.status == "verified" {
+                    println!("{} tenant={} verified", domain.host, domain.tenant_id);
+                } else {
+                    println!(
+                        "{} tenant={} pending token={}",
+                        domain.host, domain.tenant_id, domain.token
+                    );
+                }
             }
             Ok(())
         }
-        _ => Err("usage: domain add <id> <host> | domain remove <host> | domain list".into()),
+        _ => Err(
+            "usage: domain add <id> <host> | domain verify <host> | domain remove <host> | domain list"
+                .into(),
+        ),
     }
 }
 
