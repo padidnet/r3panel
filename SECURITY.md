@@ -41,6 +41,57 @@ The panel has **no TCP listener** and no outbound network:
 TLS is outside the core. If the operator enables it, certificates and the `:443`
 include are operator-owned files; the panel neither reads nor writes them.
 
+## Routing policy boundary
+
+The nginx `map` is privileged **routing policy**, not application data. Each
+entry selects three security-sensitive targets for a host: the filesystem root
+nginx may serve, the FastCGI socket it may execute against, and the readiness
+marker that decides 503.
+
+If the unprivileged panel could author that map, a panel compromise would become
+a confused-deputy escalation:
+
+| Tampered target | Consequence |
+|---|---|
+| `root /` or `root /etc` | arbitrary file read as the nginx worker (passwd, configs, other tenants) |
+| `socket unix:/run/r3panel/<other>/web.sock` with that tenant's root | execute another tenant's PHP **as that tenant** |
+| `socket 127.0.0.1:<port>` | FastCGI-shaped SSRF against local services |
+| `ready /etc/passwd` | readiness bypass |
+| a symlink inside a tenant tree | static file escape outside the tree |
+
+The bug classes have names, and auditors should look for them explicitly:
+**confused deputy**, **trust-boundary violation**, **path traversal / arbitrary
+file read**, **cross-tenant routing**, **SSRF**, **target injection** (the
+data-only variant of configuration injection), **symlink escape**, and
+**TOCTOU** between validation and reload.
+
+Controls, in order of importance:
+
+1. **Only the root helper writes the map.** The panel stores domain bindings in
+   SQLite and enqueues; it has no write access to nginx configuration.
+2. **Targets are derived, never stored.** Root, socket and readiness come from
+   the immutable tenant id in `names.rs`; the database cannot name a path.
+3. **The helper validates every row before rendering** (canonical hostname, id
+   range). An invalid row aborts the rewrite, leaving the last good map.
+4. **The static site block is root-owned** and the map contains only `map`
+   entries; there is no directive injection surface.
+5. **`disable_symlinks on`** prevents a tenant symlink from escaping its tree.
+6. **Reload only after `nginx -t`**, and the helper rewrites the map on every
+   run, so tampering is repaired on the next timer tick even without a tenant
+   action.
+
+Residual risks, accepted for now:
+
+- A compromised panel can bind an arbitrary *hostname* to a tenant it can write.
+  That is cross-tenant host binding (phishing, host-based auth bypass inside the
+  tenant app), not arbitrary file or code access. Domain ownership verification
+  (DNS TXT or HTTP token) is the planned control; until then the action is
+  logged and audited.
+- The nginx worker can read every tenant tree because it serves them. A bug that
+  escaped the derived-target rule would expose that; the rule lives in one
+  function and is tested against tampered rows.
+- nginx, kernel and hardware vulnerabilities are out of scope.
+
 ## Privilege surface
 
 | Thing | Privilege | Why it is acceptable |
@@ -85,6 +136,8 @@ that tenant's database. That is the isolation boundary.
    and refuses anything else.
 6. No tenant shares a database account with another tenant.
 7. Usernames never become paths, units or database names; only ids do.
+8. Only root writes routing policy; the panel writes intent to SQLite.
+9. Routing targets are derived from the tenant id, never stored or accepted.
 8. The queue carries tenant ids, never commands; the helper derives the action
    from the database.
 9. Hostnames are validated DNS names; they become map keys, never directives.
@@ -97,7 +150,8 @@ that tenant's database. That is the isolation boundary.
 |---|---|---|
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
-| Panel writes nginx logic | high | map file only; static site config is root-owned |
+| Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
+| Cross-tenant hostname binding by a compromised panel | medium (accepted) | domain ownership verification planned; actions audited |
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
 | Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use r3panel::{config, names, plan, queue, quota, store, tenants};
+use r3panel::{config, map, names, plan, queue, quota, store, tenants};
 
 const USAGE: &str = "\
 r3panel-helper <command>
@@ -193,7 +193,8 @@ fn reconcile(
         }
         queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
     }
-    if routing_changed {
+    let map_changed = sync_map(config, store)?;
+    if routing_changed || map_changed {
         reload_nginx(config, runner)?;
     }
     purge(config, store, runner)
@@ -411,6 +412,20 @@ fn validate_and_reload_fpm(
     runner.exec("systemctl", &["reload".into(), service])
 }
 
+/// Regenerate the routing map from the database. Only root does this; targets
+/// are derived from the tenant id, never taken from stored rows.
+fn sync_map(config: &config::Config, store: &store::Store) -> Result<bool, String> {
+    let rows = store.domains().map_err(|error| error.to_string())?;
+    let content = map::render_checked(&rows, config).map_err(|error| error.to_string())?;
+    let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
+    if current == content {
+        return Ok(false);
+    }
+    map::write(&config.nginx_map, &content)
+        .map_err(|error| format!("{}: {error}", config.nginx_map.display()))?;
+    Ok(true)
+}
+
 fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), String> {
     runner.exec(&config.nginx_bin, &["-t".into()])?;
     runner.exec(
@@ -601,11 +616,13 @@ mod tests {
         fs::create_dir_all(root.join("run")).unwrap();
         fs::create_dir_all(root.join("tenants")).unwrap();
         fs::create_dir_all(root.join("pools")).unwrap();
+        fs::create_dir_all(root.join("nginx")).unwrap();
         let config = config::Config {
             state_dir: root.join("state"),
             run_dir: root.join("run"),
             tenant_root: root.join("tenants"),
             php_pool_dir: root.join("pools").display().to_string(),
+            nginx_map: root.join("nginx/tenants.map"),
             quota_backend: "none".to_string(),
             ..config::Config::default()
         };
@@ -682,6 +699,23 @@ mod tests {
             .join(".trash")
             .join(tenant.id.to_string())
             .exists());
+    }
+
+    #[test]
+    fn reconcile_writes_the_map_with_derived_targets() {
+        let mut fixture = fixture("map");
+        let tenant = add(&mut fixture, tenants::State::Starting);
+        fixture
+            .store
+            .add_domain("shop.example.com", tenant.id)
+            .unwrap();
+        queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+        let mut runner = Runner::mock();
+        reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+        let rendered = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+        assert!(rendered.contains("shop.example.com /"));
+        assert!(rendered.contains("unix:"));
+        assert!(rendered.contains("web.sock"));
     }
 
     #[test]

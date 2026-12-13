@@ -34,9 +34,11 @@ Binary: `v0.1.0-rc.3` static musl, installed from the GitHub release.
    log, and `nginx -t` creates listening sockets; both are now allowed.
 5. **Domain add was not idempotent.** A failure after the database insert left
    a duplicate; a retry now reconciles the same owner instead of erroring.
-6. **The panel needs traversal of `/etc/nginx/r3panel`.** The directory is
-   group `r3panel-web`; only `generated/` is writable by the panel, so it can
-   never replace the root-owned `site.conf`.
+6. **The panel must never author routing policy.** The first version let the
+   panel write the map, which meant a panel compromise could choose any root or
+   FastCGI socket (confused deputy). The map is now root-owned and written only
+   by the helper from validated, derived targets; the panel writes intent to
+   SQLite. `disable_symlinks on` closes the tenant-symlink file-read path.
 
 ## Not covered
 

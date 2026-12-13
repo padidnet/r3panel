@@ -215,9 +215,12 @@ does not create `<id>.<zone>` names; an external control plane may add one
 through the API as a bootstrap, but that is not default behaviour.
 
 Domains are validated (`[a-z0-9-]` labels, two or more, punycode only) and
-stored as host → tenant. The panel emits three nginx `map`s: known host, tenant
-root, FastCGI socket, and readiness file. The file is data only and is written
-atomically.
+stored as host → tenant. The panel only records bindings; the **root helper**
+renders the nginx `map`s (known host, derived root, derived socket, derived
+readiness) after validating every row, and rewrites them on every reconcile.
+The panel has no write access to nginx configuration, so a panel compromise
+cannot choose a filesystem root or a FastCGI socket. See the routing-policy
+boundary in SECURITY.
 
 Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a
@@ -240,7 +243,7 @@ The split is *static logic* versus *panel data*:
 | File | Owner | Contents |
 |---|---|---|
 | `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
-| `/etc/nginx/r3panel/generated/tenants.map` | panel | only `map` entries: host → root, socket, readiness |
+| `/etc/nginx/r3panel/generated/tenants.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
 | `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per tenant, from a template |
 | `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3_%i` |

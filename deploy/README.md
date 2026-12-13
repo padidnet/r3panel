@@ -10,11 +10,11 @@ groupadd --system r3panel-web
 useradd --system --no-create-home --home-dir /nonexistent \
     --shell /usr/sbin/nologin --gid r3panel-web r3panel
 usermod -aG r3panel-web www-data        # the nginx worker
-install -d -m 0750 /var/lib/r3panel /etc/r3panel /etc/nginx/r3panel
-install -d -m 0750 /etc/nginx/r3panel/generated
+install -d -m 0750 /var/lib/r3panel /etc/r3panel
+install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated
 install -d -m 0755 /srv/r3panel
-chgrp r3panel-web /etc/nginx/r3panel
-chown r3panel:r3panel-web /var/lib/r3panel /etc/nginx/r3panel/generated
+chown r3panel:r3panel-web /var/lib/r3panel
+install -m 0644 deploy/nginx/empty.map /etc/nginx/r3panel/generated/tenants.map
 install -m 0644 deploy/tmpfiles/r3panel.conf /etc/tmpfiles.d/r3panel.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 ```
@@ -67,7 +67,12 @@ include /etc/nginx/r3panel/site.conf;
 ```
 
 Copy `deploy/nginx/r3panel-site.conf` to `/etc/nginx/r3panel/site.conf`
-(root-owned, `0644`). TLS is optional and operator-managed.
+(root-owned, `0644`) and `deploy/nginx/empty.map` to
+`/etc/nginx/r3panel/generated/tenants.map` so nginx starts before the first
+reconcile. TLS is optional and operator-managed.
+
+The generated directory is root-owned. The panel cannot write routing policy;
+only `r3panel-helper` regenerates the map from validated, derived targets.
 
 ## 4. Units
 

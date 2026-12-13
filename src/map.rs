@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::config::Config;
-use crate::names;
+use crate::{domains, names, tenants};
 
 /// Render the map file for the given host → tenant rows.
 ///
@@ -57,6 +57,42 @@ pub fn render(rows: &[(String, i64)], config: &Config) -> String {
     }
     out.push_str("}\n");
     out
+}
+
+/// Map validation error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MapError {
+    /// A hostname was not in canonical form.
+    Host(String),
+    /// A tenant id was outside the accepted range.
+    Id(i64),
+}
+
+impl std::fmt::Display for MapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(host) => write!(f, "map: invalid hostname `{host}`"),
+            Self::Id(id) => write!(f, "map: invalid tenant id {id}"),
+        }
+    }
+}
+
+impl std::error::Error for MapError {}
+
+/// Render a map only after validating every key and id.
+///
+/// This is the helper's entry point: the panel database is treated as
+/// untrusted, so a hostname must already be canonical and every id must be in
+/// range. The targets themselves are derived from the id, never stored.
+pub fn render_checked(rows: &[(String, i64)], config: &Config) -> Result<String, MapError> {
+    for (host, id) in rows {
+        match domains::normalize(host) {
+            Ok(normalized) if normalized == *host => {}
+            _ => return Err(MapError::Host(host.clone())),
+        }
+        tenants::validate_id(*id).map_err(|_| MapError::Id(*id))?;
+    }
+    Ok(render(rows, config))
 }
 
 /// Write the map atomically with mode `0644`.
@@ -112,6 +148,24 @@ mod tests {
         let a = rendered.find("a.example.com").unwrap();
         let b = rendered.find("b.example.com").unwrap();
         assert!(a < b, "entries are sorted");
+    }
+
+    #[test]
+    fn checked_render_rejects_tampered_rows() {
+        let config = config(Path::new("/srv"));
+        for host in [
+            "Shop.Example.com",
+            "/etc/passwd",
+            "a b.example",
+            "../x.example",
+        ] {
+            let rows = vec![(host.to_string(), 30_000)];
+            assert!(render_checked(&rows, &config).is_err(), "{host}");
+        }
+        let rows = vec![("shop.example.com".to_string(), 99_999)];
+        assert!(render_checked(&rows, &config).is_err());
+        let rows = vec![("shop.example.com".to_string(), 30_000)];
+        assert!(render_checked(&rows, &config).is_ok());
     }
 
     #[test]

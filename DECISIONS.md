@@ -242,3 +242,13 @@ and a system-call allowlist. Four exceptions are required by the work it does:
 and mode `0751` on `/run/r3panel` so a tenant can traverse to its own cron
 wrapper (other tenants' runtime directories stay `0750`). Each is listed in
 DESIGN and must be justified again if it ever expands.
+
+## ADR-035 — Only root authors routing policy
+
+The panel records domain bindings in SQLite and enqueues; the helper renders the
+nginx map from validated rows, deriving every target from the tenant id, and
+rewrites it on each run. A panel compromise therefore cannot point a host at `/`
+or at another tenant's FastCGI socket. Rejected: panel-written map (confused
+deputy: arbitrary root/socket targets), per-tenant server blocks written by the
+panel (same authority with more config), nginx dynamic configuration APIs (same
+boundary, more surface).

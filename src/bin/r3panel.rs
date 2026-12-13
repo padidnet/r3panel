@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use r3panel::{config, domains, map, names, queue, quota, store, tenants};
+use r3panel::{config, domains, names, queue, quota, store, tenants};
 
 use std::env;
 use std::error::Error;
@@ -102,16 +102,6 @@ fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    if let Some(parent) = config.nginx_map.parent() {
-        if parent.is_dir() {
-            if let Err(error) = map::write(&config.nginx_map, &map::render(&[], &config)) {
-                eprintln!(
-                    "warning: could not write {}: {error}",
-                    config.nginx_map.display()
-                );
-            }
-        }
-    }
     let queue_dir = config.queue_dir();
     fs::create_dir_all(&queue_dir)?;
     fs::set_permissions(&queue_dir, fs::Permissions::from_mode(0o700))?;
@@ -197,9 +187,7 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err("tenant delete requires --yes".into());
             }
             let id = parse_id(args.get(1).ok_or("tenant delete needs an id")?)?;
-            if store.remove_domains_for(id)? > 0 {
-                refresh_map(&config, &store)?;
-            }
+            store.remove_domains_for(id)?;
             transition(&config, &mut store, args, tenants::State::Deleting)
         }
         Some("rename") => {
@@ -210,16 +198,9 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             println!("tenant {id} username={username}");
             Ok(())
         }
-        Some("state") => {
-            let id = parse_id(args.get(1).ok_or("tenant state needs an id")?)?;
-            let state = tenants::State::parse(args.get(2).ok_or("tenant state needs a state")?)?;
-            store.set_state(id, state, now()?)?;
-            println!("tenant {id} state={}", state.as_str());
-            Ok(())
-        }
         _ => Err(
-            "usage: tenant list | tenant add <username> | tenant rename <id> <username> | \
-                  tenant state <id> <state>"
+            "usage: tenant list | tenant add <username> | tenant start <id> | \
+                  tenant stop <id> | tenant delete <id> --yes | tenant rename <id> <username>"
                 .into(),
         ),
     }
@@ -300,7 +281,6 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     if store.domain_owner(&host)? == Some(id) => {}
                 Err(error) => return Err(error.into()),
             }
-            refresh_map(&config, &store)?;
             queue::enqueue(&config.run_dir, id)?;
             println!("domain {host} -> tenant {id}");
             Ok(())
@@ -310,7 +290,6 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let Some(id) = store.remove_domain(&host)? else {
                 return Err(format!("domain {host} does not exist").into());
             };
-            refresh_map(&config, &store)?;
             queue::enqueue(&config.run_dir, id)?;
             println!("domain {host} removed");
             Ok(())
@@ -323,13 +302,6 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         _ => Err("usage: domain add <id> <host> | domain remove <host> | domain list".into()),
     }
-}
-
-fn refresh_map(config: &config::Config, store: &store::Store) -> Result<(), Box<dyn Error>> {
-    let rows = store.domains()?;
-    let content = map::render(&rows, config);
-    map::write(&config.nginx_map, &content)?;
-    Ok(())
 }
 
 fn transition(
