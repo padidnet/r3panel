@@ -60,6 +60,8 @@ pub enum StoreError {
     DuplicateId(i64),
     /// The username is already taken.
     DuplicateUsername(String),
+    /// The hostname is already bound to a tenant.
+    DuplicateDomain(String),
     /// The tenant does not exist.
     NotFound(i64),
     /// The tenant root path could not be represented as UTF-8.
@@ -75,6 +77,7 @@ impl fmt::Display for StoreError {
             Self::IdExhausted => write!(f, "store: no free tenant id in the configured range"),
             Self::DuplicateId(id) => write!(f, "store: tenant id {id} already exists"),
             Self::DuplicateUsername(name) => write!(f, "store: username `{name}` already exists"),
+            Self::DuplicateDomain(host) => write!(f, "store: domain `{host}` already exists"),
             Self::NotFound(id) => write!(f, "store: tenant {id} does not exist"),
             Self::InvalidRoot => write!(f, "store: tenant root is not valid UTF-8"),
             Self::NewerSchema(v) => {
@@ -266,6 +269,64 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Bind a hostname to a tenant.
+    pub fn add_domain(&mut self, host: &str, tenant_id: i64) -> Result<(), StoreError> {
+        if self.tenant(tenant_id)?.is_none() {
+            return Err(StoreError::NotFound(tenant_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO domains (host, tenant_id) VALUES (?1, ?2)",
+            params![host, tenant_id],
+        );
+        match inserted {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                Err(StoreError::DuplicateDomain(host.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Remove a hostname, returning the tenant that owned it.
+    pub fn remove_domain(&mut self, host: &str) -> Result<Option<i64>, StoreError> {
+        let owner: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT tenant_id FROM domains WHERE host = ?1",
+                params![host],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if owner.is_some() {
+            self.conn
+                .execute("DELETE FROM domains WHERE host = ?1", params![host])?;
+        }
+        Ok(owner)
+    }
+
+    /// Remove every hostname bound to a tenant; returns how many were removed.
+    pub fn remove_domains_for(&mut self, tenant_id: i64) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM domains WHERE tenant_id = ?1",
+            params![tenant_id],
+        )?)
+    }
+
+    /// Every hostname binding, ordered by host.
+    pub fn domains(&self) -> Result<Vec<(String, i64)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT host, tenant_id FROM domains ORDER BY host")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut domains = Vec::new();
+        for row in rows {
+            domains.push(row?);
+        }
+        Ok(domains)
+    }
+
     /// Number of tenants.
     pub fn count(&self) -> Result<u64, StoreError> {
         let count: i64 = self
@@ -451,6 +512,58 @@ mod tests {
         assert!(store.remove(tenant.id).unwrap());
         assert!(store.tenant(tenant.id).unwrap().is_none());
         assert!(!store.remove(tenant.id).unwrap());
+    }
+
+    #[test]
+    fn domains_bind_and_unbind() {
+        let mut store = open("domains");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store.add_domain("shop.example.com", tenant.id).unwrap();
+        store.add_domain("www.shop.example.com", tenant.id).unwrap();
+        assert_eq!(
+            store.domains().unwrap(),
+            vec![
+                ("shop.example.com".to_string(), tenant.id),
+                ("www.shop.example.com".to_string(), tenant.id)
+            ]
+        );
+        assert_eq!(
+            store.remove_domain("shop.example.com").unwrap(),
+            Some(tenant.id)
+        );
+        assert_eq!(store.domains().unwrap().len(), 1);
+        assert_eq!(store.remove_domain("shop.example.com").unwrap(), None);
+    }
+
+    #[test]
+    fn domains_reject_duplicates_and_unknown_tenants() {
+        let mut store = open("domains-errors");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store.add_domain("shop.example.com", tenant.id).unwrap();
+        assert!(matches!(
+            store.add_domain("shop.example.com", tenant.id),
+            Err(StoreError::DuplicateDomain(_))
+        ));
+        assert!(matches!(
+            store.add_domain("other.example.com", 99999),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn removing_a_tenant_removes_its_domains() {
+        let mut store = open("domains-cascade");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store.add_domain("shop.example.com", tenant.id).unwrap();
+        store.add_domain("www.shop.example.com", tenant.id).unwrap();
+        assert_eq!(store.remove_domains_for(tenant.id).unwrap(), 2);
+        assert!(store.domains().unwrap().is_empty());
     }
 
     #[test]

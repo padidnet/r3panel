@@ -205,10 +205,24 @@ A tenant has **zero or more domains**. The core has no concept of a zone and
 does not create `<id>.<zone>` names; an external control plane may add one
 through the API as a bootstrap, but that is not default behaviour.
 
-Domains are stored as host → tenant and emitted as nginx `map` entries. TLS is
-optional: if the operator supplies a certificate include, nginx serves `:443`;
-otherwise the tenant is plain HTTP. The core never issues, stores or renews
-certificates.
+Domains are validated (`[a-z0-9-]` labels, two or more, punycode only) and
+stored as host → tenant. The panel emits three nginx `map`s: known host, tenant
+root, FastCGI socket, and readiness file. The file is data only and is written
+atomically.
+
+Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
+when provisioning succeeds and removed on stop or delete. That is what makes a
+stopped tenant a clean **503** without touching nginx configuration. Unknown
+hosts get **421** from the `known` map.
+
+The static server block lives in [`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf);
+the operator includes it and the generated map from `http {}`. Host setup also
+creates the `r3panel-web` group and adds the nginx worker user to it, so the
+worker can connect to tenant sockets.
+
+TLS is optional: if the operator supplies a certificate include, nginx serves
+`:443`; otherwise the tenant is plain HTTP. The core never issues, stores or
+renews certificates.
 
 ## Configuration generation
 
@@ -304,7 +318,7 @@ before applying a migration.
 
 1. **State and rules** — done: schema, identity, quotas, names, CLI.
 2. **Installer** — done: queue contract, reconcile, users, trees, pools, database accounts, quotas, delete/purge.
-3. **Generation** — nginx map + static site, systemd unit installation.
+3. **Generation** — map generator and static site done; systemd unit installation remains.
 4. **Control API + auth** — unix socket JSON, sessions, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.
 6. **Migration** — import tenants from the existing panel.

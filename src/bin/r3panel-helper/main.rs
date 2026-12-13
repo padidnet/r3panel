@@ -213,6 +213,7 @@ fn converge(
         }
         "stopping" | "stopped" => {
             disable_timer(runner, tenant.id);
+            remove_ready(config, tenant)?;
             remove_pool(config, runner, tenant)?;
             if tenant.state == "stopping" {
                 store
@@ -235,8 +236,10 @@ fn provision(
     runner: &mut Runner,
     tenant: &store::Tenant,
 ) -> Result<(), String> {
+    remove_ready(config, tenant)?;
     ensure_user(runner, tenant)?;
     ensure_tree(runner, tenant)?;
+    ensure_run_dir(config, runner, tenant)?;
     ensure_quota(config, runner, tenant)?;
     runner.sql(&plan::database_sql(
         tenant.id,
@@ -245,6 +248,7 @@ fn provision(
     ))?;
     write_pool(config, tenant)?;
     validate_and_reload_fpm(config, runner, tenant)?;
+    write_ready(config, tenant)?;
     runner.exec(
         "systemctl",
         &[
@@ -287,6 +291,29 @@ fn ensure_user(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String
             "--shell".into(),
             "/usr/sbin/nologin".into(),
             user,
+        ],
+    )
+}
+
+fn ensure_run_dir(
+    config: &config::Config,
+    runner: &mut Runner,
+    tenant: &store::Tenant,
+) -> Result<(), String> {
+    let user = names::unix_user(tenant.id);
+    runner.exec(
+        "install",
+        &[
+            "-d".into(),
+            "-o".into(),
+            user,
+            "-g".into(),
+            names::WEB_GROUP.into(),
+            "-m".into(),
+            "0750".into(),
+            names::run_dir(&config.run_dir, tenant.id)
+                .display()
+                .to_string(),
         ],
     )
 }
@@ -391,6 +418,31 @@ fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), Stri
     )
 }
 
+fn write_ready(config: &config::Config, tenant: &store::Tenant) -> Result<(), String> {
+    let path = names::ready(&config.run_dir, tenant.id);
+    fs::write(&path, b"").map_err(|error| format!("{}: {error}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn remove_ready(config: &config::Config, tenant: &store::Tenant) -> Result<(), String> {
+    let path = names::ready(&config.run_dir, tenant.id);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
+    let path = names::run_dir(&config.run_dir, id);
+    if path.exists() {
+        fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn remove_pool(
     config: &config::Config,
     runner: &mut Runner,
@@ -440,6 +492,7 @@ fn delete(
     }
 
     runner.sql(&plan::database_drop_sql(tenant.id))?;
+    remove_run_dir(config, tenant.id)?;
     store
         .set_state(tenant.id, tenants::State::Deleted, now())
         .map_err(|error| error.to_string())
@@ -551,6 +604,7 @@ mod tests {
     fn starting_tenant_is_provisioned_and_marked_running() {
         let mut fixture = fixture("provision");
         let tenant = add(&mut fixture, tenants::State::Starting);
+        fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
         queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
         let mut runner = Runner::mock();
         reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
@@ -565,6 +619,7 @@ mod tests {
         assert!(runner.log.iter().any(|line| line.contains("enable --now")));
         assert!(queue::pending(&fixture.config.run_dir).unwrap().is_empty());
         assert!(fixture.root.join("pools/r3panel_30000.conf").exists());
+        assert!(names::ready(&fixture.config.run_dir, tenant.id).exists());
     }
 
     #[test]
@@ -581,6 +636,7 @@ mod tests {
         assert_eq!(stored.state, "deleted");
         assert!(stored.deleted_at.is_some());
         assert!(!Path::new(&tenant.root).exists());
+        assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
         assert!(fixture
             .config
             .tenant_root
@@ -628,6 +684,7 @@ mod tests {
             "stopped"
         );
         assert!(!pool.exists());
+        assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
         assert!(runner.log.iter().any(|line| line.contains("disable --now")));
     }
 }

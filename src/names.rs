@@ -24,6 +24,11 @@ pub fn run_dir(run: &Path, id: i64) -> PathBuf {
     run.join(id.to_string())
 }
 
+/// Tenant readiness marker: `<run>/<id>/ready`.
+pub fn ready(run: &Path, id: i64) -> PathBuf {
+    run_dir(run, id).join("ready")
+}
+
 /// Tenant FastCGI socket: `<run>/<id>/web.sock`.
 pub fn socket(run: &Path, id: i64) -> PathBuf {
     run_dir(run, id).join("web.sock")

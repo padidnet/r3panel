@@ -223,3 +223,12 @@ are written atomically, and are validated (name, type, size, id range). The
 helper drains until empty and purges in the same run. Rejected: a command
 protocol (widens the privileged interface), direct systemd calls from the panel
 (needs polkit or privilege), a privileged daemon (long-running surface).
+
+## ADR-033 — Readiness is a file, not a config rewrite
+
+Stopping a tenant removes `/run/r3panel/<id>/ready`; nginx checks that file per
+request. State changes therefore need no map rewrite and no reload. Domain
+changes rewrite the data-only map and enqueue a tenant so the helper reloads
+nginx once. Rejected: regenerating the map on every state change (reload storms,
+write races), mapping stopped tenants to a per-state vhost (same problem with
+more config).

@@ -39,12 +39,16 @@ r3panel tenant stop 30000
 r3panel tenant delete 30000 --yes
 r3panel tenant list
 r3panel tenant rename 30000 store
+r3panel domain add 30000 shop.example.com
+r3panel domain list
 ```
 
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
-user, tree, quota, database account, pool and timer. nginx map generation and
-the web UI are the next milestones. See [DESIGN.md](DESIGN.md).
+user, tree, quota, database account, pool and timer. The nginx map generator and the static site block
+([`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf)) are in
+place: a stopped tenant is a clean 503 via its readiness file. systemd unit
+installation and the web UI are the next milestones. See [DESIGN.md](DESIGN.md).
 
 ## Build
 

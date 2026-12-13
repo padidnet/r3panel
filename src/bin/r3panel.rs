@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use r3panel::{config, names, queue, quota, store, tenants};
+use r3panel::{config, domains, map, names, queue, quota, store, tenants};
 
 use std::env;
 use std::error::Error;
@@ -30,6 +30,9 @@ Commands:
   tenant stop <id>                stop requests and cron
   tenant delete <id> --yes        soft-delete; purged after the retention period
   tenant rename <id> <username>   change the display label
+  domain add <id> <host>          bind a hostname to a tenant
+  domain remove <host>            unbind a hostname
+  domain list                     list bindings
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -63,6 +66,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "init" => init(&config_path),
         "doctor" => doctor(&config_path),
         "tenant" => tenant(&config_path, &rest[1..]),
+        "domain" => domain(&config_path, &rest[1..]),
         other => Err(format!("unknown command `{other}` (try `r3panel help`)").into()),
     }
 }
@@ -175,6 +179,10 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             if !args.iter().any(|arg| arg == "--yes") {
                 return Err("tenant delete requires --yes".into());
             }
+            let id = parse_id(args.get(1).ok_or("tenant delete needs an id")?)?;
+            if store.remove_domains_for(id)? > 0 {
+                refresh_map(&config, &store)?;
+            }
             transition(&config, &mut store, args, tenants::State::Deleting)
         }
         Some("rename") => {
@@ -254,6 +262,51 @@ fn add_tenant(
     println!("  user   {}", names::unix_user(tenant.id));
     println!("  db     {}", names::database(tenant.id));
     println!("  timer  {}", names::cron_timer(tenant.id));
+    Ok(())
+}
+
+fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let id = parse_id(args.get(1).ok_or("domain add needs a tenant id")?)?;
+            let host = domains::normalize(args.get(2).ok_or("domain add needs a host")?)?;
+            if store.tenant(id)?.is_none() {
+                return Err(format!("tenant {id} does not exist").into());
+            }
+            store.add_domain(&host, id)?;
+            refresh_map(&config, &store)?;
+            queue::enqueue(&config.run_dir, id)?;
+            println!("domain {host} -> tenant {id}");
+            Ok(())
+        }
+        Some("remove") => {
+            let host = domains::normalize(args.get(1).ok_or("domain remove needs a host")?)?;
+            let Some(id) = store.remove_domain(&host)? else {
+                return Err(format!("domain {host} does not exist").into());
+            };
+            refresh_map(&config, &store)?;
+            queue::enqueue(&config.run_dir, id)?;
+            println!("domain {host} removed");
+            Ok(())
+        }
+        Some("list") => {
+            for (host, id) in store.domains()? {
+                println!("{host} {id}");
+            }
+            Ok(())
+        }
+        _ => Err("usage: domain add <id> <host> | domain remove <host> | domain list".into()),
+    }
+}
+
+fn refresh_map(config: &config::Config, store: &store::Store) -> Result<(), Box<dyn Error>> {
+    let rows = store.domains()?;
+    let content = map::render(&rows, config);
+    map::write(&config.nginx_map, &content)?;
     Ok(())
 }
 
