@@ -76,6 +76,10 @@ Controls, in order of importance:
 4. **The static site block is root-owned** and the map contains only `map`
    entries; there is no directive injection surface.
 5. **`disable_symlinks on`** prevents a tenant symlink from escaping its tree.
+   A blocked *static* symlink falls through `try_files` to the application's
+   front controller, so the status can be 200 with the app body — the linked
+   file is never served. A PHP symlink returns 404. Auditors should compare the
+   response body, not only the status.
 6. **Reload only after `nginx -t`**, and the helper rewrites the map on every
    run, so tampering is repaired on the next timer tick even without a tenant
    action.
@@ -90,6 +94,10 @@ Residual risks, accepted for now:
 - The nginx worker can read every tenant tree because it serves them. A bug that
   escaped the derived-target rule would expose that; the rule lives in one
   function and is tested against tampered rows.
+- The map file is root-owned and is rewritten by the helper on every run. A
+  panel that tampers with the database cannot choose a target, and a panel that
+  tries to write the map is denied by the filesystem; the next timer tick
+  repairs any manual damage.
 - nginx, kernel and hardware vulnerabilities are out of scope.
 
 ## Privilege surface
