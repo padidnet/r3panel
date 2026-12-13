@@ -91,9 +91,16 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
 
 fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
-    for directory in [&config.state_dir, &config.run_dir, &config.tenant_root] {
+    for directory in [&config.state_dir, &config.run_dir] {
         fs::create_dir_all(directory)?;
         fs::set_permissions(directory, fs::Permissions::from_mode(0o750))?;
+    }
+    if !config.tenant_root.is_dir() {
+        return Err(format!(
+            "tenant root {} must exist (see deploy/README.md)",
+            config.tenant_root.display()
+        )
+        .into());
     }
     let queue_dir = config.queue_dir();
     fs::create_dir_all(&queue_dir)?;

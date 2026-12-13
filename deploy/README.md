@@ -10,11 +10,15 @@ groupadd --system r3panel-web
 useradd --system --no-create-home --home-dir /nonexistent \
     --shell /usr/sbin/nologin --gid r3panel-web r3panel
 usermod -aG r3panel-web www-data        # the nginx worker
-install -d -m 0750 /var/lib/r3panel /srv/r3panel /etc/nginx/r3panel /etc/r3panel
-chown r3panel:r3panel /var/lib/r3panel
+install -d -m 0750 /var/lib/r3panel /etc/nginx/r3panel /etc/r3panel
+install -d -m 0755 /srv/r3panel
+chown r3panel:r3panel /var/lib/r3panel /etc/nginx/r3panel
+install -m 0644 deploy/tmpfiles/r3panel.conf /etc/tmpfiles.d/r3panel.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 ```
 
-`/run/r3panel` is created by the panel runtime (or by `r3panel init`).
+`/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
+also creates them for a first run.
 
 ## 2. Binaries and configuration
 
