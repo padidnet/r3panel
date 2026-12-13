@@ -424,8 +424,29 @@ fn validate_and_reload_fpm(
     runner.exec("systemctl", &["reload".into(), service])
 }
 
-/// Check pending hostnames against DNS TXT records and refresh the root-owned
-/// proof store. A failure keeps the host out of the map.
+/// Query the verification record for a binding.
+fn txt_record_matches(
+    config: &config::Config,
+    runner: &mut Runner,
+    domain: &store::Domain,
+) -> bool {
+    let name = format!("_r3panel.{}", domain.host);
+    let expected = format!("r3panel-verify={}", domain.token);
+    match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
+        Ok(Some(output)) => txt::txt_matches(&output, &expected),
+        Ok(None) => false,
+        Err(error) => {
+            eprintln!("verify {}: {error}", domain.host);
+            false
+        }
+    }
+}
+
+/// Check pending hostnames and periodically re-validate verified ones.
+///
+/// A failed re-validation keeps the host routed for a grace period, so a
+/// transient resolver failure cannot take a working site offline. Only a
+/// sustained failure removes the proof and the routing entry.
 fn verify_domains(
     config: &config::Config,
     store: &mut store::Store,
@@ -433,39 +454,67 @@ fn verify_domains(
     verified: &mut verified::Verified,
 ) -> Result<(), String> {
     let now = now();
+    let reverify_secs = config.domain_reverify_days.saturating_mul(86_400);
+    let grace_secs = config.domain_reverify_grace_hours.saturating_mul(3_600);
     let mut present = Vec::new();
     let domains = store.domains().map_err(|error| error.to_string())?;
+
     for domain in domains {
         present.push(domain.host.clone());
+
         if let Some(entry) = verified.get(&domain.host)? {
             if entry.tenant_id == domain.tenant_id && entry.token == domain.token {
-                if domain.status != "verified" {
+                let due = now.saturating_sub(entry.verified_at) >= reverify_secs;
+                if !due {
+                    if domain.status != "verified" {
+                        store
+                            .mark_verified(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    continue;
+                }
+                if let Some(checked) = entry.checked_at {
+                    if now.saturating_sub(checked) < config.domain_verify_interval {
+                        continue;
+                    }
+                }
+                if txt_record_matches(config, runner, &domain) {
+                    verified.upsert_success(&domain.host, domain.tenant_id, &domain.token, now)?;
                     store
                         .mark_verified(&domain.host, now)
                         .map_err(|error| error.to_string())?;
+                } else {
+                    let failed_at = verified.mark_failure(&domain.host, now)?;
+                    let elapsed = now.saturating_sub(failed_at);
+                    if elapsed >= grace_secs {
+                        verified.remove(&domain.host)?;
+                        store
+                            .mark_checked(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
+                        eprintln!(
+                            "revalidation expired for {}; removed from routing",
+                            domain.host
+                        );
+                    } else {
+                        eprintln!(
+                            "revalidation failed for {}; {}s of grace remaining",
+                            domain.host,
+                            grace_secs - elapsed
+                        );
+                    }
                 }
                 continue;
             }
             verified.remove(&domain.host)?;
         }
+
         if let Some(checked) = domain.checked_at {
-            if now - checked < config.domain_verify_interval {
+            if now.saturating_sub(checked) < config.domain_verify_interval {
                 continue;
             }
         }
-        let name = format!("_r3panel.{}", domain.host);
-        let expected = format!("r3panel-verify={}", domain.token);
-        let matched =
-            match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
-                Ok(Some(output)) => txt::txt_matches(&output, &expected),
-                Ok(None) => false,
-                Err(error) => {
-                    eprintln!("verify {}: {error}", domain.host);
-                    false
-                }
-            };
-        if matched {
-            verified.upsert(&domain.host, domain.tenant_id, &domain.token, now)?;
+        if txt_record_matches(config, runner, &domain) {
+            verified.upsert_success(&domain.host, domain.tenant_id, &domain.token, now)?;
             store
                 .mark_verified(&domain.host, now)
                 .map_err(|error| error.to_string())?;
@@ -476,6 +525,7 @@ fn verify_domains(
                 .map_err(|error| error.to_string())?;
         }
     }
+
     verified.retain(&present)
 }
 

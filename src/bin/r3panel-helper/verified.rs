@@ -18,6 +18,12 @@ pub struct Entry {
     pub tenant_id: i64,
     /// Token that matched the DNS record.
     pub token: String,
+    /// Last successful validation.
+    pub verified_at: i64,
+    /// Last validation attempt.
+    pub checked_at: Option<i64>,
+    /// First failure since the last success, while inside the grace window.
+    pub failed_at: Option<i64>,
 }
 
 /// Root-only verified-host database.
@@ -58,10 +64,20 @@ impl Verified {
                  host        TEXT PRIMARY KEY,
                  tenant_id   INTEGER NOT NULL,
                  token       TEXT NOT NULL,
-                 verified_at INTEGER NOT NULL
+                 verified_at INTEGER NOT NULL,
+                 checked_at  INTEGER,
+                 failed_at   INTEGER
              ) STRICT;",
         )
         .map_err(|error| format!("{}: {error}", path.display()))?;
+        for column in ["checked_at", "failed_at"] {
+            let sql = format!("ALTER TABLE verified ADD COLUMN {column} INTEGER");
+            match conn.execute(&sql, []) {
+                Ok(_) => {}
+                Err(error) if error.to_string().contains("duplicate column name") => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
         Ok(Self { conn })
     }
 
@@ -69,12 +85,16 @@ impl Verified {
     pub fn get(&self, host: &str) -> Result<Option<Entry>, String> {
         self.conn
             .query_row(
-                "SELECT tenant_id, token FROM verified WHERE host = ?1",
+                "SELECT tenant_id, token, verified_at, checked_at, failed_at
+                   FROM verified WHERE host = ?1",
                 params![host],
                 |row| {
                     Ok(Entry {
                         tenant_id: row.get(0)?,
                         token: row.get(1)?,
+                        verified_at: row.get(2)?,
+                        checked_at: row.get(3)?,
+                        failed_at: row.get(4)?,
                     })
                 },
             )
@@ -82,8 +102,8 @@ impl Verified {
             .map_err(|error| error.to_string())
     }
 
-    /// Record or refresh a proof.
-    pub fn upsert(
+    /// Record or refresh a successful proof.
+    pub fn upsert_success(
         &mut self,
         host: &str,
         tenant_id: i64,
@@ -92,16 +112,41 @@ impl Verified {
     ) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO verified (host, tenant_id, token, verified_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO verified (host, tenant_id, token, verified_at, checked_at, failed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)
                  ON CONFLICT(host) DO UPDATE SET
                      tenant_id = excluded.tenant_id,
                      token = excluded.token,
-                     verified_at = excluded.verified_at",
+                     verified_at = excluded.verified_at,
+                     checked_at = excluded.checked_at,
+                     failed_at = NULL",
                 params![host, tenant_id, token, now],
             )
             .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Record a failed attempt, starting the grace window if this is the first.
+    pub fn mark_failure(&mut self, host: &str, now: i64) -> Result<i64, String> {
+        self.conn
+            .execute(
+                "UPDATE verified
+                    SET checked_at = ?2, failed_at = COALESCE(failed_at, ?2)
+                  WHERE host = ?1",
+                params![host, now],
+            )
+            .map_err(|error| error.to_string())?;
+        let failed: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT failed_at FROM verified WHERE host = ?1",
+                params![host],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        Ok(failed.unwrap_or(now))
     }
 
     /// Remove one host.
@@ -156,15 +201,14 @@ mod tests {
         assert_eq!(mode, 0o600);
         let token = "a".repeat(64);
         store
-            .upsert("shop.example.com", 30_000, &token, 10)
+            .upsert_success("shop.example.com", 30_000, &token, 10)
             .unwrap();
-        assert_eq!(
-            store.get("shop.example.com").unwrap(),
-            Some(Entry {
-                tenant_id: 30_000,
-                token: token.clone()
-            })
-        );
+        let entry = store.get("shop.example.com").unwrap().unwrap();
+        assert_eq!(entry.tenant_id, 30_000);
+        assert_eq!(entry.token, token);
+        assert_eq!(entry.verified_at, 10);
+        assert_eq!(entry.checked_at, Some(10));
+        assert_eq!(entry.failed_at, None);
         store.retain(&["shop.example.com".to_string()]).unwrap();
         assert!(store.get("shop.example.com").unwrap().is_some());
         store.retain(&[]).unwrap();

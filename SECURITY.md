@@ -93,9 +93,11 @@ Residual risks, accepted for now:
 - Cross-tenant hostname binding is mitigated by DNS verification: the helper
   checks `_r3panel.<host>` TXT and records the proof in a root-only store. A
   compromised panel can create *pending* rows and forge the advisory status
-  column, but the map ignores both. Residual: DNS spoofing or an on-path
-  attacker who can forge the TXT answer, and the absence of periodic
-  re-verification (ownership is proven once).
+  column, but the map ignores both. Ownership drift is bounded by periodic
+  re-validation (30 days) with a 24-hour grace window, so a transient resolver
+  failure does not de-route a working site. Residual: DNS spoofing or an
+  on-path attacker who can forge the TXT answer, and the grace window itself
+  (a host whose record was removed stays routed for up to 24 hours).
 - The nginx worker can read every tenant tree because it serves them. A bug that
   escaped the derived-target rule would expose that; the rule lives in one
   function and is tested against tampered rows.

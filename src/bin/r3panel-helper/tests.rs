@@ -183,3 +183,99 @@ fn stopping_removes_the_pool_and_disables_the_timer() {
     assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
     assert!(runner.log.iter().any(|line| line.contains("disable --now")));
 }
+
+fn seed_verified(fixture: &Fixture, tenant: &store::Tenant, host: &str, token: &str, at: i64) {
+    let mut store = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    store.upsert_success(host, tenant.id, token, at).unwrap();
+}
+
+#[test]
+fn stale_verification_is_refreshed() {
+    let mut fixture = fixture("reverify-ok");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
+    let token = "c".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", tenant.id, &token)
+        .unwrap();
+    fixture.store.mark_verified("shop.example.com", 0).unwrap();
+    seed_verified(&fixture, &tenant, "shop.example.com", &token, 0);
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+
+    let mut runner = Runner::mock();
+    runner.mock_output = Some(("dig".to_string(), format!("\"r3panel-verify={token}\"")));
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let verified_store = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    let entry = verified_store
+        .get("shop.example.com")
+        .unwrap()
+        .expect("entry remains");
+    assert!(entry.verified_at > 0);
+    assert!(entry.failed_at.is_none());
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("shop.example.com"));
+}
+
+#[test]
+fn failed_revalidation_keeps_routing_within_grace() {
+    let mut fixture = fixture("reverify-grace");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
+    let token = "d".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", tenant.id, &token)
+        .unwrap();
+    fixture.store.mark_verified("shop.example.com", 0).unwrap();
+    seed_verified(&fixture, &tenant, "shop.example.com", &token, 0);
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let verified_store = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    let entry = verified_store
+        .get("shop.example.com")
+        .unwrap()
+        .expect("entry kept during grace");
+    assert!(entry.failed_at.is_some());
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("shop.example.com"));
+}
+
+#[test]
+fn failed_revalidation_revokes_after_grace() {
+    let mut fixture = fixture("reverify-revoke");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
+    let token = "e".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", tenant.id, &token)
+        .unwrap();
+    fixture.store.mark_verified("shop.example.com", 0).unwrap();
+    seed_verified(&fixture, &tenant, "shop.example.com", &token, 0);
+    let mut verified_store = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    verified_store.mark_failure("shop.example.com", 1).unwrap();
+    drop(verified_store);
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let verified_store = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    assert!(verified_store.get("shop.example.com").unwrap().is_none());
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(!map.contains("shop.example.com"));
+    assert_eq!(
+        fixture
+            .store
+            .domain("shop.example.com")
+            .unwrap()
+            .unwrap()
+            .status,
+        "pending"
+    );
+}

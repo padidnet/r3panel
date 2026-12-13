@@ -241,6 +241,14 @@ go; the TXT proof decides whether the host may be mapped at all.
 Verification attempts are rate-limited by `domain_verify_interval`. A failed or
 unavailable lookup leaves the host pending and out of the map.
 
+Verified hosts are re-validated every `domain_reverify_days` (default 30). When
+the record no longer matches, the host enters a grace window of
+`domain_reverify_grace_hours` (default 24): routing continues while the helper
+retries, so a transient resolver failure cannot take a site offline. Only a
+sustained failure removes the proof; the host then leaves the map and answers
+`421`. A successful re-validation refreshes the timestamp and clears the
+failure.
+
 Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a
 stopped tenant a clean **503** without touching nginx configuration. Unknown

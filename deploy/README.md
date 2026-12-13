@@ -58,6 +58,8 @@ quota_backend   = ext4
 verified_db     = /var/lib/r3panel-verified/verified.db
 dns_txt_bin     = dig
 domain_verify_interval = 300
+domain_reverify_days = 30
+domain_reverify_grace_hours = 24
 ```
 
 Domain verification needs a DNS resolver client; install `bind9-dnsutils` (for
@@ -157,8 +159,11 @@ _r3panel.example.com.       TXT    "r3panel-verify=<token>"
   in the value.
 - Check propagation with `dig +short TXT _r3panel.<host>`.
 - Wildcards and raw Unicode hostnames are not supported in v1; use punycode.
-- Removing the TXT record later does not revoke an already verified binding in
-  v1. Periodic revalidation is deferred (see the residual risks in SECURITY).
+- Verified hosts are re-checked every `domain_reverify_days` (default 30). If
+  the record stops matching, routing continues through
+  `domain_reverify_grace_hours` (default 24) while the helper retries; only a
+  sustained failure removes the host (it then answers `421`). A transient
+  resolver failure does not take a working site offline.
 - Only verified hosts enter the nginx map. The proof lives in
   `/var/lib/r3panel-verified/verified.db` (root, `0700`); the panel's
   `verify_status` column is advisory and cannot route a host.

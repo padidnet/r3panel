@@ -263,3 +263,13 @@ host nor forge the advisory status column. Rejected: HTTP file verification
 (circular for a host not yet routed), trusting the panel status (forgeable),
 manual-only approval (weak and unauditable), DNS code in the panel (network and
 parser surface).
+
+## ADR-037 — Re-validate verified hosts with a grace window
+
+Verified hosts are re-checked every 30 days. A failed re-validation starts a
+24-hour grace window during which routing continues and the helper retries; only
+a sustained failure removes the proof and the route. This bounds ownership drift
+without turning a transient DNS outage into a site outage. Rejected: immediate
+revocation on the first failed lookup (availability regression), no
+re-validation (expired or transferred domains keep routing), short intervals
+(DNS load and unnecessary risk).

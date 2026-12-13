@@ -40,7 +40,7 @@ without a test is a finding, not a note.
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
 | I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
-| I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`; `txt::tests`; fuzz target `txt` |
+| I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher; 30-day revalidation with 24-hour grace | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`, `stale_verification_is_refreshed`, `failed_revalidation_keeps_routing_within_grace`, `failed_revalidation_revokes_after_grace`; `txt::tests`; fuzz target `txt` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 
 ## Trust boundaries
@@ -122,6 +122,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-010 | 2026-12-13 | A compromised panel could bind any hostname to any tenant (cross-tenant binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
 | F-011 | 2026-12-13 | Storing `verified` in the panel database would be forgeable by a compromised panel | high | proof moved to `/var/lib/r3panel-verified` (root `0700`, DB `0600`); map reads only that store | `verified.rs` tests; rehearsal forge test |
 | F-012 | 2026-12-13 | Rehearsal resolver under `/root` was hidden by `ProtectHome` | low | test resolver moved to `libexec`; real resolvers live in `/usr/bin` | rehearsal |
+| F-013 | 2026-12-13 | A verified host kept routing forever after its DNS record changed | medium | 30-day re-validation with a 24-hour grace; sustained failure revokes | revalidation tests |
 
 ## Finding template
 

@@ -51,6 +51,10 @@ pub struct Config {
     pub dns_txt_bin: String,
     /// Minimum seconds between verification attempts for one host.
     pub domain_verify_interval: i64,
+    /// Days between re-validation of an already verified host.
+    pub domain_reverify_days: i64,
+    /// Grace hours before a failed re-validation removes the host.
+    pub domain_reverify_grace_hours: i64,
 }
 
 impl Default for Config {
@@ -75,6 +79,8 @@ impl Default for Config {
             verified_db: PathBuf::from("/var/lib/r3panel-verified/verified.db"),
             dns_txt_bin: "dig".to_string(),
             domain_verify_interval: 300,
+            domain_reverify_days: 30,
+            domain_reverify_grace_hours: 24,
         }
     }
 }
@@ -182,6 +188,33 @@ impl Config {
                         });
                     }
                 }
+                "domain_reverify_days" => {
+                    config.domain_reverify_days =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_reverify_days must be an integer".to_string(),
+                        })?;
+                    if !(0..=365).contains(&config.domain_reverify_days) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_reverify_days must be between 0 and 365".to_string(),
+                        });
+                    }
+                }
+                "domain_reverify_grace_hours" => {
+                    config.domain_reverify_grace_hours =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_reverify_grace_hours must be an integer".to_string(),
+                        })?;
+                    if !(0..=168).contains(&config.domain_reverify_grace_hours) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "domain_reverify_grace_hours must be between 0 and 168"
+                                .to_string(),
+                        });
+                    }
+                }
                 "quota_backend" => {
                     config.quota_backend = word(key, value)?;
                     if !["auto", "xfs", "ext4", "none"].contains(&config.quota_backend.as_str()) {
@@ -258,6 +291,16 @@ mod tests {
     fn relative_paths_are_rejected() {
         let error = Config::parse("state_dir = var/lib\n").unwrap_err();
         assert!(matches!(error, ConfigError::RelativePath(_)));
+    }
+
+    #[test]
+    fn revalidation_keys_are_bounded() {
+        let config =
+            Config::parse("domain_reverify_days = 7\ndomain_reverify_grace_hours = 12\n").unwrap();
+        assert_eq!(config.domain_reverify_days, 7);
+        assert_eq!(config.domain_reverify_grace_hours, 12);
+        assert!(Config::parse("domain_reverify_days = 366\n").is_err());
+        assert!(Config::parse("domain_reverify_grace_hours = 169\n").is_err());
     }
 
     #[test]
