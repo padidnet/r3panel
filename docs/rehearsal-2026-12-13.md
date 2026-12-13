@@ -54,4 +54,5 @@ Binary: `v0.1.0-rc.3` static musl, installed from the GitHub release.
   configuration is backed up at
   `/root/r3panel-rehearsal/nginx-backup/etc-nginx.tgz`.
 - `r3panel-queue.path` and `r3panel-helper.timer` enabled; no tenant timers.
-- Panel database empty, queue empty, generated map contains only defaults.
+- Panel database empty (schema 2), queue empty, generated map contains only
+  defaults, verified store empty and `0600` in a `0700` root-owned directory.
