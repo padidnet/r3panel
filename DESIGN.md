@@ -53,9 +53,9 @@ does it from static templates and validated arguments.
 ```
 internet :443
   → nginx            TLS (wildcard cert), host → tenant via map, private paths
-  → FastCGI unix     /run/r3/<slug>/web.sock
-  → php-fpm pool     user=r3_<slug>
-  → tenant app       /srv/r3/<slug>/…
+  → FastCGI unix     /run/r3/<id>/web.sock
+  → php-fpm pool     user=r3_<id>
+  → tenant app       /srv/r3/<id>/…
 ```
 
 The panel is not in this path.
@@ -66,9 +66,9 @@ A tenant row owns:
 
 | Field | Meaning |
 |---|---|
-| `slug` | `[a-z0-9][a-z0-9_-]{1,27}`; the only variable in every system name |
-| `uid`, `gid` | dedicated system identity, allocated from `uid_base` |
-| `root` | `<tenant_root>/<slug>`, derived, never caller-supplied |
+| `id` | immutable numeric key, `20000`-`59999`; also the Unix uid and gid |
+| `username` | changeable label, unique, never used in a system name |
+| `root` | `<tenant_root>/<id>`, derived, never caller-supplied |
 | `php` | `8.2` or `8.5` |
 | `state` | `starting`, `running`, `stopping`, `stopped`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |
@@ -77,7 +77,7 @@ Isolation layers, each enforced by something we do not write:
 
 | Layer | Mechanism |
 |---|---|
-| filesystem | tenant tree owned `r3_<slug>`, mode `0750` |
+| filesystem | tenant tree owned `r3_<id>`, mode `0750` |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner tenant, group `r3web`, `0660` |
 | database | one database, one account, grants scoped to it (below) |
@@ -90,9 +90,9 @@ Every tenant gets a **dedicated MariaDB account whose name equals its Unix
 user**, authenticated by `unix_socket` rather than a password:
 
 ```sql
-CREATE USER 'r3_shop'@'localhost' IDENTIFIED VIA unix_socket;
-CREATE DATABASE `r3_shop`;
-GRANT ALL PRIVILEGES ON `r3_shop`.* TO 'r3_shop'@'localhost';
+CREATE USER 'r3_30000'@'localhost' IDENTIFIED VIA unix_socket;
+CREATE DATABASE `r3_30000`;
+GRANT ALL PRIVILEGES ON `r3_30000`.* TO 'r3_30000'@'localhost';
 ```
 
 Why this is the default:
@@ -100,7 +100,7 @@ Why this is the default:
 - **The kernel is the credential.** MariaDB maps the connecting process's uid to
   the account name. There is no password to store, rotate, leak or forget.
 - **Isolation is enforced twice.** The account has no privileges outside
-  `r3_shop.*`, and only processes running as `r3_shop` can use it at all.
+  `r3_30000.*`, and only processes running as `r3_30000` can use it at all.
 - **Nothing secret is written.** The panel stores no database password; the
   tenant's `.env` needs only `localhost`, database name and user name.
 
@@ -122,23 +122,23 @@ per-database boundary more simply).
 
 ## Naming
 
-`r3` is the namespace; the slug is the only variable. The separator follows the
+`r3` is the namespace; the immutable id is the only variable. The separator follows the
 target grammar, and [`src/names.rs`](src/names.rs) is the only place that builds
 these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
-| file tree | `<tenant_root>/<slug>` | `/srv/r3/shop` |
-| runtime dir | `<run_dir>/<slug>` | `/run/r3/shop` |
-| FastCGI socket | `<run_dir>/<slug>/web.sock` | `/run/r3/shop/web.sock` |
-| Unix user | `r3_<slug>` | `r3_shop` |
-| database | `r3_<slug>` | `r3_shop` |
-| database user | `r3_<slug>` | `r3_shop` |
-| cron timer | `r3-cron@<slug>.timer` | `r3-cron@shop.timer` |
-| cron service | `r3-cron@<slug>.service` | `r3-cron@shop.service` |
+| file tree | `<tenant_root>/<id>` | `/srv/r3/30000` |
+| runtime dir | `<run_dir>/<id>` | `/run/r3/30000` |
+| FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3/30000/web.sock` |
+| Unix user | `r3_<id>` | `r3_30000` |
+| database | `r3_<id>` | `r3_30000` |
+| database user | `r3_<id>` | `r3_30000` |
+| cron timer | `r3-cron@<id>.timer` | `r3-cron@30000.timer` |
+| cron service | `r3-cron@<id>.service` | `r3-cron@30000.service` |
 | web group | `r3web` | — |
 
-The rule: namespace first, purpose second, slug last. `_` in SQL and Unix names,
+The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
 `-`/`@` in systemd, `/` in paths. No module may concatenate these names itself.
 
 ## Lifecycle
@@ -156,8 +156,8 @@ The rule: namespace first, purpose second, slug last. `_` in SQL and Unix names,
 
 ## Scheduler
 
-One static systemd template per tenant: `r3-cron@<slug>.timer` runs
-`r3-cron@<slug>.service` as `User=r3_<slug>`. The application decides which of
+One static systemd template per tenant: `r3-cron@<id>.timer` runs
+`r3-cron@<id>.service` as `User=r3_<id>`. The application decides which of
 its own jobs are due; its schedule state lives in the tenant's database, not in
 the panel. systemd guarantees a job never overlaps itself.
 
@@ -169,7 +169,7 @@ The split is *static logic* versus *panel data*:
 |---|---|---|
 | `/etc/nginx/r3/site.conf` | root | one static `server` block using `$r3_root` and `$r3_socket` |
 | `/etc/nginx/r3/tenants.map` | panel | only `map` entries: host → root, socket |
-| `/etc/php/*/fpm/pool.d/r3_<slug>.conf` | r3-install | one pool per tenant, from a template |
+| `/etc/php/*/fpm/pool.d/r3_<id>.conf` | r3-install | one pool per tenant, from a template |
 | `/etc/systemd/system/r3-cron@.service/.timer` | root | static templates, `User=r3_%i` |
 | `/etc/r3/tls/` | lego | wildcard certificate per zone |
 

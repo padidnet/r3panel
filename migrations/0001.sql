@@ -1,8 +1,12 @@
 -- r3panel schema v1.
 --
 -- Panel state only. Each tenant's application database lives in its own
--- MariaDB database; panel secrets (application passwords) are deliberately
--- NOT stored here.
+-- MariaDB database; the panel stores no application passwords.
+--
+-- Identity rules:
+--   * tenants.id is immutable and is also the Unix uid and gid
+--   * tenants.username is a changeable human label, unique only for display
+--   * users.id is immutable; users.username is the changeable login name
 
 PRAGMA user_version = 1;
 
@@ -13,12 +17,11 @@ CREATE TABLE meta (
 
 INSERT INTO meta (key, value) VALUES
     ('schema_version', '1'),
-    ('next_uid', '30000');
+    ('next_id', '30000');
 
 CREATE TABLE tenants (
-    slug         TEXT PRIMARY KEY,
-    uid          INTEGER NOT NULL UNIQUE,
-    gid          INTEGER NOT NULL,
+    id           INTEGER PRIMARY KEY,
+    username     TEXT NOT NULL UNIQUE,
     root         TEXT NOT NULL UNIQUE,
     php          TEXT NOT NULL,
     state        TEXT NOT NULL DEFAULT 'stopped'
@@ -27,19 +30,20 @@ CREATE TABLE tenants (
     quota_inodes INTEGER NOT NULL DEFAULT 0 CHECK (quota_inodes >= 0),
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL,
-    CHECK (length(slug) BETWEEN 2 AND 28),
-    CHECK (slug GLOB '[a-z0-9]*'),
-    CHECK (slug NOT GLOB '*[^a-z0-9_-]*'),
+    CHECK (id BETWEEN 20000 AND 59999),
+    CHECK (length(username) BETWEEN 2 AND 32),
+    CHECK (username GLOB '[a-z0-9]*'),
+    CHECK (username NOT GLOB '*[^a-z0-9_-]*'),
     CHECK (php IN ('8.2', '8.5')),
     CHECK (root LIKE '/%')
 ) STRICT;
 
 CREATE TABLE domains (
-    host   TEXT PRIMARY KEY,
-    tenant TEXT NOT NULL REFERENCES tenants (slug) ON DELETE CASCADE
+    host      TEXT PRIMARY KEY,
+    tenant_id INTEGER NOT NULL REFERENCES tenants (id) ON DELETE CASCADE
 ) STRICT;
 
-CREATE INDEX domains_tenant ON domains (tenant);
+CREATE INDEX domains_tenant ON domains (tenant_id);
 
 CREATE TABLE users (
     id            INTEGER PRIMARY KEY,
@@ -47,14 +51,15 @@ CREATE TABLE users (
     password_hash TEXT NOT NULL,
     role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     disabled      INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    CHECK (length(username) BETWEEN 2 AND 32)
 ) STRICT;
 
 CREATE TABLE user_tenants (
-    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    tenant  TEXT NOT NULL REFERENCES tenants (slug) ON DELETE CASCADE,
-    role    TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'viewer')),
-    PRIMARY KEY (user_id, tenant)
+    user_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    tenant_id INTEGER NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
+    role      TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'viewer')),
+    PRIMARY KEY (user_id, tenant_id)
 ) STRICT;
 
 CREATE TABLE sessions (
@@ -68,12 +73,12 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_expiry ON sessions (expires_at);
 
 CREATE TABLE audit (
-    id      INTEGER PRIMARY KEY,
-    ts      INTEGER NOT NULL,
-    user_id INTEGER,
-    tenant  TEXT,
-    action  TEXT NOT NULL,
-    detail  TEXT NOT NULL DEFAULT ''
+    id        INTEGER PRIMARY KEY,
+    ts        INTEGER NOT NULL,
+    user_id   INTEGER,
+    tenant_id INTEGER,
+    action    TEXT NOT NULL,
+    detail    TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE INDEX audit_ts ON audit (ts);

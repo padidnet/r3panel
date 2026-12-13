@@ -21,8 +21,8 @@ pub struct Config {
     pub run_dir: PathBuf,
     /// nginx map include written by the panel. Data only, never directives.
     pub nginx_map: PathBuf,
-    /// First uid handed to a tenant.
-    pub uid_base: u32,
+    /// First tenant id; the id is also the Unix uid.
+    pub id_base: i64,
 }
 
 impl Default for Config {
@@ -32,7 +32,7 @@ impl Default for Config {
             tenant_root: PathBuf::from("/srv/r3"),
             run_dir: PathBuf::from("/run/r3panel"),
             nginx_map: PathBuf::from("/etc/nginx/r3/tenants.map"),
-            uid_base: 30_000,
+            id_base: 30_000,
         }
     }
 }
@@ -94,10 +94,10 @@ impl Config {
                 "tenant_root" => config.tenant_root = absolute(key, value)?,
                 "run_dir" => config.run_dir = absolute(key, value)?,
                 "nginx_map" => config.nginx_map = absolute(key, value)?,
-                "uid_base" => {
-                    config.uid_base = value.parse().map_err(|_| ConfigError::Syntax {
+                "id_base" => {
+                    config.id_base = value.parse().map_err(|_| ConfigError::Syntax {
                         line: index + 1,
-                        message: "uid_base must be an integer".to_string(),
+                        message: "id_base must be an integer".to_string(),
                     })?;
                 }
                 other => return Err(ConfigError::UnknownKey(other.to_string())),
@@ -127,8 +127,8 @@ mod tests {
 
     #[test]
     fn comments_and_blank_lines_are_ignored() {
-        let config = Config::parse("\n# comment\nuid_base = 40000\n").unwrap();
-        assert_eq!(config.uid_base, 40_000);
+        let config = Config::parse("\n# comment\nid_base = 40000\n").unwrap();
+        assert_eq!(config.id_base, 40_000);
     }
 
     #[test]

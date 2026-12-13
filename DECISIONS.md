@@ -28,7 +28,7 @@ process, needs extra auth).
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
-Cron is one static unit template per tenant (`r3-cron@<slug>.timer` /
+Cron is one static unit template per tenant (`r3-cron@<id>.timer` /
 `.service`) with `User=`, `ProtectSystem=strict`, `PrivateTmp`,
 `NoNewPrivileges`, `MemoryMax`, `TasksMax`. systemd also guarantees a job never
 overlaps itself. Rejected: an in-process scheduler (reimplements timers, locking
@@ -59,7 +59,7 @@ local key (same-disk key adds no protection).
 
 A panel that writes unit files consumed by root is a privilege-escalation path.
 Templates are root-owned and static; per-tenant instances only vary the
-validated slug. Rejected: generated unit content, a root helper daemon.
+validated id. Rejected: generated unit content, a root helper daemon.
 
 ## ADR-009 — Quotas via filesystem project quotas
 
@@ -116,15 +116,15 @@ generated pools by the panel (root-equivalent).
 
 ## ADR-017 — Names live in one module
 
-Every system object is `r3` + purpose + slug, with the separator chosen by the
+Every system object is `r3` + purpose + immutable id, with the separator chosen by the
 target grammar. `src/names.rs` is the only place that builds them; tests assert
 the exact strings. Rejected: formatting names at call sites (drift between docs,
 units, databases and paths).
 
 ## ADR-018 — Per-tenant database account with unix_socket authentication
 
-Each tenant gets a MariaDB account named `r3_<slug>`, authenticated by
-`unix_socket`, with grants only on `r3_<slug>.*`. The kernel uid is the
+Each tenant gets a MariaDB account named `r3_<id>`, authenticated by
+`unix_socket`, with grants only on `r3_<id>.*`. The kernel uid is the
 credential; there is no password to store or rotate, and another tenant cannot
 use the account even if it learns the name. An application that requires TCP can
 opt into a generated password account written to its `.env` (`0600`), logged as
@@ -132,10 +132,15 @@ an exception. Rejected: one shared account for all tenants (any tenant could
 read every database), password-only accounts (secret storage for no gain over
 uid mapping), MySQL roles (no simpler expression of the per-database boundary).
 
-## ADR-019 — Tenants are generic slugs
+## ADR-019 — Immutable numeric ids, changeable usernames
 
-A tenant is identified by a slug, not by an application-specific id. The panel
-hosts PHP applications in general, with no privileged application type. The
-slug grammar is conservative because it becomes a Unix user, database, directory
-and systemd instance. Rejected: numeric ids only (ties the panel to one
-application), arbitrary names (unsafe in four different namespaces).
+The tenant key is an allocated numeric id that is also the Unix uid and gid.
+Paths, databases, Unix users and systemd units derive from it, so renaming a
+tenant never moves data or breaks a credential. The username is a display label:
+unique, changeable, and never used as a system key. Panel users follow the same
+split — immutable `id`, changeable `username`.
+
+Rejected: human-readable canonical keys (renaming would break paths, units and
+database accounts), ULIDs (global uniqueness we do not need, plus 26-character
+names in three namespace types for no benefit), reusing ids (a recycled id would
+recycle a uid).

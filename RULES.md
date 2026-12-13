@@ -39,9 +39,10 @@ These are enforced in review and, where possible, by CI.
 
 ## Naming
 
-- System object names are built only in `names.rs`. No other module may
-  concatenate a database, unit, socket or path name.
-- Pattern: `r3` + purpose + tenant slug, separator by target (`/`, `_`, `-`/`@`).
+- System object names are built only in `names.rs` from the immutable id. No other module may
+  concatenate a database, unit, socket or path name, and usernames never appear
+  in one.
+- Pattern: `r3` + purpose + immutable tenant id, separator by target (`/`, `_`, `-`/`@`).
 
 ## Privilege
 
@@ -52,7 +53,7 @@ These are enforced in review and, where possible, by CI.
 
 ## Databases
 
-- One MariaDB account per tenant, named `r3_<slug>`, authenticated by
+- One MariaDB account per tenant, named `r3_<id>`, authenticated by
   `unix_socket`. No shared account, ever.
 - Grants are scoped to the tenant's own database; no global privileges.
 - The panel stores no database password. A password account is an explicit,

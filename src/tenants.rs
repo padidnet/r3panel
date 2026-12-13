@@ -1,23 +1,28 @@
-//! Tenant identity and state rules.
+//! Tenant identity and naming rules.
 //!
-//! Everything that decides whether a tenant identifier or a quota value is
-//! acceptable lives here, so the rules have exactly one home.
+//! A tenant has two identifiers with different jobs:
+//!
+//! - `id`: immutable, numeric, allocated once, also the Unix uid and gid.
+//!   It is the key for every system object.
+//! - `username`: changeable, human-readable, unique only as a display label.
+//!   It never appears in a path, unit name or database name.
+//!
+//! Panel users follow the same split: immutable `id`, changeable `username`.
 
 use std::fmt;
 
-/// Lowest uid handed to a tenant.
-pub const UID_MIN: u32 = 20_000;
-/// Highest uid handed to a tenant.
-pub const UID_MAX: u32 = 59_999;
+/// Lowest tenant id (also the lowest uid).
+pub const ID_MIN: i64 = 20_000;
+/// Highest tenant id (also the highest uid).
+pub const ID_MAX: i64 = 59_999;
 /// Largest quota the panel accepts, in MiB.
 pub const MAX_QUOTA_MB: u64 = 1_000_000;
 /// PHP versions the zone knows how to run.
 pub const PHP_VERSIONS: [&str; 2] = ["8.2", "8.5"];
-/// Shortest accepted tenant slug.
-pub const SLUG_MIN: usize = 2;
-/// Longest accepted tenant slug. Keeps `r3_<slug>` within MySQL's 32-byte
-/// user name limit on older servers.
-pub const SLUG_MAX: usize = 28;
+/// Shortest accepted username.
+pub const NAME_MIN: usize = 2;
+/// Longest accepted username.
+pub const NAME_MAX: usize = 32;
 
 /// Lifecycle state of a tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +67,10 @@ impl State {
 /// Tenant validation error.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TenantError {
-    /// The slug does not match the allowed grammar.
-    Slug,
+    /// The id is outside the tenant range.
+    Id,
+    /// The username does not match the allowed grammar.
+    Username,
     /// The PHP version is not supported.
     Php(String),
     /// The state name is unknown.
@@ -73,9 +80,10 @@ pub enum TenantError {
 impl fmt::Display for TenantError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Slug => write!(
+            Self::Id => write!(f, "tenant id must be between {ID_MIN} and {ID_MAX}"),
+            Self::Username => write!(
                 f,
-                "tenant slug must be {SLUG_MIN}-{SLUG_MAX} characters of a-z, 0-9, `_` or `-`, \
+                "username must be {NAME_MIN}-{NAME_MAX} characters of a-z, 0-9, `_` or `-`, \
                  starting with a letter or digit"
             ),
             Self::Php(v) => write!(f, "unsupported PHP version `{v}`"),
@@ -86,24 +94,33 @@ impl fmt::Display for TenantError {
 
 impl std::error::Error for TenantError {}
 
-/// Validate a tenant slug.
+/// Validate a tenant id.
+pub fn validate_id(id: i64) -> Result<(), TenantError> {
+    if (ID_MIN..=ID_MAX).contains(&id) {
+        Ok(())
+    } else {
+        Err(TenantError::Id)
+    }
+}
+
+/// Validate a changeable username.
 ///
-/// The slug becomes a directory name, a database name, a Unix user name and a
-/// systemd instance name, so it is restricted to a conservative grammar. It may
-/// start with a digit; every derived name is prefixed with `r3`.
-pub fn validate_slug(value: &str) -> Result<(), TenantError> {
+/// Usernames are display labels. The grammar is still conservative because a
+/// username appears in logs, CLI output and the web UI; it never becomes a
+/// path, database or unit name.
+pub fn validate_username(value: &str) -> Result<(), TenantError> {
     let bytes = value.as_bytes();
-    if bytes.len() < SLUG_MIN || bytes.len() > SLUG_MAX {
-        return Err(TenantError::Slug);
+    if bytes.len() < NAME_MIN || bytes.len() > NAME_MAX {
+        return Err(TenantError::Username);
     }
     if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
-        return Err(TenantError::Slug);
+        return Err(TenantError::Username);
     }
     let valid = bytes
         .iter()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
     if !valid {
-        return Err(TenantError::Slug);
+        return Err(TenantError::Username);
     }
     Ok(())
 }
@@ -122,15 +139,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_names_and_numeric_ids() {
-        for slug in ["shop", "my-shop", "shop_2", "8090600505", "a1"] {
-            assert!(validate_slug(slug).is_ok(), "{slug}");
+    fn accepts_usernames() {
+        for name in ["shop", "my-shop", "shop_2", "8090600505", "a1"] {
+            assert!(validate_username(name).is_ok(), "{name}");
         }
     }
 
     #[test]
-    fn rejects_unsafe_slugs() {
-        for slug in [
+    fn rejects_unsafe_usernames() {
+        for name in [
             "",
             "a",
             "Shop",
@@ -141,10 +158,18 @@ mod tests {
             "a.b",
             "a b",
             "shop!",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         ] {
-            assert!(validate_slug(slug).is_err(), "{slug}");
+            assert!(validate_username(name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn ids_are_bounded() {
+        assert!(validate_id(ID_MIN).is_ok());
+        assert!(validate_id(ID_MAX).is_ok());
+        assert!(validate_id(ID_MIN - 1).is_err());
+        assert!(validate_id(ID_MAX + 1).is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! r3panel: a minimal, auditable multi-tenant control panel.
+//! r3panel: a minimal, auditable shared hosting panel.
 //!
 //! The binary has no network listener. It is a control plane: it owns panel
-//! state, provisions tenants, and generates configuration for Caddy, php-fpm
+//! state, provisions tenants, and generates configuration for nginx, php-fpm
 //! and systemd. Public traffic never enters this process.
 
 #![forbid(unsafe_code)]
@@ -21,12 +21,13 @@ r3panel <command>
 
 Commands:
   init                            create directories and the panel database
-  doctor                          check configuration, state and sockets
+  doctor                          check configuration, state and paths
   version                         print the version
   tenant list                     list tenants
-  tenant add <slug> [--php V] [--quota-mb N]
-                                  register a tenant and allocate its uid
-  tenant state <slug> <state>   starting|running|stopping|stopped|error
+  tenant add <username> [--php V] [--quota-mb N]
+                                  create a tenant and allocate its id
+  tenant rename <id> <username>   change the display label
+  tenant state <id> <state>       starting|running|stopping|stopped|error
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -143,26 +144,38 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     match args.first().map(String::as_str) {
         Some("list") => {
             println!(
-                "{:<16} {:>6} {:<6} {:<9} quota",
-                "tenant", "uid", "php", "state"
+                "{:>6} {:<16} {:<6} {:<9} quota",
+                "id", "username", "php", "state"
             );
             for tenant in store.tenants()? {
                 println!(
-                    "{:<16} {:>6} {:<6} {:<9} {} MiB",
-                    tenant.slug, tenant.uid, tenant.php, tenant.state, tenant.quota_mb
+                    "{:>6} {:<16} {:<6} {:<9} {} MiB",
+                    tenant.id, tenant.username, tenant.php, tenant.state, tenant.quota_mb
                 );
             }
             Ok(())
         }
         Some("add") => add_tenant(&config, &mut store, args),
-        Some("state") => {
-            let slug = args.get(1).ok_or("tenant state needs a slug")?;
-            let state = tenants::State::parse(args.get(2).ok_or("tenant state needs a state")?)?;
-            store.set_state(slug, state, now()?)?;
-            println!("tenant {slug} state={}", state.as_str());
+        Some("rename") => {
+            let id = parse_id(args.get(1).ok_or("tenant rename needs an id")?)?;
+            let username = args.get(2).ok_or("tenant rename needs a username")?;
+            tenants::validate_username(username)?;
+            store.rename(id, username, now()?)?;
+            println!("tenant {id} username={username}");
             Ok(())
         }
-        _ => Err("usage: tenant list | tenant add <bot_id> | tenant state <slug> <state>".into()),
+        Some("state") => {
+            let id = parse_id(args.get(1).ok_or("tenant state needs an id")?)?;
+            let state = tenants::State::parse(args.get(2).ok_or("tenant state needs a state")?)?;
+            store.set_state(id, state, now()?)?;
+            println!("tenant {id} state={}", state.as_str());
+            Ok(())
+        }
+        _ => Err(
+            "usage: tenant list | tenant add <username> | tenant rename <id> <username> | \
+                  tenant state <id> <state>"
+                .into(),
+        ),
     }
 }
 
@@ -171,8 +184,8 @@ fn add_tenant(
     store: &mut store::Store,
     args: &[String],
 ) -> Result<(), Box<dyn Error>> {
-    let slug = args.get(1).ok_or("tenant add needs a slug")?;
-    tenants::validate_slug(slug)?;
+    let username = args.get(1).ok_or("tenant add needs a username")?.clone();
+    tenants::validate_username(&username)?;
 
     let mut php = "8.2".to_string();
     let mut quota_mb = 0u64;
@@ -196,32 +209,32 @@ fn add_tenant(
     tenants::validate_php(&php)?;
     quota::validate(quota_mb)?;
 
-    let root = names::tree(&config.tenant_root, slug);
-    let root = root
-        .to_str()
-        .ok_or("tenant root is not valid UTF-8")?
-        .to_string();
-
     let tenant = store.add_tenant(
         &store::NewTenant {
-            slug: slug.clone(),
-            root,
+            username,
             php,
             quota_mb,
         },
         now()?,
-        config.uid_base,
+        config.id_base,
+        &config.tenant_root,
     )?;
 
     println!(
-        "tenant {} uid={} state={}",
-        tenant.slug, tenant.uid, tenant.state
+        "tenant {} username={} state={}",
+        tenant.id, tenant.username, tenant.state
     );
     println!("  tree   {}", tenant.root);
-    println!("  user   {}", names::unix_user(&tenant.slug));
-    println!("  db     {}", names::database(&tenant.slug));
-    println!("  timer  {}", names::cron_timer(&tenant.slug));
+    println!("  user   {}", names::unix_user(tenant.id));
+    println!("  db     {}", names::database(tenant.id));
+    println!("  timer  {}", names::cron_timer(tenant.id));
     Ok(())
+}
+
+fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
+    let id: i64 = value.parse().map_err(|_| "tenant id must be a number")?;
+    tenants::validate_id(id)?;
+    Ok(id)
 }
 
 fn now() -> Result<i64, Box<dyn Error>> {

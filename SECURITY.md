@@ -57,7 +57,7 @@ write the nginx `map` include, which contains data only.
 
 ## Database identity
 
-Each tenant's MariaDB account is named `r3_<slug>` and authenticated by
+Each tenant's MariaDB account is named `r3_<id>` and authenticated by
 `unix_socket`. The credential is the kernel uid; no password exists.
 
 | Property | Result |
@@ -76,10 +76,10 @@ tenant was already a compromise of its data.
 
 1. Unknown host, tenant, state or secret fails closed (421/503/403).
 2. The panel never accepts an absolute path from a caller; tenant roots are
-   derived from the validated slug.
+   derived from the validated id.
 3. No string is passed to a shell. Every process launch uses fixed argv.
 4. The panel writes data, never logic: map entries only, validated and escaped.
-5. `r3-install` validates every argument (slug grammar, uid range, PHP enum) and
+5. `r3-install` validates every argument (id range, username grammar, PHP enum) and
    refuses anything else.
 6. No tenant shares a database account with another tenant.
 7. Secrets never enter SQLite, logs or error messages.
@@ -97,7 +97,7 @@ tenant was already a compromise of its data.
 | Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |
 | Panel compromise exposes tenants | high (accepted) | small codebase, no network, no secrets |
-| `unix_socket` account name mismatch | medium | names derived in `names.rs`; provisioning verifies the connection |
+| `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
 | Wildcard certificate key leak | high | key readable only by nginx master and lego |
 | ACME DNS credentials leak | high | root-only env file for lego, no shell history |

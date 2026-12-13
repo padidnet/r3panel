@@ -2,7 +2,10 @@
 //!
 //! One writer, short transactions, foreign keys on. The database holds panel
 //! state only: tenants, domains, panel users, sessions and audit records. It
-//! holds no application passwords and no webhook secrets.
+//! holds no application passwords.
+//!
+//! Tenants are keyed by an immutable numeric id; usernames are changeable
+//! labels and are never used as a system key.
 
 use std::fmt;
 use std::path::Path;
@@ -17,12 +20,10 @@ const SCHEMA_VERSION: i64 = 1;
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tenant {
-    /// Tenant slug; primary key and the only variable in every system name.
-    pub slug: String,
-    /// Unix uid owning the tenant tree.
-    pub uid: u32,
-    /// Unix gid owning the tenant tree.
-    pub gid: u32,
+    /// Immutable tenant id; also the Unix uid and gid.
+    pub id: i64,
+    /// Changeable display label.
+    pub username: String,
     /// Absolute path of the tenant tree.
     pub root: String,
     /// PHP version, for example `8.2`.
@@ -38,10 +39,8 @@ pub struct Tenant {
 /// A tenant to insert.
 #[derive(Debug, Clone)]
 pub struct NewTenant {
-    /// Tenant slug.
-    pub slug: String,
-    /// Absolute tenant root, derived by the caller from the slug.
-    pub root: String,
+    /// Changeable display label.
+    pub username: String,
     /// PHP version.
     pub php: String,
     /// Soft quota in MiB.
@@ -53,12 +52,16 @@ pub struct NewTenant {
 pub enum StoreError {
     /// SQLite reported an error.
     Sqlite(rusqlite::Error),
-    /// No uid is available in the configured range.
-    UidExhausted,
-    /// The tenant already exists.
-    Duplicate(String),
+    /// No id is available in the configured range.
+    IdExhausted,
+    /// The tenant id already exists.
+    DuplicateId(i64),
+    /// The username is already taken.
+    DuplicateUsername(String),
     /// The tenant does not exist.
-    NotFound(String),
+    NotFound(i64),
+    /// The tenant root path could not be represented as UTF-8.
+    InvalidRoot,
     /// The database was written by a newer binary.
     NewerSchema(i64),
 }
@@ -67,9 +70,11 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sqlite(e) => write!(f, "store: {e}"),
-            Self::UidExhausted => write!(f, "store: no free uid in the tenant range"),
-            Self::Duplicate(slug) => write!(f, "store: tenant `{slug}` already exists"),
-            Self::NotFound(slug) => write!(f, "store: tenant `{slug}` does not exist"),
+            Self::IdExhausted => write!(f, "store: no free tenant id in the configured range"),
+            Self::DuplicateId(id) => write!(f, "store: tenant id {id} already exists"),
+            Self::DuplicateUsername(name) => write!(f, "store: username `{name}` already exists"),
+            Self::NotFound(id) => write!(f, "store: tenant {id} does not exist"),
+            Self::InvalidRoot => write!(f, "store: tenant root is not valid UTF-8"),
             Self::NewerSchema(v) => {
                 write!(f, "store: database schema {v} is newer than this binary")
             }
@@ -119,35 +124,38 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    /// Insert a tenant, allocating the next uid.
+    /// Insert a tenant, allocating the next immutable id.
     pub fn add_tenant(
         &mut self,
         new: &NewTenant,
         now: i64,
-        uid_floor: u32,
+        id_floor: i64,
+        tenant_root: &Path,
     ) -> Result<Tenant, StoreError> {
         let tx = self.conn.transaction()?;
 
         let stored: String =
-            tx.query_row("SELECT value FROM meta WHERE key = 'next_uid'", [], |row| {
+            tx.query_row("SELECT value FROM meta WHERE key = 'next_id'", [], |row| {
                 row.get(0)
             })?;
-        let next: u32 = stored.parse().unwrap_or(tenants::UID_MIN);
-        let uid = next.max(uid_floor);
-        if !(tenants::UID_MIN..=tenants::UID_MAX).contains(&uid) {
-            return Err(StoreError::UidExhausted);
-        }
+        let next: i64 = stored.parse().unwrap_or(tenants::ID_MIN);
+        let id = next.max(id_floor);
+        tenants::validate_id(id).map_err(|_| StoreError::IdExhausted)?;
+        let root = crate::names::tree(tenant_root, id)
+            .to_str()
+            .ok_or(StoreError::InvalidRoot)?
+            .to_string();
 
         tx.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'next_uid'",
-            params![(uid + 1).to_string()],
+            "UPDATE meta SET value = ?1 WHERE key = 'next_id'",
+            params![(id + 1).to_string()],
         )?;
 
         let inserted = tx.execute(
             "INSERT INTO tenants
-                 (slug, uid, gid, root, php, state, quota_mb, quota_inodes, created_at, updated_at)
-             VALUES (?1, ?2, ?2, ?3, ?4, 'stopped', ?5, 0, ?6, ?6)",
-            params![new.slug, uid, new.root, new.php, new.quota_mb as i64, now],
+                 (id, username, root, php, state, quota_mb, quota_inodes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'stopped', ?5, 0, ?6, ?6)",
+            params![id, new.username, root, new.php, new.quota_mb as i64, now],
         );
 
         match inserted {
@@ -155,35 +163,34 @@ impl Store {
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if error.code == ErrorCode::ConstraintViolation =>
             {
-                return Err(StoreError::Duplicate(new.slug.clone()));
+                return Err(StoreError::DuplicateUsername(new.username.clone()));
             }
             Err(error) => return Err(error.into()),
         }
 
         tx.commit()?;
-        self.tenant(&new.slug)?
-            .ok_or_else(|| StoreError::NotFound(new.slug.clone()))
+        self.tenant(id)?.ok_or(StoreError::NotFound(id))
     }
 
-    /// Look up one tenant.
-    pub fn tenant(&self, slug: &str) -> Result<Option<Tenant>, StoreError> {
+    /// Look up one tenant by id.
+    pub fn tenant(&self, id: i64) -> Result<Option<Tenant>, StoreError> {
         let tenant = self
             .conn
             .query_row(
-                "SELECT slug, uid, gid, root, php, state, quota_mb, quota_inodes
-                   FROM tenants WHERE slug = ?1",
-                params![slug],
+                "SELECT id, username, root, php, state, quota_mb, quota_inodes
+                   FROM tenants WHERE id = ?1",
+                params![id],
                 row_to_tenant,
             )
             .optional()?;
         Ok(tenant)
     }
 
-    /// List all tenants ordered by slug.
+    /// List all tenants ordered by id.
     pub fn tenants(&self) -> Result<Vec<Tenant>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT slug, uid, gid, root, php, state, quota_mb, quota_inodes
-               FROM tenants ORDER BY slug",
+            "SELECT id, username, root, php, state, quota_mb, quota_inodes
+               FROM tenants ORDER BY id",
         )?;
         let rows = statement.query_map([], row_to_tenant)?;
         let mut tenants = Vec::new();
@@ -193,19 +200,37 @@ impl Store {
         Ok(tenants)
     }
 
+    /// Change the display label of a tenant.
+    pub fn rename(&mut self, id: i64, username: &str, now: i64) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE tenants SET username = ?1, updated_at = ?2 WHERE id = ?3",
+            params![username, now, id],
+        );
+        match changed {
+            Ok(0) => Err(StoreError::NotFound(id)),
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                Err(StoreError::DuplicateUsername(username.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Change a tenant's lifecycle state.
     pub fn set_state(
         &mut self,
-        slug: &str,
+        id: i64,
         state: tenants::State,
         now: i64,
     ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE tenants SET state = ?1, updated_at = ?2 WHERE slug = ?3",
-            params![state.as_str(), now, slug],
+            "UPDATE tenants SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![state.as_str(), now, id],
         )?;
         if changed == 0 {
-            return Err(StoreError::NotFound(slug.to_string()));
+            return Err(StoreError::NotFound(id));
         }
         Ok(())
     }
@@ -221,14 +246,13 @@ impl Store {
 
 fn row_to_tenant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tenant> {
     Ok(Tenant {
-        slug: row.get(0)?,
-        uid: row.get::<_, i64>(1)? as u32,
-        gid: row.get::<_, i64>(2)? as u32,
-        root: row.get(3)?,
-        php: row.get(4)?,
-        state: row.get(5)?,
-        quota_mb: row.get::<_, i64>(6)? as u64,
-        quota_inodes: row.get::<_, i64>(7)? as u64,
+        id: row.get(0)?,
+        username: row.get(1)?,
+        root: row.get(2)?,
+        php: row.get(3)?,
+        state: row.get(4)?,
+        quota_mb: row.get::<_, i64>(5)? as u64,
+        quota_inodes: row.get::<_, i64>(6)? as u64,
     })
 }
 
@@ -250,10 +274,9 @@ mod tests {
         store
     }
 
-    fn new_tenant(slug: &str) -> NewTenant {
+    fn new_tenant(name: &str) -> NewTenant {
         NewTenant {
-            slug: slug.to_string(),
-            root: format!("/srv/r3/{slug}"),
+            username: name.to_string(),
             php: "8.2".to_string(),
             quota_mb: 512,
         }
@@ -269,51 +292,92 @@ mod tests {
     #[test]
     fn add_and_read_tenant() {
         let mut store = open("add");
-        let tenant = store.add_tenant(&new_tenant("shop"), 1, 30_000).unwrap();
-        assert_eq!(tenant.slug, "shop");
-        assert_eq!(tenant.uid, 30_000);
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .unwrap();
+        assert_eq!(tenant.id, 30_000);
+        assert_eq!(tenant.username, "shop");
         assert_eq!(tenant.state, "stopped");
         assert_eq!(tenant.quota_mb, 512);
         assert_eq!(store.count().unwrap(), 1);
     }
 
     #[test]
-    fn duplicate_tenant_is_rejected() {
+    fn duplicate_username_is_rejected() {
         let mut store = open("duplicate");
-        store.add_tenant(&new_tenant("shop"), 1, 30_000).unwrap();
+        store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .unwrap();
         let error = store
-            .add_tenant(&new_tenant("shop"), 2, 30_000)
+            .add_tenant(&new_tenant("shop"), 2, 30_000, Path::new("/srv/r3"))
             .unwrap_err();
-        assert!(matches!(error, StoreError::Duplicate(_)));
+        assert!(matches!(error, StoreError::DuplicateUsername(_)));
     }
 
     #[test]
-    fn invalid_slugs_are_rejected_by_the_database() {
+    fn invalid_usernames_are_rejected_by_the_database() {
         let mut store = open("invalid");
-        for slug in ["Shop", "../etc", "a", "-shop"] {
+        for name in ["Shop", "../etc", "a", "-shop"] {
             assert!(
-                store.add_tenant(&new_tenant(slug), 1, 30_000).is_err(),
-                "{slug}"
+                store
+                    .add_tenant(&new_tenant(name), 1, 30_000, Path::new("/srv/r3"))
+                    .is_err(),
+                "{name}"
             );
         }
     }
 
     #[test]
+    fn rename_changes_only_the_label() {
+        let mut store = open("rename");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .unwrap();
+        store.rename(tenant.id, "store", 2).unwrap();
+        let renamed = store.tenant(tenant.id).unwrap().unwrap();
+        assert_eq!(renamed.id, tenant.id);
+        assert_eq!(renamed.username, "store");
+        assert_eq!(renamed.root, tenant.root);
+    }
+
+    #[test]
+    fn rename_rejects_duplicate_usernames() {
+        let mut store = open("rename-duplicate");
+        let first = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .unwrap();
+        let second = store
+            .add_tenant(&new_tenant("blog"), 2, 30_000, Path::new("/srv/r3"))
+            .unwrap();
+        assert!(matches!(
+            store.rename(second.id, "shop", 3),
+            Err(StoreError::DuplicateUsername(_))
+        ));
+        assert_eq!(store.tenant(first.id).unwrap().unwrap().username, "shop");
+    }
+
+    #[test]
     fn state_changes_are_persisted() {
         let mut store = open("state");
-        store.add_tenant(&new_tenant("shop"), 1, 30_000).unwrap();
-        store.set_state("shop", tenants::State::Running, 2).unwrap();
-        assert_eq!(store.tenant("shop").unwrap().unwrap().state, "running");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .unwrap();
+        store
+            .set_state(tenant.id, tenants::State::Running, 2)
+            .unwrap();
+        assert_eq!(store.tenant(tenant.id).unwrap().unwrap().state, "running");
         assert!(matches!(
-            store.set_state("missing", tenants::State::Running, 3),
+            store.set_state(1, tenants::State::Running, 3),
             Err(StoreError::NotFound(_))
         ));
     }
 
     #[test]
-    fn uid_floor_is_honoured() {
-        let mut store = open("uid-floor");
-        let tenant = store.add_tenant(&new_tenant("shop"), 1, 42_000).unwrap();
-        assert_eq!(tenant.uid, 42_000);
+    fn id_floor_is_honoured() {
+        let mut store = open("id-floor");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 42_000, Path::new("/srv/r3"))
+            .unwrap();
+        assert_eq!(tenant.id, 42_000);
     }
 }

@@ -4,9 +4,9 @@ A minimal, auditable shared hosting panel for PHP applications.
 
 One tenant is three things:
 
-- one file tree (`/srv/r3/<slug>`),
-- one database (`r3_<slug>` in MariaDB),
-- one scheduler (`r3-cron@<slug>.timer`).
+- one file tree (`/srv/r3/<id>`),
+- one database (`r3_<id>` in MariaDB),
+- one scheduler (`r3-cron@<id>.timer`).
 
 One user is a permission binding to one or more tenants.
 
@@ -19,8 +19,10 @@ database grants).
 [nginx]: https://nginx.org
 [lego]: https://go-acme.github.io/lego/
 
-Every per-tenant object follows one naming contract (`r3_<slug>`,
-`r3-cron@<slug>`, `/srv/r3/<slug>`), built only in `src/names.rs`.
+Every per-tenant object follows one naming contract (`r3_<id>`,
+`r3-cron@<id>`, `/srv/r3/<id>`), built only in `src/names.rs`. The numeric id is
+immutable; the username is a changeable label and never appears in a path, unit
+or database name.
 
 ## Status
 
@@ -32,7 +34,7 @@ r3panel init
 r3panel doctor
 r3panel tenant add shop --php 8.2 --quota-mb 2048
 r3panel tenant list
-r3panel tenant state shop running
+r3panel tenant state 30000 running
 ```
 
 Provisioning, nginx/php-fpm/systemd configuration generation and the web UI
