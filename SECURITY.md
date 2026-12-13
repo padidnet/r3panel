@@ -7,9 +7,11 @@ we deliberately refuse to build.
 ## Assets
 
 1. Tenant files and databases.
-2. Bot tokens and webhook secrets (the panel does **not** store them).
+2. Panel user credentials and sessions.
 3. The host itself.
-4. Panel user credentials and sessions.
+
+The panel stores no application secrets: no database passwords by default, no
+API tokens.
 
 ## Adversaries
 
@@ -29,8 +31,8 @@ we deliberately refuse to build.
 A1 → nginx → php-fpm → tenant code
 A3/A4 → unix socket → r3panel → SQLite
 r3panel → systemd (fixed units) → r3-install (root, fixed argv)
-r3-install → tenant files, pool files, nginx map, MariaDB grants
-lego → certificate directory
+r3-install → Unix users, tenant files, pool files, nginx map, DB grants
+tenant code → MariaDB unix socket (identity = uid)
 ```
 
 The panel has **no TCP listener** and no outbound network:
@@ -45,6 +47,7 @@ The panel has **no TCP listener** and no outbound network:
 | **r3-install** | root | the only privileged code we write: fixed argv, no network, ~300 lines |
 | lego timer | dedicated user, cert dir only | ACME client, no tenant input |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
+| MariaDB `root@localhost` | socket only | used only by r3-install for grants |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
 
@@ -52,16 +55,33 @@ The panel cannot author a php-fpm pool (a root master would trust it), cannot
 modify unit templates, and cannot write outside its own state directory. It can
 write the nginx `map` include, which contains data only.
 
+## Database identity
+
+Each tenant's MariaDB account is named `r3_<slug>` and authenticated by
+`unix_socket`. The credential is the kernel uid; no password exists.
+
+| Property | Result |
+|---|---|
+| Tenant app connects over `localhost` | authenticated by uid, no secret |
+| Tenant app tries another tenant's database | `GRANT` denies it |
+| A different Unix user tries the account | `unix_socket` rejects the uid |
+| Panel is compromised | it holds no database password and no grant rights |
+| TCP is required by an app | explicit opt-in password account, `.env` `0600`, logged |
+
+The accepted exposure is that *any process running as the tenant uid* can reach
+that tenant's database. That is the isolation boundary; a compromise inside the
+tenant was already a compromise of its data.
+
 ## Invariants
 
 1. Unknown host, tenant, state or secret fails closed (421/503/403).
 2. The panel never accepts an absolute path from a caller; tenant roots are
-   derived from the validated bot id.
+   derived from the validated slug.
 3. No string is passed to a shell. Every process launch uses fixed argv.
-4. The panel writes data, never logic: map entries are validated and escaped.
-5. `r3-install` validates every argument (numeric id, uid range, PHP enum) and
+4. The panel writes data, never logic: map entries only, validated and escaped.
+5. `r3-install` validates every argument (slug grammar, uid range, PHP enum) and
    refuses anything else.
-6. Every operator action is authorized by one function before state changes.
+6. No tenant shares a database account with another tenant.
 7. Secrets never enter SQLite, logs or error messages.
 8. Every generated file is validated (`nginx -t`, FPM config check) before a
    reload, with the previous configuration kept for rollback.
@@ -71,15 +91,17 @@ write the nginx `map` include, which contains data only.
 | Risk | Severity | Mitigation |
 |---|---|---|
 | `r3-install` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
+| Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx logic | high | map file only; static site config is root-owned |
-| Panel compromise reaches root | high | panel has no caps, no network, cannot author pools or units |
+| Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
 | Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |
 | Panel compromise exposes tenants | high (accepted) | small codebase, no network, no secrets |
+| `unix_socket` account name mismatch | medium | names derived in `names.rs`; provisioning verifies the connection |
+| TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
 | Wildcard certificate key leak | high | key readable only by nginx master and lego |
 | ACME DNS credentials leak | high | root-only env file for lego, no shell history |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
-| Webhook spoofing | medium | 256-bit random secret, TLS, nginx header check |
 | Credential stuffing / session theft | medium | argon2id, rate limit, `HttpOnly; Secure; SameSite`, hashed tokens |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
@@ -90,11 +112,11 @@ write the nginx `map` include, which contains data only.
 
 ## Deliberate omissions
 
-- **No application-level encryption of tokens or webhook secrets.** A key on the
-  same disk adds complexity without protection. Tokens live in tenant config
-  (`0600`); webhook secrets live in the nginx map include and the tenant `.env`.
+- **No application-level encryption.** There are no panel-held secrets to
+  encrypt; database access is by uid; application secrets live in tenant files
+  (`0600`). A key on the same disk adds complexity without protection.
 - **No public file API.** Operator file operations go through the unix socket;
-  bots serve their own files through their own PHP application.
+  tenants serve their own files through their own application.
 - **No TOTP in v1.** A ~150-line addition with a vetted crate; welcome later.
 - **No audit of tenant PHP code.** Tenants run their own software.
 

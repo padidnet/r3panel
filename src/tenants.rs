@@ -13,6 +13,11 @@ pub const UID_MAX: u32 = 59_999;
 pub const MAX_QUOTA_MB: u64 = 1_000_000;
 /// PHP versions the zone knows how to run.
 pub const PHP_VERSIONS: [&str; 2] = ["8.2", "8.5"];
+/// Shortest accepted tenant slug.
+pub const SLUG_MIN: usize = 2;
+/// Longest accepted tenant slug. Keeps `r3_<slug>` within MySQL's 32-byte
+/// user name limit on older servers.
+pub const SLUG_MAX: usize = 28;
 
 /// Lifecycle state of a tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +62,8 @@ impl State {
 /// Tenant validation error.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TenantError {
-    /// The identifier is not a plausible Telegram bot id.
-    BotId,
+    /// The slug does not match the allowed grammar.
+    Slug,
     /// The PHP version is not supported.
     Php(String),
     /// The state name is unknown.
@@ -68,9 +73,10 @@ pub enum TenantError {
 impl fmt::Display for TenantError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BotId => write!(
+            Self::Slug => write!(
                 f,
-                "bot id must be 6-16 decimal digits without a leading zero"
+                "tenant slug must be {SLUG_MIN}-{SLUG_MAX} characters of a-z, 0-9, `_` or `-`, \
+                 starting with a letter or digit"
             ),
             Self::Php(v) => write!(f, "unsupported PHP version `{v}`"),
             Self::State(v) => write!(f, "unknown state `{v}`"),
@@ -80,17 +86,24 @@ impl fmt::Display for TenantError {
 
 impl std::error::Error for TenantError {}
 
-/// Validate a Telegram bot id used as a tenant key.
+/// Validate a tenant slug.
 ///
-/// The value becomes a directory name, a database key and a systemd instance
-/// name, so it is restricted to decimal digits.
-pub fn validate_bot_id(value: &str) -> Result<(), TenantError> {
+/// The slug becomes a directory name, a database name, a Unix user name and a
+/// systemd instance name, so it is restricted to a conservative grammar. It may
+/// start with a digit; every derived name is prefixed with `r3`.
+pub fn validate_slug(value: &str) -> Result<(), TenantError> {
     let bytes = value.as_bytes();
-    if bytes.len() < 6 || bytes.len() > 16 {
-        return Err(TenantError::BotId);
+    if bytes.len() < SLUG_MIN || bytes.len() > SLUG_MAX {
+        return Err(TenantError::Slug);
     }
-    if bytes[0] == b'0' || !bytes.iter().all(u8::is_ascii_digit) {
-        return Err(TenantError::BotId);
+    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+        return Err(TenantError::Slug);
+    }
+    let valid = bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
+    if !valid {
+        return Err(TenantError::Slug);
     }
     Ok(())
 }
@@ -109,16 +122,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_real_bot_ids() {
-        for id in ["8090600505", "8520774219", "100000"] {
-            assert!(validate_bot_id(id).is_ok(), "{id}");
+    fn accepts_names_and_numeric_ids() {
+        for slug in ["shop", "my-shop", "shop_2", "8090600505", "a1"] {
+            assert!(validate_slug(slug).is_ok(), "{slug}");
         }
     }
 
     #[test]
-    fn rejects_traversal_and_short_ids() {
-        for id in ["../../etc", "80906005a", "0809060505", "12345", ""] {
-            assert!(validate_bot_id(id).is_err(), "{id}");
+    fn rejects_unsafe_slugs() {
+        for slug in [
+            "",
+            "a",
+            "Shop",
+            "../etc",
+            "a/b",
+            "-shop",
+            "_shop",
+            "a.b",
+            "a b",
+            "shop!",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert!(validate_slug(slug).is_err(), "{slug}");
         }
     }
 

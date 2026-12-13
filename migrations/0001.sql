@@ -1,7 +1,7 @@
 -- r3panel schema v1.
 --
--- This database holds panel state only. Each tenant's bot data lives in its own
--- MariaDB database; panel secrets (bot tokens, webhook secrets) are deliberately
+-- Panel state only. Each tenant's application database lives in its own
+-- MariaDB database; panel secrets (application passwords) are deliberately
 -- NOT stored here.
 
 PRAGMA user_version = 1;
@@ -16,7 +16,7 @@ INSERT INTO meta (key, value) VALUES
     ('next_uid', '30000');
 
 CREATE TABLE tenants (
-    bot_id       TEXT PRIMARY KEY,
+    slug         TEXT PRIMARY KEY,
     uid          INTEGER NOT NULL UNIQUE,
     gid          INTEGER NOT NULL,
     root         TEXT NOT NULL UNIQUE,
@@ -27,20 +27,19 @@ CREATE TABLE tenants (
     quota_inodes INTEGER NOT NULL DEFAULT 0 CHECK (quota_inodes >= 0),
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL,
-    CHECK (length(bot_id) BETWEEN 6 AND 16),
-    CHECK (bot_id NOT GLOB '*[^0-9]*'),
-    CHECK (bot_id GLOB '[1-9]*'),
+    CHECK (length(slug) BETWEEN 2 AND 28),
+    CHECK (slug GLOB '[a-z0-9]*'),
+    CHECK (slug NOT GLOB '*[^a-z0-9_-]*'),
     CHECK (php IN ('8.2', '8.5')),
     CHECK (root LIKE '/%')
 ) STRICT;
 
 CREATE TABLE domains (
     host   TEXT PRIMARY KEY,
-    bot_id TEXT NOT NULL REFERENCES tenants (bot_id) ON DELETE CASCADE,
-    kind   TEXT NOT NULL CHECK (kind IN ('site', 'webhook'))
+    tenant TEXT NOT NULL REFERENCES tenants (slug) ON DELETE CASCADE
 ) STRICT;
 
-CREATE INDEX domains_bot ON domains (bot_id);
+CREATE INDEX domains_tenant ON domains (tenant);
 
 CREATE TABLE users (
     id            INTEGER PRIMARY KEY,
@@ -53,9 +52,9 @@ CREATE TABLE users (
 
 CREATE TABLE user_tenants (
     user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    bot_id  TEXT NOT NULL REFERENCES tenants (bot_id) ON DELETE CASCADE,
+    tenant  TEXT NOT NULL REFERENCES tenants (slug) ON DELETE CASCADE,
     role    TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'viewer')),
-    PRIMARY KEY (user_id, bot_id)
+    PRIMARY KEY (user_id, tenant)
 ) STRICT;
 
 CREATE TABLE sessions (
@@ -72,7 +71,7 @@ CREATE TABLE audit (
     id      INTEGER PRIMARY KEY,
     ts      INTEGER NOT NULL,
     user_id INTEGER,
-    bot_id  TEXT,
+    tenant  TEXT,
     action  TEXT NOT NULL,
     detail  TEXT NOT NULL DEFAULT ''
 ) STRICT;

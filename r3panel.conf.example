@@ -5,5 +5,5 @@
 state_dir   = /var/lib/r3panel
 tenant_root = /srv/r3
 run_dir     = /run/r3panel
-caddy_admin = /run/r3panel/caddy-admin.sock
+nginx_map   = /etc/nginx/r3/tenants.map
 uid_base    = 30000

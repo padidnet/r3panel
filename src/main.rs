@@ -24,9 +24,9 @@ Commands:
   doctor                          check configuration, state and sockets
   version                         print the version
   tenant list                     list tenants
-  tenant add <bot_id> [--php V] [--quota-mb N]
+  tenant add <slug> [--php V] [--quota-mb N]
                                   register a tenant and allocate its uid
-  tenant state <bot_id> <state>   starting|running|stopping|stopped|error
+  tenant state <slug> <state>   starting|running|stopping|stopped|error
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -124,12 +124,12 @@ fn doctor(config_path: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         println!("database      {} missing (run init)", database.display());
     }
-    if config.caddy_admin.exists() {
-        println!("caddy admin   {} ok", config.caddy_admin.display());
+    if config.nginx_map.exists() {
+        println!("nginx map     {} ok", config.nginx_map.display());
     } else {
         println!(
-            "caddy admin   {} missing (warning)",
-            config.caddy_admin.display()
+            "nginx map     {} missing (warning)",
+            config.nginx_map.display()
         );
     }
     Ok(())
@@ -144,25 +144,25 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("list") => {
             println!(
                 "{:<16} {:>6} {:<6} {:<9} quota",
-                "bot", "uid", "php", "state"
+                "tenant", "uid", "php", "state"
             );
             for tenant in store.tenants()? {
                 println!(
                     "{:<16} {:>6} {:<6} {:<9} {} MiB",
-                    tenant.bot_id, tenant.uid, tenant.php, tenant.state, tenant.quota_mb
+                    tenant.slug, tenant.uid, tenant.php, tenant.state, tenant.quota_mb
                 );
             }
             Ok(())
         }
         Some("add") => add_tenant(&config, &mut store, args),
         Some("state") => {
-            let bot_id = args.get(1).ok_or("tenant state needs a bot id")?;
+            let slug = args.get(1).ok_or("tenant state needs a slug")?;
             let state = tenants::State::parse(args.get(2).ok_or("tenant state needs a state")?)?;
-            store.set_state(bot_id, state, now()?)?;
-            println!("tenant {bot_id} state={}", state.as_str());
+            store.set_state(slug, state, now()?)?;
+            println!("tenant {slug} state={}", state.as_str());
             Ok(())
         }
-        _ => Err("usage: tenant list | tenant add <bot_id> | tenant state <bot_id> <state>".into()),
+        _ => Err("usage: tenant list | tenant add <bot_id> | tenant state <slug> <state>".into()),
     }
 }
 
@@ -171,8 +171,8 @@ fn add_tenant(
     store: &mut store::Store,
     args: &[String],
 ) -> Result<(), Box<dyn Error>> {
-    let bot_id = args.get(1).ok_or("tenant add needs a bot id")?;
-    tenants::validate_bot_id(bot_id)?;
+    let slug = args.get(1).ok_or("tenant add needs a slug")?;
+    tenants::validate_slug(slug)?;
 
     let mut php = "8.2".to_string();
     let mut quota_mb = 0u64;
@@ -196,7 +196,7 @@ fn add_tenant(
     tenants::validate_php(&php)?;
     quota::validate(quota_mb)?;
 
-    let root = names::tree(&config.tenant_root, bot_id);
+    let root = names::tree(&config.tenant_root, slug);
     let root = root
         .to_str()
         .ok_or("tenant root is not valid UTF-8")?
@@ -204,7 +204,7 @@ fn add_tenant(
 
     let tenant = store.add_tenant(
         &store::NewTenant {
-            bot_id: bot_id.clone(),
+            slug: slug.clone(),
             root,
             php,
             quota_mb,
@@ -215,11 +215,12 @@ fn add_tenant(
 
     println!(
         "tenant {} uid={} state={}",
-        tenant.bot_id, tenant.uid, tenant.state
+        tenant.slug, tenant.uid, tenant.state
     );
     println!("  tree   {}", tenant.root);
-    println!("  db     {}", names::database(&tenant.bot_id));
-    println!("  timer  {}", names::cron_timer(&tenant.bot_id));
+    println!("  user   {}", names::unix_user(&tenant.slug));
+    println!("  db     {}", names::database(&tenant.slug));
+    println!("  timer  {}", names::cron_timer(&tenant.slug));
     Ok(())
 }
 

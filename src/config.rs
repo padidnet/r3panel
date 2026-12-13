@@ -19,8 +19,8 @@ pub struct Config {
     pub tenant_root: PathBuf,
     /// Directory holding runtime sockets and pid files.
     pub run_dir: PathBuf,
-    /// Caddy admin socket. The panel never opens a TCP connection.
-    pub caddy_admin: PathBuf,
+    /// nginx map include written by the panel. Data only, never directives.
+    pub nginx_map: PathBuf,
     /// First uid handed to a tenant.
     pub uid_base: u32,
 }
@@ -31,7 +31,7 @@ impl Default for Config {
             state_dir: PathBuf::from("/var/lib/r3panel"),
             tenant_root: PathBuf::from("/srv/r3"),
             run_dir: PathBuf::from("/run/r3panel"),
-            caddy_admin: PathBuf::from("/run/r3panel/caddy-admin.sock"),
+            nginx_map: PathBuf::from("/etc/nginx/r3/tenants.map"),
             uid_base: 30_000,
         }
     }
@@ -93,7 +93,7 @@ impl Config {
                 "state_dir" => config.state_dir = absolute(key, value)?,
                 "tenant_root" => config.tenant_root = absolute(key, value)?,
                 "run_dir" => config.run_dir = absolute(key, value)?,
-                "caddy_admin" => config.caddy_admin = absolute(key, value)?,
+                "nginx_map" => config.nginx_map = absolute(key, value)?,
                 "uid_base" => {
                     config.uid_base = value.parse().map_err(|_| ConfigError::Syntax {
                         line: index + 1,

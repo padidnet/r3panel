@@ -1,9 +1,9 @@
 //! Canonical names for every object r3panel creates.
 //!
-//! `r3` is the fixed namespace and the bot id is the only variable. The
-//! separator follows the target grammar: `/` for paths, `_` for SQL
-//! identifiers, `-`/`@` for systemd. These functions are the single source of
-//! truth; no other module may build a tenant name by hand.
+//! `r3` is the fixed namespace and the tenant slug is the only variable. The
+//! separator follows the target grammar: `/` for paths, `_` for SQL and Unix
+//! names, `-`/`@` for systemd. These functions are the single source of truth;
+//! no other module may build a tenant name by hand.
 
 use std::path::{Path, PathBuf};
 
@@ -13,39 +13,45 @@ pub const NAMESPACE: &str = "r3";
 /// Group that may connect to tenant FastCGI sockets.
 pub const WEB_GROUP: &str = "r3web";
 
-/// Tenant file tree: `<root>/<bot_id>`.
-pub fn tree(root: &Path, bot_id: &str) -> PathBuf {
-    root.join(bot_id)
+/// Tenant file tree: `<root>/<slug>`.
+pub fn tree(root: &Path, slug: &str) -> PathBuf {
+    root.join(slug)
 }
 
-/// Tenant runtime directory: `<run>/<bot_id>`.
-pub fn run_dir(run: &Path, bot_id: &str) -> PathBuf {
-    run.join(bot_id)
+/// Tenant runtime directory: `<run>/<slug>`.
+pub fn run_dir(run: &Path, slug: &str) -> PathBuf {
+    run.join(slug)
 }
 
-/// Tenant FastCGI socket: `<run>/<bot_id>/web.sock`.
-pub fn socket(run: &Path, bot_id: &str) -> PathBuf {
-    run_dir(run, bot_id).join("web.sock")
+/// Tenant FastCGI socket: `<run>/<slug>/web.sock`.
+pub fn socket(run: &Path, slug: &str) -> PathBuf {
+    run_dir(run, slug).join("web.sock")
 }
 
-/// Tenant database: `r3_<bot_id>`.
-pub fn database(bot_id: &str) -> String {
-    format!("{NAMESPACE}_{bot_id}")
+/// Unix user owning the tenant tree: `r3_<slug>`.
+pub fn unix_user(slug: &str) -> String {
+    format!("{NAMESPACE}_{slug}")
 }
 
-/// Tenant database user: `r3_<bot_id>`.
-pub fn database_user(bot_id: &str) -> String {
-    database(bot_id)
+/// Tenant database: `r3_<slug>`.
+pub fn database(slug: &str) -> String {
+    format!("{NAMESPACE}_{slug}")
 }
 
-/// Cron timer unit: `r3-cron@<bot_id>.timer`.
-pub fn cron_timer(bot_id: &str) -> String {
-    format!("{NAMESPACE}-cron@{bot_id}.timer")
+/// Tenant database user: `r3_<slug>`; identical to the Unix user so MariaDB
+/// `unix_socket` authentication can map uid to account.
+pub fn database_user(slug: &str) -> String {
+    unix_user(slug)
 }
 
-/// Cron service unit: `r3-cron@<bot_id>.service`.
-pub fn cron_service(bot_id: &str) -> String {
-    format!("{NAMESPACE}-cron@{bot_id}.service")
+/// Cron timer unit: `r3-cron@<slug>.timer`.
+pub fn cron_timer(slug: &str) -> String {
+    format!("{NAMESPACE}-cron@{slug}.timer")
+}
+
+/// Cron service unit: `r3-cron@<slug>.service`.
+pub fn cron_service(slug: &str) -> String {
+    format!("{NAMESPACE}-cron@{slug}.service")
 }
 
 #[cfg(test)]
@@ -53,10 +59,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_carry_the_bot_id_unchanged() {
+    fn paths_carry_the_slug_unchanged() {
         assert_eq!(
-            tree(Path::new("/srv/r3"), "8090600505"),
-            PathBuf::from("/srv/r3/8090600505")
+            tree(Path::new("/srv/r3"), "shop"),
+            PathBuf::from("/srv/r3/shop")
         );
         assert_eq!(
             socket(Path::new("/run/r3"), "8090600505"),
@@ -65,9 +71,15 @@ mod tests {
     }
 
     #[test]
-    fn database_and_units_follow_the_contract() {
-        assert_eq!(database("8090600505"), "r3_8090600505");
-        assert_eq!(cron_timer("8090600505"), "r3-cron@8090600505.timer");
-        assert_eq!(cron_service("8090600505"), "r3-cron@8090600505.service");
+    fn unix_and_database_users_are_identical() {
+        assert_eq!(unix_user("shop"), "r3_shop");
+        assert_eq!(database_user("shop"), unix_user("shop"));
+    }
+
+    #[test]
+    fn units_follow_the_contract() {
+        assert_eq!(database("shop"), "r3_shop");
+        assert_eq!(cron_timer("shop"), "r3-cron@shop.timer");
+        assert_eq!(cron_service("shop"), "r3-cron@shop.service");
     }
 }

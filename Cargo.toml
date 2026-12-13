@@ -3,7 +3,7 @@ name = "r3panel"
 version = "0.0.1"
 edition = "2021"
 rust-version = "1.85"
-description = "Minimal, auditable multi-tenant control panel for Telegram bot hosting"
+description = "Minimal, auditable multi-tenant PHP shared hosting panel"
 license = "MIT OR Apache-2.0"
 publish = false
 

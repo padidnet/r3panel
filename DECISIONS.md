@@ -11,13 +11,13 @@ FFI-free SQLite), PHP (the panel would run on the thing it manages).
 
 ## ADR-002 — nginx is the edge, not Caddy
 
-nginx wins on performance per dollar: lower memory per worker, a mature
-event loop, and the most battle-tested FastCGI implementation available. The
-cost is honest and bounded: nginx has no ACME, so certificates come from a
-separate tool (ADR-014), and reloading requires root, so a small path unit does
-it (ADR-015). Rejected: Caddy (one binary and built-in ACME, but more memory
-and CPU per request), panel-terminated TLS (puts public HTTP parsing into our
-code), Apache (heavier).
+nginx wins on performance per dollar: lower memory per worker, a mature event
+loop, and the most battle-tested FastCGI implementation available. The cost is
+honest and bounded: nginx has no ACME, so certificates come from a separate tool
+(ADR-014), and reloading requires root, so a small path unit does it (ADR-015).
+Rejected: Caddy (one binary and built-in ACME, but more memory and CPU per
+request), panel-terminated TLS (puts public HTTP parsing into our code), Apache
+(heavier).
 
 ## ADR-003 — The panel has no network listener
 
@@ -28,7 +28,7 @@ process, needs extra auth).
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
-Cron is one static unit template per tenant (`r3-cron@<bot>.timer` /
+Cron is one static unit template per tenant (`r3-cron@<slug>.timer` /
 `.service`) with `User=`, `ProtectSystem=strict`, `PrivateTmp`,
 `NoNewPrivileges`, `MemoryMax`, `TasksMax`. systemd also guarantees a job never
 overlaps itself. Rejected: an in-process scheduler (reimplements timers, locking
@@ -36,29 +36,30 @@ and cgroups) and per-tenant crontabs (no sandboxing).
 
 ## ADR-005 — One uid per tenant
 
-Each tenant gets a dedicated uid/gid. This is the real isolation boundary;
-everything else is defence in depth. Rejected: a shared web user (as many panels
-do) because one tenant bug would reach all tenants.
+Each tenant gets a dedicated uid/gid. This is the real isolation boundary and
+also the database identity (ADR-018); everything else is defence in depth.
+Rejected: a shared web user (as many panels do) because one tenant bug would
+reach all tenants.
 
 ## ADR-006 — SQLite (WAL) for panel state, MariaDB for tenant data
 
 Panel state is small, transactional and local: SQLite with WAL, one writer and
-short transactions. Tenant bots require MySQL, so each gets its own MariaDB
-database and scoped user. Rejected: one database server for both (couples
-availability and grants), JSON files (no transactions, no constraints).
+short transactions. Tenant applications require MySQL, so each gets its own
+MariaDB database. Rejected: one database server for both (couples availability
+and grants), JSON files (no transactions, no constraints).
 
-## ADR-007 — No secrets in the panel database
+## ADR-007 — The panel stores no secrets
 
-Bot tokens live in tenant config (`0600`). Webhook secrets live in the nginx map
-include and the tenant `.env`. Nothing to encrypt, rotate or leak from
-`state.db`. Rejected: encrypted secrets with a local key (same-disk key adds no
-protection).
+No database passwords, no application tokens. Database access is by uid
+(ADR-018); application secrets live in tenant files (`0600`). Nothing to
+encrypt, rotate or leak from `state.db`. Rejected: encrypted secrets with a
+local key (same-disk key adds no protection).
 
 ## ADR-008 — Static systemd templates; the panel never authors units
 
 A panel that writes unit files consumed by root is a privilege-escalation path.
 Templates are root-owned and static; per-tenant instances only vary the
-validated instance name. Rejected: generated unit content, a root helper daemon.
+validated slug. Rejected: generated unit content, a root helper daemon.
 
 ## ADR-009 — Quotas via filesystem project quotas
 
@@ -70,7 +71,7 @@ racy, bypassable).
 
 Operator file operations travel over the unix socket; tenants serve their own
 files. Rejected: an HTTP file API with hand-rolled authorization, which is how
-the previous panel accumulated attack surface.
+bloated panels accumulate attack surface.
 
 ## ADR-011 — One configuration file, unknown keys are errors
 
@@ -93,18 +94,17 @@ CI.
 
 One wildcard certificate per zone via DNS-01, renewed by a systemd timer. This
 replaces per-tenant certificates and any ACME code in the panel. Rejected:
-certbot (heavier, plugin model), in-panel ACME (public HTTP parsing and
-renewal state in our code), per-host certificates (many server blocks, more
-generated config).
+certbot (heavier, plugin model), in-panel ACME (public HTTP parsing and renewal
+state in our code), per-host certificates (many server blocks, more generated
+config).
 
 ## ADR-015 — The panel writes data, not logic
 
 The panel may write only `/etc/nginx/r3/tenants.map`, a file of `map` entries
-(host → root, socket, secret). The nginx `server` block is static and
-root-owned. A `map` entry cannot execute, load modules or add directives.
-Reloading is a root-owned path unit running `nginx -t` and `nginx -s reload`.
-Rejected: generated server blocks per tenant (arbitrary nginx logic from panel
-data).
+(host → root, socket). The nginx `server` block is static and root-owned. A
+`map` entry cannot execute, load modules or add directives. Reloading is a
+root-owned path unit running `nginx -t` and `nginx -s reload`. Rejected:
+generated server blocks per tenant (arbitrary nginx logic from panel data).
 
 ## ADR-016 — One small privileged installer
 
@@ -116,7 +116,26 @@ generated pools by the panel (root-equivalent).
 
 ## ADR-017 — Names live in one module
 
-Every system object is `r3` + purpose + bot id, with the separator chosen by
-the target grammar. `src/names.rs` is the only place that builds them; tests
-assert the exact strings. Rejected: formatting names at call sites (drift
-between docs, units, databases and paths).
+Every system object is `r3` + purpose + slug, with the separator chosen by the
+target grammar. `src/names.rs` is the only place that builds them; tests assert
+the exact strings. Rejected: formatting names at call sites (drift between docs,
+units, databases and paths).
+
+## ADR-018 — Per-tenant database account with unix_socket authentication
+
+Each tenant gets a MariaDB account named `r3_<slug>`, authenticated by
+`unix_socket`, with grants only on `r3_<slug>.*`. The kernel uid is the
+credential; there is no password to store or rotate, and another tenant cannot
+use the account even if it learns the name. An application that requires TCP can
+opt into a generated password account written to its `.env` (`0600`), logged as
+an exception. Rejected: one shared account for all tenants (any tenant could
+read every database), password-only accounts (secret storage for no gain over
+uid mapping), MySQL roles (no simpler expression of the per-database boundary).
+
+## ADR-019 — Tenants are generic slugs
+
+A tenant is identified by a slug, not by an application-specific id. The panel
+hosts PHP applications in general, with no privileged application type. The
+slug grammar is conservative because it becomes a Unix user, database, directory
+and systemd instance. Rejected: numeric ids only (ties the panel to one
+application), arbitrary names (unsafe in four different namespaces).

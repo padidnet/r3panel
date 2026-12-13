@@ -2,7 +2,7 @@
 //!
 //! The panel never accepts an absolute path from a caller and never joins a
 //! caller-supplied string onto a root without passing it through
-//! [`validate_relative`]. Tenant roots themselves are derived from the bot id.
+//! [`validate_relative`]. Tenant roots themselves are derived from the tenant slug.
 
 use std::fmt;
 use std::path::{Component, Path};
