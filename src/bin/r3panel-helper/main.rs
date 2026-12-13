@@ -213,6 +213,7 @@ fn converge(
         }
         "stopping" | "stopped" => {
             disable_timer(runner, tenant.id);
+            remove_pool(config, runner, tenant)?;
             if tenant.state == "stopping" {
                 store
                     .set_state(tenant.id, tenants::State::Stopped, now())
@@ -388,6 +389,19 @@ fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), Stri
         "systemctl",
         &["reload".into(), config.nginx_service.clone()],
     )
+}
+
+fn remove_pool(
+    config: &config::Config,
+    runner: &mut Runner,
+    tenant: &store::Tenant,
+) -> Result<(), String> {
+    let pool = plan::pool_path(config, &tenant.php, tenant.id);
+    if pool.exists() {
+        fs::remove_file(&pool).map_err(|error| format!("{}: {error}", pool.display()))?;
+        validate_and_reload_fpm(config, runner, tenant)?;
+    }
+    Ok(())
 }
 
 fn disable_timer(runner: &mut Runner, id: i64) {
@@ -597,9 +611,15 @@ mod tests {
     }
 
     #[test]
-    fn stopped_tenant_has_its_timer_disabled() {
+    fn stopping_removes_the_pool_and_disables_the_timer() {
         let mut fixture = fixture("stop");
         let tenant = add(&mut fixture, tenants::State::Stopping);
+        let pool = plan::pool_path(&fixture.config, &tenant.php, tenant.id);
+        fs::write(
+            &pool, b"[x]
+",
+        )
+        .unwrap();
         queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
         let mut runner = Runner::mock();
         reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
@@ -607,6 +627,7 @@ mod tests {
             fixture.store.tenant(tenant.id).unwrap().unwrap().state,
             "stopped"
         );
+        assert!(!pool.exists());
         assert!(runner.log.iter().any(|line| line.contains("disable --now")));
     }
 }

@@ -161,8 +161,9 @@ running | stopped → deleting → deleted → (retention) → gone
 
 - `running` is the only state in which nginx routes requests and the cron timer
   is enabled.
-- `stopped` and `deleting` are enforced twice: nginx returns 503 and the cron
-  unit is disabled.
+- `stopped` disables the cron timer and removes the php-fpm pool, so requests
+  fail closed; the nginx map entry is removed by the panel (milestone 3) so the
+  failure is a clean 503 rather than a 502.
 - Transitions are idempotent and recorded in SQLite inside a transaction.
 - A failed provisioning step runs its inverse steps and ends in `error`.
 
