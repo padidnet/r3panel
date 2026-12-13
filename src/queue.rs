@@ -1,0 +1,177 @@
+//! The panel-to-helper queue contract.
+//!
+//! The unprivileged panel never calls the privileged helper. It writes one
+//! small file per tenant into `<run_dir>/queue/` and systemd starts the helper.
+//!
+//! Contract:
+//!
+//! - file name: `<tenant id>.req`, decimal id inside the tenant range;
+//! - content: the id and a newline, at most 64 bytes;
+//! - the file is a regular file, never a symlink;
+//! - it is written to a temporary name and renamed, so the helper never sees a
+//!   partial request;
+//! - it carries no command: the helper reads the desired state from SQLite.
+//!
+//! Duplicate requests coalesce: the same id is the same file name.
+
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::tenants;
+
+/// Request file suffix.
+const SUFFIX: &str = ".req";
+/// Maximum accepted request file size.
+const MAX_REQUEST_BYTES: u64 = 64;
+/// Queue directory mode.
+const QUEUE_MODE: u32 = 0o700;
+
+/// Queue directory for a run directory.
+pub fn dir(run_dir: &Path) -> PathBuf {
+    run_dir.join("queue")
+}
+
+/// Enqueue a tenant id, replacing any existing request for it.
+pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
+    tenants::validate_id(id)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "tenant id"))?;
+    let queue = dir(run_dir);
+    match fs::create_dir(&queue) {
+        Ok(()) => fs::set_permissions(&queue, fs::Permissions::from_mode(QUEUE_MODE))?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+
+    let target = queue.join(format!("{id}{SUFFIX}"));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = queue.join(format!(".{id}.{nonce}.tmp"));
+
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        writeln!(file, "{id}")?;
+        file.sync_all()?;
+    }
+    fs::rename(&temp, &target)?;
+    Ok(target)
+}
+
+/// List pending tenant ids in ascending order.
+///
+/// Anything that does not match the contract is ignored, including symlinks,
+/// directories, oversized files and names outside the tenant id range.
+pub fn pending(run_dir: &Path) -> io::Result<Vec<i64>> {
+    let queue = dir(run_dir);
+    let entries = match fs::read_dir(&queue) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_suffix(SUFFIX) else {
+            continue;
+        };
+        if stem.starts_with('.') {
+            continue;
+        }
+        let Ok(id) = stem.parse::<i64>() else {
+            continue;
+        };
+        if tenants::validate_id(id).is_err() {
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !metadata.file_type().is_file() || metadata.len() > MAX_REQUEST_BYTES {
+            continue;
+        }
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Remove a request after it has been processed.
+pub fn remove(run_dir: &Path, id: i64) -> io::Result<()> {
+    match fs::remove_file(dir(run_dir).join(format!("{id}{SUFFIX}"))) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("r3panel-queue-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn enqueue_and_drain_round_trip() {
+        let run = temp("round-trip");
+        enqueue(&run, 30000).unwrap();
+        enqueue(&run, 30001).unwrap();
+        assert_eq!(pending(&run).unwrap(), vec![30000, 30001]);
+        remove(&run, 30000).unwrap();
+        assert_eq!(pending(&run).unwrap(), vec![30001]);
+        remove(&run, 30001).unwrap();
+        assert!(pending(&run).unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_requests_coalesce() {
+        let run = temp("coalesce");
+        enqueue(&run, 30000).unwrap();
+        enqueue(&run, 30000).unwrap();
+        assert_eq!(pending(&run).unwrap(), vec![30000]);
+        assert_eq!(fs::read_dir(dir(&run)).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn queue_is_private() {
+        let run = temp("mode");
+        enqueue(&run, 30000).unwrap();
+        let mode = fs::metadata(dir(&run)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, QUEUE_MODE);
+    }
+
+    #[test]
+    fn invalid_names_and_types_are_ignored() {
+        let run = temp("invalid");
+        enqueue(&run, 30000).unwrap();
+        let queue = dir(&run);
+        fs::write(queue.join("abc.req"), b"abc\n").unwrap();
+        fs::write(queue.join("10000.req"), b"x\n").unwrap(); // outside the id range
+        fs::write(queue.join("30002.req.bak"), b"x\n").unwrap();
+        fs::create_dir(queue.join("30003.req")).unwrap();
+        std::os::unix::fs::symlink(queue.join("30000.req"), queue.join("30004.req")).unwrap();
+        assert_eq!(pending(&run).unwrap(), vec![30000]);
+    }
+
+    #[test]
+    fn missing_queue_is_empty() {
+        let run = temp("missing");
+        assert!(pending(&run).unwrap().is_empty());
+    }
+}

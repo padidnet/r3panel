@@ -25,7 +25,9 @@ CREATE TABLE tenants (
     root         TEXT NOT NULL UNIQUE,
     php          TEXT NOT NULL,
     state        TEXT NOT NULL DEFAULT 'stopped'
-                 CHECK (state IN ('starting', 'running', 'stopping', 'stopped', 'error')),
+                 CHECK (state IN ('starting', 'running', 'stopping', 'stopped',
+                                  'deleting', 'deleted', 'error')),
+    deleted_at   INTEGER,
     quota_mb     INTEGER NOT NULL DEFAULT 0 CHECK (quota_mb >= 0),
     quota_inodes INTEGER NOT NULL DEFAULT 0 CHECK (quota_inodes >= 0),
     created_at   INTEGER NOT NULL,
@@ -35,7 +37,8 @@ CREATE TABLE tenants (
     CHECK (username GLOB '[a-z0-9]*'),
     CHECK (username NOT GLOB '*[^a-z0-9_-]*'),
     CHECK (php IN ('8.2', '8.5')),
-    CHECK (root LIKE '/%')
+    CHECK (root LIKE '/%'),
+    CHECK ((state = 'deleted') = (deleted_at IS NOT NULL))
 ) STRICT;
 
 CREATE TABLE domains (

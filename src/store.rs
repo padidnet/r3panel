@@ -34,6 +34,8 @@ pub struct Tenant {
     pub quota_mb: u64,
     /// Inode quota; zero means unlimited.
     pub quota_inodes: u64,
+    /// When the tenant entered `deleted`; absent in every other state.
+    pub deleted_at: Option<i64>,
 }
 
 /// A tenant to insert.
@@ -177,7 +179,7 @@ impl Store {
         let tenant = self
             .conn
             .query_row(
-                "SELECT id, username, root, php, state, quota_mb, quota_inodes
+                "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
                    FROM tenants WHERE id = ?1",
                 params![id],
                 row_to_tenant,
@@ -189,7 +191,7 @@ impl Store {
     /// List all tenants ordered by id.
     pub fn tenants(&self) -> Result<Vec<Tenant>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, username, root, php, state, quota_mb, quota_inodes
+            "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
                FROM tenants ORDER BY id",
         )?;
         let rows = statement.query_map([], row_to_tenant)?;
@@ -226,13 +228,42 @@ impl Store {
         now: i64,
     ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE tenants SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE tenants
+                SET state = ?1,
+                    deleted_at = CASE WHEN ?1 = 'deleted' THEN ?2 ELSE NULL END,
+                    updated_at = ?2
+              WHERE id = ?3",
             params![state.as_str(), now, id],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(id));
         }
         Ok(())
+    }
+
+    /// Tenants whose retention period has expired.
+    pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<Tenant>, StoreError> {
+        let cutoff = now - retention_days.max(0) * 86_400;
+        let mut statement = self.conn.prepare(
+            "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
+               FROM tenants
+              WHERE state = 'deleted' AND deleted_at <= ?1
+              ORDER BY deleted_at",
+        )?;
+        let rows = statement.query_map(params![cutoff], row_to_tenant)?;
+        let mut tenants = Vec::new();
+        for row in rows {
+            tenants.push(row?);
+        }
+        Ok(tenants)
+    }
+
+    /// Remove a purged tenant row. Ids are never reused.
+    pub fn remove(&mut self, id: i64) -> Result<bool, StoreError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM tenants WHERE id = ?1", params![id])?;
+        Ok(changed == 1)
     }
 
     /// Number of tenants.
@@ -253,6 +284,7 @@ fn row_to_tenant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tenant> {
         state: row.get(4)?,
         quota_mb: row.get::<_, i64>(5)? as u64,
         quota_inodes: row.get::<_, i64>(6)? as u64,
+        deleted_at: row.get(7)?,
     })
 }
 
@@ -370,6 +402,55 @@ mod tests {
             store.set_state(1, tenants::State::Running, 3),
             Err(StoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn deletion_stamps_and_clears_deleted_at() {
+        let mut store = open("deleted-at");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        store
+            .set_state(tenant.id, tenants::State::Deleted, 10)
+            .unwrap();
+        let deleted = store.tenant(tenant.id).unwrap().unwrap();
+        assert_eq!(deleted.state, "deleted");
+        assert_eq!(deleted.deleted_at, Some(10));
+        store
+            .set_state(tenant.id, tenants::State::Running, 11)
+            .unwrap();
+        assert_eq!(store.tenant(tenant.id).unwrap().unwrap().deleted_at, None);
+    }
+
+    #[test]
+    fn expired_selects_only_past_retention() {
+        let mut store = open("expired");
+        let old = store
+            .add_tenant(&new_tenant("old"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        let fresh = store
+            .add_tenant(&new_tenant("fresh"), 1, 30_001, Path::new("/srv/r3panel"))
+            .unwrap();
+        store
+            .set_state(old.id, tenants::State::Deleted, 1_000)
+            .unwrap();
+        store
+            .set_state(fresh.id, tenants::State::Deleted, 2_000_000)
+            .unwrap();
+        let expired = store.expired(2_000_000, 7).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].id, old.id);
+    }
+
+    #[test]
+    fn removed_rows_are_gone() {
+        let mut store = open("remove");
+        let tenant = store
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+            .unwrap();
+        assert!(store.remove(tenant.id).unwrap());
+        assert!(store.tenant(tenant.id).unwrap().is_none());
+        assert!(!store.remove(tenant.id).unwrap());
     }
 
     #[test]

@@ -83,7 +83,7 @@ The panel is not in this path.
 | `username` | changeable label, unique, never used in a system name |
 | `root` | `<tenant_root>/<id>`, derived, never caller-supplied |
 | `php` | a configured PHP version |
-| `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `error` |
+| `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `deleted`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |
 
 Isolation layers, each enforced by something we do not write:
@@ -155,7 +155,8 @@ The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
 ```
 (absent) → starting → running ⇄ stopping → stopped
                  ↘ error (requires operator action)
-running → deleting → gone
+
+running | stopped → deleting → deleted → (retention) → gone
 ```
 
 - `running` is the only state in which nginx routes requests and the cron timer
@@ -164,6 +165,30 @@ running → deleting → gone
   unit is disabled.
 - Transitions are idempotent and recorded in SQLite inside a transaction.
 - A failed provisioning step runs its inverse steps and ends in `error`.
+
+## Queue and reconcile
+
+The panel and the privileged helper share a file-based contract:
+
+| Property | Rule |
+|---|---|
+| location | `<run_dir>/queue/`, mode `0700`, owned by the panel user |
+| name | `<tenant id>.req`, decimal id inside the tenant range |
+| content | the id and a newline, at most 64 bytes |
+| type | regular file only; symlinks, directories and other names are ignored |
+| write | temporary name, `fsync`, then atomic rename |
+| meaning | no command: the helper reads the desired state from SQLite |
+| duplicates | coalesce: the same id is the same file name |
+
+`systemd` starts `r3panel-helper reconcile` when the directory changes. The
+helper drains every request, converges the tenant, removes the request, and
+continues. A failure marks the tenant `error`, keeps the detail in the journal,
+and lets the operator retry with `tenant start`. After the drain it reloads
+nginx if routing changed and purges expired tenants, so the same service also
+serves the daily timer.
+
+Commands available to operators: `tenant add`, `tenant start`, `tenant stop`,
+`tenant delete --yes`, `tenant rename`.
 
 ## Scheduler
 
@@ -277,8 +302,8 @@ before applying a migration.
 ## Milestones
 
 1. **State and rules** — done: schema, identity, quotas, names, CLI.
-2. **Installer** — `r3panel-helper`: users, trees, pools, map, database accounts, quotas.
-3. **Generation** — nginx map + static site, php-fpm template, systemd units.
+2. **Installer** — done: queue contract, reconcile, users, trees, pools, database accounts, quotas, delete/purge.
+3. **Generation** — nginx map + static site, systemd unit installation.
 4. **Control API + auth** — unix socket JSON, sessions, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.
 6. **Migration** — import tenants from the existing panel.

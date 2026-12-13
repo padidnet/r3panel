@@ -35,6 +35,10 @@ pub enum State {
     Stopping,
     /// Fully stopped; no requests, no cron.
     Stopped,
+    /// Deletion in progress.
+    Deleting,
+    /// Deleted; data retained for a grace period before purge.
+    Deleted,
     /// Provisioning or runtime failed; requires operator action.
     Error,
 }
@@ -47,6 +51,8 @@ impl State {
             Self::Running => "running",
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
+            Self::Deleting => "deleting",
+            Self::Deleted => "deleted",
             Self::Error => "error",
         }
     }
@@ -58,6 +64,8 @@ impl State {
             "running" => Self::Running,
             "stopping" => Self::Stopping,
             "stopped" => Self::Stopped,
+            "deleting" => Self::Deleting,
+            "deleted" => Self::Deleted,
             "error" => Self::Error,
             other => return Err(TenantError::State(other.to_string())),
         })
@@ -179,6 +187,8 @@ mod tests {
             State::Running,
             State::Stopping,
             State::Stopped,
+            State::Deleting,
+            State::Deleted,
             State::Error,
         ] {
             assert_eq!(State::parse(state.as_str()), Ok(state));

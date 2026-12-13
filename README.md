@@ -34,13 +34,17 @@ quota and path rules, naming, and a small CLI:
 r3panel init
 r3panel doctor
 r3panel tenant add shop --php 8.2 --quota-mb 2048
+r3panel tenant start 30000
+r3panel tenant stop 30000
+r3panel tenant delete 30000 --yes
 r3panel tenant list
 r3panel tenant rename 30000 store
-r3panel tenant state 30000 running
 ```
 
-Provisioning, nginx/php-fpm/systemd generation and the web UI are the next
-milestones. See [DESIGN.md](DESIGN.md).
+The queue contract and the privileged reconciler are implemented: `tenant add`
+writes a request, systemd starts `r3panel-helper`, and the helper converges the
+user, tree, quota, database account, pool and timer. nginx map generation and
+the web UI are the next milestones. See [DESIGN.md](DESIGN.md).
 
 ## Build
 

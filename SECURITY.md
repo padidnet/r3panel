@@ -85,8 +85,10 @@ that tenant's database. That is the isolation boundary.
    and refuses anything else.
 6. No tenant shares a database account with another tenant.
 7. Usernames never become paths, units or database names; only ids do.
-8. Secrets never enter SQLite, logs or error messages.
-9. Every generated file is validated before a reload, with the previous one kept.
+8. The queue carries tenant ids, never commands; the helper derives the action
+   from the database.
+9. Secrets never enter SQLite, logs or error messages.
+10. Every generated file is validated before a reload, with the previous one kept.
 
 ## Risk register
 
@@ -98,6 +100,7 @@ that tenant's database. That is the isolation boundary.
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
 | Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |
+| Queue request injection | high | dir `0700`, panel-owned; ids only, no commands; regular files, size-capped; helper validates the state transition |
 | Panel compromise exposes tenants | high (accepted) | small codebase, no network, no secrets |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |

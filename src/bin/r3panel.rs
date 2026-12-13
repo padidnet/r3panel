@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use r3panel::{config, names, quota, store, tenants};
+use r3panel::{config, names, queue, quota, store, tenants};
 
 use std::env;
 use std::error::Error;
@@ -26,8 +26,10 @@ Commands:
   tenant list                     list tenants
   tenant add <username> [--php V] [--quota-mb N]
                                   create a tenant and allocate its id
+  tenant start <id>               provision or restart a tenant
+  tenant stop <id>                stop requests and cron
+  tenant delete <id> --yes        soft-delete; purged after the retention period
   tenant rename <id> <username>   change the display label
-  tenant state <id> <state>       starting|running|stopping|stopped|error
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -89,6 +91,9 @@ fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(directory)?;
         fs::set_permissions(directory, fs::Permissions::from_mode(0o750))?;
     }
+    let queue_dir = config.queue_dir();
+    fs::create_dir_all(&queue_dir)?;
+    fs::set_permissions(&queue_dir, fs::Permissions::from_mode(0o700))?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
     let version = store.migrate()?;
@@ -125,6 +130,14 @@ fn doctor(config_path: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         println!("database      {} missing (run init)", database.display());
     }
+    if config.queue_dir().is_dir() {
+        println!("queue         {} ok", config.queue_dir().display());
+    } else {
+        println!(
+            "queue         {} missing (run init)",
+            config.queue_dir().display()
+        );
+    }
     if config.nginx_map.exists() {
         println!("nginx map     {} ok", config.nginx_map.display());
     } else {
@@ -156,6 +169,14 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("add") => add_tenant(&config, &mut store, args),
+        Some("start") => transition(&config, &mut store, args, tenants::State::Starting),
+        Some("stop") => transition(&config, &mut store, args, tenants::State::Stopping),
+        Some("delete") => {
+            if !args.iter().any(|arg| arg == "--yes") {
+                return Err("tenant delete requires --yes".into());
+            }
+            transition(&config, &mut store, args, tenants::State::Deleting)
+        }
         Some("rename") => {
             let id = parse_id(args.get(1).ok_or("tenant rename needs an id")?)?;
             let username = args.get(2).ok_or("tenant rename needs a username")?;
@@ -219,6 +240,11 @@ fn add_tenant(
         config.id_base,
         &config.tenant_root,
     )?;
+    store.set_state(tenant.id, tenants::State::Starting, now()?)?;
+    queue::enqueue(&config.run_dir, tenant.id)?;
+    let tenant = store
+        .tenant(tenant.id)?
+        .ok_or("tenant vanished after insert")?;
 
     println!(
         "tenant {} username={} state={}",
@@ -228,6 +254,19 @@ fn add_tenant(
     println!("  user   {}", names::unix_user(tenant.id));
     println!("  db     {}", names::database(tenant.id));
     println!("  timer  {}", names::cron_timer(tenant.id));
+    Ok(())
+}
+
+fn transition(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+    state: tenants::State,
+) -> Result<(), Box<dyn Error>> {
+    let id = parse_id(args.get(1).ok_or("this command needs a tenant id")?)?;
+    store.set_state(id, state, now()?)?;
+    queue::enqueue(&config.run_dir, id)?;
+    println!("tenant {id} state={}", state.as_str());
     Ok(())
 }
 

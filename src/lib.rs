@@ -18,6 +18,8 @@
 pub mod config;
 pub mod files;
 pub mod names;
+pub mod plan;
+pub mod queue;
 pub mod quota;
 pub mod store;
 pub mod tenants;

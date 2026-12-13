@@ -23,6 +23,26 @@ pub struct Config {
     pub nginx_map: PathBuf,
     /// First tenant id; the id is also the Unix uid.
     pub id_base: i64,
+    /// php-fpm pool directory; `{version}` is replaced.
+    pub php_pool_dir: String,
+    /// php-fpm binary; `{version}` is replaced.
+    pub php_fpm_bin: String,
+    /// php-fpm service; `{version}` is replaced.
+    pub php_fpm_service: String,
+    /// nginx binary used for configuration tests.
+    pub nginx_bin: String,
+    /// nginx service used for reloads.
+    pub nginx_service: String,
+    /// MariaDB client binary used for provisioning.
+    pub mysql_bin: String,
+    /// Database charset.
+    pub db_charset: String,
+    /// Database collation.
+    pub db_collation: String,
+    /// Days a deleted tenant is retained before purge.
+    pub retention_days: i64,
+    /// Quota backend: `auto`, `xfs`, `ext4` or `none`.
+    pub quota_backend: String,
 }
 
 impl Default for Config {
@@ -33,6 +53,16 @@ impl Default for Config {
             run_dir: PathBuf::from("/run/r3panel"),
             nginx_map: PathBuf::from("/etc/nginx/r3panel/tenants.map"),
             id_base: 30_000,
+            php_pool_dir: "/etc/php/{version}/fpm/pool.d".to_string(),
+            php_fpm_bin: "php-fpm{version}".to_string(),
+            php_fpm_service: "php{version}-fpm".to_string(),
+            nginx_bin: "nginx".to_string(),
+            nginx_service: "nginx".to_string(),
+            mysql_bin: "mysql".to_string(),
+            db_charset: "utf8mb4".to_string(),
+            db_collation: "utf8mb4_unicode_ci".to_string(),
+            retention_days: 7,
+            quota_backend: "auto".to_string(),
         }
     }
 }
@@ -69,6 +99,11 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Queue directory used by the panel and the helper.
+    pub fn queue_dir(&self) -> PathBuf {
+        crate::queue::dir(&self.run_dir)
+    }
+
     /// Read and validate a configuration file.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = fs::read_to_string(path).map_err(ConfigError::Io)?;
@@ -94,6 +129,37 @@ impl Config {
                 "tenant_root" => config.tenant_root = absolute(key, value)?,
                 "run_dir" => config.run_dir = absolute(key, value)?,
                 "nginx_map" => config.nginx_map = absolute(key, value)?,
+                "php_pool_dir" => {
+                    config.php_pool_dir = absolute(key, value)?.to_string_lossy().into_owned()
+                }
+                "php_fpm_bin" => config.php_fpm_bin = word(key, value)?,
+                "php_fpm_service" => config.php_fpm_service = word(key, value)?,
+                "nginx_bin" => config.nginx_bin = word(key, value)?,
+                "nginx_service" => config.nginx_service = word(key, value)?,
+                "mysql_bin" => config.mysql_bin = word(key, value)?,
+                "db_charset" => config.db_charset = identifier(key, value)?,
+                "db_collation" => config.db_collation = identifier(key, value)?,
+                "retention_days" => {
+                    config.retention_days = value.parse().map_err(|_| ConfigError::Syntax {
+                        line: index + 1,
+                        message: "retention_days must be an integer".to_string(),
+                    })?;
+                    if !(1..=3650).contains(&config.retention_days) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "retention_days must be between 1 and 3650".to_string(),
+                        });
+                    }
+                }
+                "quota_backend" => {
+                    config.quota_backend = word(key, value)?;
+                    if !["auto", "xfs", "ext4", "none"].contains(&config.quota_backend.as_str()) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "quota_backend must be auto, xfs, ext4 or none".to_string(),
+                        });
+                    }
+                }
                 "id_base" => {
                     config.id_base = value.parse().map_err(|_| ConfigError::Syntax {
                         line: index + 1,
@@ -105,6 +171,26 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+fn word(key: &str, value: &str) -> Result<String, ConfigError> {
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        return Err(ConfigError::Syntax {
+            line: 0,
+            message: format!("`{key}` must be a single word"),
+        });
+    }
+    Ok(value.to_string())
+}
+
+fn identifier(key: &str, value: &str) -> Result<String, ConfigError> {
+    if value.is_empty() || !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(ConfigError::Syntax {
+            line: 0,
+            message: format!("`{key}` must be an identifier"),
+        });
+    }
+    Ok(value.to_string())
 }
 
 fn absolute(key: &str, value: &str) -> Result<PathBuf, ConfigError> {

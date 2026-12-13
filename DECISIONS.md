@@ -213,3 +213,13 @@ bin targets over one library, so validation cannot drift; the helper lives in
 `libexec` and is never setuid. Rejected: a short `r3` namespace (cryptic CLI and
 harder to search), a separate helper crate (duplicated rules), a single binary
 with a root subcommand (privileged code inside the server artifact).
+
+## ADR-032 — The queue carries ids, not commands
+
+The panel enqueues `<id>.req` files; the helper reads the desired state from
+SQLite and converges. A compromised panel can therefore only request a state it
+could already write, not an arbitrary privileged operation. Requests coalesce,
+are written atomically, and are validated (name, type, size, id range). The
+helper drains until empty and purges in the same run. Rejected: a command
+protocol (widens the privileged interface), direct systemd calls from the panel
+(needs polkit or privilege), a privileged daemon (long-running surface).
