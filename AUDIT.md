@@ -122,7 +122,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-010 | 2026-12-13 | A compromised panel could bind any hostname to any tenant (cross-tenant binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
 | F-011 | 2026-12-13 | Storing `verified` in the panel database would be forgeable by a compromised panel | high | proof moved to `/var/lib/r3panel-verified` (root `0700`, DB `0600`); map reads only that store | `verified.rs` tests; rehearsal forge test |
 | F-012 | 2026-12-13 | Rehearsal resolver under `/root` was hidden by `ProtectHome` | low | test resolver moved to `libexec`; real resolvers live in `/usr/bin` | rehearsal |
-| F-013 | 2026-12-13 | A verified host kept routing forever after its DNS record changed | medium | 30-day re-validation with a 24-hour grace; sustained failure revokes | revalidation tests |
+| F-013 | 2026-12-13 | A verified host kept routing forever after its DNS record changed | medium | 30-day re-validation with a 24-hour grace; sustained failure revokes | revalidation tests; rehearsal `rr.test` |
 
 ## Finding template
 
