@@ -242,9 +242,10 @@ which a client sets arbitrarily. `A`/`CNAME` records only decide where packets
 go; the TXT proof decides whether the host may be mapped at all.
 
 Wildcards are allowed only as the leftmost label and must cover a registrable
-base (`*.com` is refused). They match subdomains, not the apex; exact bindings
-take precedence, which nginx enforces by checking exact map keys before
-wildcards.
+base (`*.com` is refused). The generated maps carry nginx's `hostnames;`
+parameter, which enables wildcard keys. They match subdomains, not the apex;
+exact bindings take precedence, which nginx enforces by checking exact map keys
+before wildcards.
 
 Unicode input is converted to its A-label with the `idna` crate and stored in
 canonical punycode form, which is what `Host` and SNI carry on the wire.
