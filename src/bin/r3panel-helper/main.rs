@@ -249,6 +249,7 @@ fn provision(
     write_pool(config, tenant)?;
     validate_and_reload_fpm(config, runner, tenant)?;
     write_ready(config, tenant)?;
+    write_cron_wrapper(config, runner, tenant)?;
     runner.exec(
         "systemctl",
         &[
@@ -443,6 +444,28 @@ fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+fn write_cron_wrapper(
+    config: &config::Config,
+    runner: &mut Runner,
+    tenant: &store::Tenant,
+) -> Result<(), String> {
+    let path = names::run_dir(&config.run_dir, tenant.id).join("cron");
+    let php = config.php_cli_bin.replace("{version}", &tenant.php);
+    let user = names::unix_user(tenant.id);
+    let script = format!(
+        "#!/bin/sh\nset -eu\n[ -f \"{root}/cron.php\" ] || exit 0\nexec {php} \"{root}/cron.php\"\n",
+        root = tenant.root
+    );
+    fs::write(&path, script).map_err(|error| format!("{}: {error}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o750))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    runner.exec(
+        "chown",
+        &[format!("{user}:{user}"), path.display().to_string()],
+    )?;
+    Ok(())
+}
+
 fn remove_pool(
     config: &config::Config,
     runner: &mut Runner,
@@ -620,6 +643,9 @@ mod tests {
         assert!(queue::pending(&fixture.config.run_dir).unwrap().is_empty());
         assert!(fixture.root.join("pools/r3panel_30000.conf").exists());
         assert!(names::ready(&fixture.config.run_dir, tenant.id).exists());
+        assert!(names::run_dir(&fixture.config.run_dir, tenant.id)
+            .join("cron")
+            .exists());
     }
 
     #[test]

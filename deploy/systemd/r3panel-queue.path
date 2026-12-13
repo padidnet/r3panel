@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch the r3panel queue
+Documentation=https://github.com/padidnet/r3panel
+
+[Path]
+PathChanged=/run/r3panel/queue
+Unit=r3panel-helper.service
+
+[Install]
+WantedBy=paths.target

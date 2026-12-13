@@ -1,0 +1,30 @@
+[Unit]
+Description=r3panel privileged reconciler
+Documentation=https://github.com/padidnet/r3panel
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/r3panel-helper reconcile
+
+# The helper is the only privileged code in the project. It needs /etc for
+# useradd and php-fpm pools, /srv for tenant trees, /run for readiness and
+# sockets, and /var/lib for panel state. It never listens on the network.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/etc /srv/r3panel /run/r3panel /var/lib/r3panel

@@ -27,6 +27,8 @@ pub struct Config {
     pub php_pool_dir: String,
     /// php-fpm binary; `{version}` is replaced.
     pub php_fpm_bin: String,
+    /// PHP CLI binary; `{version}` is replaced.
+    pub php_cli_bin: String,
     /// php-fpm service; `{version}` is replaced.
     pub php_fpm_service: String,
     /// nginx binary used for configuration tests.
@@ -55,6 +57,7 @@ impl Default for Config {
             id_base: 30_000,
             php_pool_dir: "/etc/php/{version}/fpm/pool.d".to_string(),
             php_fpm_bin: "php-fpm{version}".to_string(),
+            php_cli_bin: "/usr/bin/php{version}".to_string(),
             php_fpm_service: "php{version}-fpm".to_string(),
             nginx_bin: "nginx".to_string(),
             nginx_service: "nginx".to_string(),
@@ -133,6 +136,9 @@ impl Config {
                     config.php_pool_dir = absolute(key, value)?.to_string_lossy().into_owned()
                 }
                 "php_fpm_bin" => config.php_fpm_bin = word(key, value)?,
+                "php_cli_bin" => {
+                    config.php_cli_bin = absolute(key, value)?.to_string_lossy().into_owned()
+                }
                 "php_fpm_service" => config.php_fpm_service = word(key, value)?,
                 "nginx_bin" => config.nginx_bin = word(key, value)?,
                 "nginx_service" => config.nginx_service = word(key, value)?,

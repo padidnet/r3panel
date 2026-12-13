@@ -1,0 +1,12 @@
+[Unit]
+Description=r3panel cron timer for tenant %i
+Documentation=https://github.com/padidnet/r3panel
+
+[Timer]
+OnCalendar=*:0/1
+RandomizedDelaySec=10
+Persistent=false
+Unit=r3panel-cron@%i.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodic r3panel reconcile and purge
+Documentation=https://github.com/padidnet/r3panel
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=r3panel-helper.service
+
+[Install]
+WantedBy=timers.target

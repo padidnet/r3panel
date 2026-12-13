@@ -1,0 +1,17 @@
+[Unit]
+Description=r3panel cron for tenant %i
+Documentation=https://github.com/padidnet/r3panel
+After=network.target mariadb.service
+
+[Service]
+Type=oneshot
+User=r3panel_%i
+Group=r3panel_%i
+WorkingDirectory=/srv/r3panel/%i
+ExecStart=/run/r3panel/%i/cron
+TimeoutStartSec=1h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/r3panel/%i /run/r3panel/%i
