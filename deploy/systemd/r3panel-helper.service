@@ -21,7 +21,9 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# Tenant trees are setgid (2750) so files inherit the r3panel-web group and
+# nginx can read them; RestrictSUIDSGID would block that chmod.
+RestrictSUIDSGID=no
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
