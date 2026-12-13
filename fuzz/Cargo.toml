@@ -1,0 +1,43 @@
+[package]
+name = "r3panel-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.r3panel]
+path = ".."
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "domains"
+path = "fuzz_targets/domains.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "map"
+path = "fuzz_targets/map.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "queue_name"
+path = "fuzz_targets/queue_name.rs"
+test = false
+doc = false
+
+[profile.release]
+debug = 1

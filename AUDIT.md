@@ -1,0 +1,141 @@
+# Audit guide
+
+**Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
+deployment assets under `deploy/`.
+**Last reviewed:** 2026-12-13 (`v0.1.0-rc.6`).
+
+This document exists so an auditor can verify the security claims without
+re-deriving the threat model. It maps every invariant from
+[SECURITY.md](SECURITY.md) to the code that enforces it and the test that
+proves it, lists the attack classes to look for, and records findings.
+
+Auditors are expected to add findings to the log at the bottom. An invariant
+without a test is a finding, not a note.
+
+## How to audit
+
+1. Read [SECURITY.md](SECURITY.md): assets, adversaries, trust boundaries,
+   routing-policy boundary, residual risks.
+2. Read [DESIGN.md](DESIGN.md): tenancy, lifecycle, queue contract, config
+   generation.
+3. Walk the invariant table below in order. For each row, read the code, run the
+   test, and try to break the invariant by hand.
+4. Check the privileged surface row by row. Everything outside it must be
+   reachable without root.
+5. Record anything that contradicts an invariant in the findings log, with a
+   reproduction.
+
+## Invariants
+
+| ID | Invariant | Enforced in | Test / evidence |
+|---|---|---|---|
+| I1 | Unknown host, tenant, state or session fails closed | `config.rs` `Config::parse`; `tenants.rs` `State::parse`; `r3panel-helper` `converge`; `deploy/nginx/r3panel-site.conf` (421/503) | `config::tests::unknown_keys_fail_closed`, `tenants::tests::state_round_trip`; rehearsal: unknown host → 421 |
+| I2 | No caller-supplied absolute path; roots derive from the id | `files.rs` `validate_relative`; `names.rs`; `store.rs` `add_tenant` | `files::tests::rejects_traversal`; `names::tests`; helper derives from `tenant.id` |
+| I3 | No shell; every process launch is fixed argv | `r3panel-helper` `Runner::exec`, `output`, `sql` | grep for `sh -c`/`Command::new`; only `/bin/sh` executes the tenant cron wrapper by design |
+| I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; `deploy/nginx` | grep `map::` outside helper is empty; `map::write` only called from the helper |
+| I5 | Installer validates every argument | `tenants.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `tenants::tests`, `domains::tests`, fuzz targets `domains`, `queue_name` |
+| I6 | One database account per tenant, scoped grant | `plan.rs` `database_sql` | `plan::tests::sql_uses_the_uid_account_and_scoped_grant`; never `ON *.*` |
+| I7 | Usernames never become paths/units/databases | `names.rs` takes `i64`; no `Tenant.username` use in generators | `names::tests`; grep for `username` in `names.rs`/`plan.rs` |
+| I8 | Only root writes routing policy | `r3panel-helper` `sync_map`; root-owned map dir; `deploy/README.md` | rehearsal: panel write → `Permission denied`; map `root:root 0644` |
+| I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
+| I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
+| I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
+| I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
+
+## Trust boundaries
+
+| Boundary | Untrusted input | Validation | Privilege on the other side |
+|---|---|---|---|
+| internet → nginx | HTTP request | `deploy/nginx/r3panel-site.conf`, map lookup, readiness file | nginx worker `r3panel-web` |
+| panel → SQLite | operator commands | CLI parsing, `tenants`/`domains` validators, SQL constraints | none |
+| panel → queue | file name/content | `queue::request_id`, owner-only dir, size cap | helper (root) |
+| panel → TLS/nginx config | none | panel has no access | — |
+| helper → OS | SQLite rows, queue names | `render_checked`, derived targets, fixed argv | root |
+| tenant → files/DB | tenant application | uid, permissions, `open_basedir`, DB grants | tenant |
+
+## Privileged surface
+
+Everything here runs as root and deserves line-by-line review:
+
+| Location | What it can do | Why it is bounded |
+|---|---|---|
+| `r3panel-helper` `main`/`run` | dispatch two commands | root check, fixed commands |
+| `Runner::exec`/`output`/`sql` | run fixed programs | argv arrays, no shell, no caller strings |
+| `converge` | choose state transition | state read from DB, validated |
+| `provision`/`ensure_user`/`ensure_tree`/`ensure_quota` | users, tree, quota | ids from DB range, names derived |
+| `write_pool`/`write_cron_wrapper` | root-owned config, tenant wrapper | templates from validated values |
+| `sync_map`/`map::write` | routing policy | host grammar, derived targets, atomic rename |
+| `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
+| `deploy/systemd/*`, `deploy/tmpfiles/*` | unit definitions | static, reviewed |
+
+The panel itself must never appear in this table. If a change moves panel code
+into a privileged path, that is a finding.
+
+## Attack-class checklist
+
+| Class | Question to ask | Where to look |
+|---|---|---|
+| Confused deputy | Can a less-trusted component choose a target for a more-privileged one? | map, helper argv, systemd units |
+| Arbitrary file read / traversal | Can `root`, `ready` or a path escape its tenant? | `map.rs`, `site.conf`, `files.rs` |
+| Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, host binding |
+| SSRF | Can a target become an arbitrary socket or address? | `map.rs` (targets derived), helper |
+| Target injection | Can data become policy without validation? | `render_checked`, `domains::normalize` |
+| Symlink escape | Can a tenant symlink expose another path? | `disable_symlinks`, rehearsal |
+| TOCTOU | Is a file validated then reopened? | `map::write`, queue `pending`, tree moves |
+| Privilege escalation | Can the panel become root? | units, queue, generated files |
+| Secret leakage | Do tokens/passwords reach SQLite, logs, argv? | schema, `Runner` logs, errors |
+| Resource exhaustion | Can a tenant or panel exhaust the host? | quotas, cgroups, queue size, nginx limits |
+
+## Residual risks
+
+Documented in SECURITY.md: cross-tenant hostname binding by a compromised panel
+(until domain ownership verification), the nginx worker's read access to all
+tenant trees, and nginx/kernel vulnerabilities.
+
+## Verification commands
+
+```sh
+./scripts/ci.sh                                   # fmt, clippy, tests, budget, deps
+systemd-analyze verify deploy/systemd/*           # unit syntax
+nginx -t -c /path/to/rehearsal/nginx.conf         # with deploy/nginx includes
+cd fuzz && cargo +nightly fuzz run domains -- -max_total_time=60
+```
+
+The fuzz job runs weekly in CI with a 180-second budget per target.
+
+## Findings log
+
+| ID | Date | Finding | Severity | Resolution | Evidence |
+|---|---|---|---|---|---|
+| F-001 | 2026-12-13 | Panel authored the nginx map; a panel compromise could select `/` or another tenant's socket (confused deputy) | critical | helper now authors the map; targets derived; panel writes intent only | ADR-035, `map::render_checked` tests, rehearsal |
+| F-002 | 2026-12-13 | Static symlink in a tenant tree could expose files | high | `disable_symlinks on`; verified body is the app, not the target | rehearsal |
+| F-003 | 2026-12-13 | Tenant tree unreadable by nginx (403) | medium | tree `2750` with group `r3panel-web` | rehearsal |
+| F-004 | 2026-12-13 | `/run` noexec broke tenant cron | low | unit runs the wrapper through `/bin/sh` | rehearsal |
+| F-005 | 2026-12-13 | Domain add was not idempotent after a map write failure | low | same-owner retry accepted | code review |
+| F-006 | 2026-12-13 | Purge left the Unix user/group behind | low | `userdel`/`groupdel` on purge | rehearsal |
+| F-007 | 2026-12-13 | Helper sandbox blocked FPM logging and nginx socket creation | low | four documented exceptions | ADR-034 |
+| F-008 | 2026-12-13 | Panel could have replaced the static nginx site block | high | `site.conf` root-owned; panel has no write access | deploy |
+| F-009 | 2026-12-13 | Map file writable by the panel | critical | map dir root-owned; panel write denied | rehearsal |
+
+## Finding template
+
+```
+ID: F-0NN
+Date:
+Invariant: I?
+Class: confused deputy | traversal | cross-tenant | SSRF | symlink | TOCTOU | ...
+Severity: critical | high | medium | low
+Reproduction:
+Observed:
+Expected:
+Fix:
+Test added:
+Documentation updated:
+```
+
+## Maintenance
+
+- Add a finding row for every audit, including "no findings" with the scope.
+- Update the version and date at the top when an audit completes.
+- If an invariant gains a new enforcement point, list it; if a test is removed,
+  the invariant is unverified until replaced.

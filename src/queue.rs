@@ -65,6 +65,19 @@ pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
     Ok(target)
 }
 
+/// Parse a request file name, returning a validated tenant id.
+///
+/// This is the only place the file-name grammar lives, and it is fuzzed.
+pub fn request_id(name: &str) -> Option<i64> {
+    let stem = name.strip_suffix(SUFFIX)?;
+    if stem.starts_with('.') {
+        return None;
+    }
+    let id = stem.parse::<i64>().ok()?;
+    tenants::validate_id(id).ok()?;
+    Some(id)
+}
+
 /// List pending tenant ids in ascending order.
 ///
 /// Anything that does not match the contract is ignored, including symlinks,
@@ -167,6 +180,22 @@ mod tests {
         fs::create_dir(queue.join("30003.req")).unwrap();
         std::os::unix::fs::symlink(queue.join("30000.req"), queue.join("30004.req")).unwrap();
         assert_eq!(pending(&run).unwrap(), vec![30000]);
+    }
+
+    #[test]
+    fn request_names_follow_the_contract() {
+        assert_eq!(request_id("30000.req"), Some(30000));
+        for name in [
+            "30000",
+            ".30000.req",
+            "30000.req.tmp",
+            "10000.req",
+            "abc.req",
+            "30000.req/",
+            "",
+        ] {
+            assert_eq!(request_id(name), None, "{name}");
+        }
     }
 
     #[test]

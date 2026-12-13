@@ -63,6 +63,7 @@ cargo build --release --target x86_64-unknown-linux-musl
 - [DESIGN.md](DESIGN.md) — architecture, identity, roles, domains, quotas.
 - [SECURITY.md](SECURITY.md) — threat model, privilege surface, invariants.
 - [DECISIONS.md](DECISIONS.md) — every choice, and what was rejected.
+- [AUDIT.md](AUDIT.md) — invariant-to-code map, attack-class checklist, findings log.
 
 ## Non-goals
 
