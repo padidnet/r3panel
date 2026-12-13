@@ -542,6 +542,19 @@ fn purge(
             }
         }
         runner.sql(&plan::database_drop_sql(tenant.id))?;
+        let user = names::unix_user(tenant.id);
+        if runner
+            .output("getent", &["passwd".into(), user.clone()])?
+            .is_some()
+        {
+            runner.exec("userdel", std::slice::from_ref(&user))?;
+        }
+        if runner
+            .output("getent", &["group".into(), user.clone()])?
+            .is_some()
+        {
+            runner.exec("groupdel", std::slice::from_ref(&user))?;
+        }
         store.remove(tenant.id).map_err(|error| error.to_string())?;
     }
     Ok(())

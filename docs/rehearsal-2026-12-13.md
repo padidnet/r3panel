@@ -18,6 +18,7 @@ Binary: `v0.1.0-rc.3` static musl, installed from the GitHub release.
 | `tenant start` | pool and readiness restored; **200** |
 | cron timer | tenant `cron.php` ran; output written |
 | `tenant delete --yes` | domains removed, map emptied, tree moved to trash, database dropped; **421** |
+| `purge` after backdating `deleted_at` | row, trash and Unix identity removed (`v0.1.0-rc.5`) |
 | quota | not exercised: ext4 project quota is not enabled on this host; `quota_backend=none` |
 
 ## Findings that changed the code
