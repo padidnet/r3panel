@@ -1,0 +1,9 @@
+# r3panel configuration. Copy to /etc/r3panel/r3panel.conf and edit.
+#
+# Every path must be absolute. Unknown keys are a hard error.
+
+state_dir   = /var/lib/r3panel
+tenant_root = /srv/r3
+run_dir     = /run/r3panel
+caddy_admin = /run/r3panel/caddy-admin.sock
+uid_base    = 30000
