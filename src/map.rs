@@ -169,6 +169,18 @@ mod tests {
     }
 
     #[test]
+    fn wildcard_and_idn_rows_render() {
+        let config = config(Path::new("/srv"));
+        let rows = vec![
+            ("*.example.com".to_string(), 30_000),
+            ("xn--bcher-kva.example".to_string(), 30_001),
+        ];
+        let rendered = render_checked(&rows, &config).unwrap();
+        assert!(rendered.contains("*.example.com /srv/tenants/30000;"));
+        assert!(rendered.contains("xn--bcher-kva.example /srv/tenants/30001;"));
+    }
+
+    #[test]
     fn write_is_atomic_and_readable() {
         let root = std::env::temp_dir().join(format!("r3panel-map-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

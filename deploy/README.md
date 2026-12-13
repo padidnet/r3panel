@@ -153,6 +153,27 @@ example.com.                A      203.0.113.10
 _r3panel.example.com.       TXT    "r3panel-verify=<token>"
 ```
 
+### Wildcards
+
+`*.example.com` is allowed only as the leftmost label. It is authorized by a TXT
+record at the **base** domain:
+
+```dns
+_r3panel.example.com.  TXT  "r3panel-verify=<token>"
+```
+
+The wildcard matches subdomains (`a.example.com`), not the apex
+(`example.com`) itself; add the apex separately if needed. An exact binding such
+as `admin.example.com` takes precedence over a wildcard for the same name.
+`*.com` and wildcards in any other position are refused.
+
+### Internationalized names
+
+Enter the Unicode name (`bücher.example`). The panel stores and serves its
+A-label (`xn--bcher-kva.example`); the TXT record is at
+`_r3panel.xn--bcher-kva.example`. Clients must send the A-label in `Host` and
+SNI, which browsers do automatically.
+
 ### Notes
 
 - Use the exact token printed by `domain add`; one TXT record, no extra quotes

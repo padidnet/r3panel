@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod verified;
 
-use r3panel::{config, map, names, plan, queue, quota, store, tenants, txt};
+use r3panel::{config, domains, map, names, plan, queue, quota, store, tenants, txt};
 
 const USAGE: &str = "\
 r3panel-helper <command>
@@ -430,7 +430,7 @@ fn txt_record_matches(
     runner: &mut Runner,
     domain: &store::Domain,
 ) -> bool {
-    let name = format!("_r3panel.{}", domain.host);
+    let name = domains::verification_name(&domain.host);
     let expected = format!("r3panel-verify={}", domain.token);
     match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
         Ok(Some(output)) => txt::txt_matches(&output, &expected),

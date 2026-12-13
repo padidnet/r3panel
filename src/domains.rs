@@ -1,14 +1,16 @@
 //! Hostname policy for tenant domains.
 //!
-//! Hostnames become nginx `map` keys, so they are restricted to lowercase DNS
-//! names (or their punycode form). Wildcards and IP addresses are rejected in
-//! v1; an operator can add them later as a deliberate feature.
+//! Hostnames become nginx `map` keys, so they are normalized to lowercase
+//! ASCII (A-labels) before storage. Input may be Unicode; it is converted with
+//! the `idna` crate. Wildcards are allowed only as the leftmost label
+//! (`*.example.com`) and must cover at least two labels after the `*`, so
+//! `*.com` is refused.
 
 use std::fmt;
 
-/// Maximum hostname length.
+/// Maximum hostname length, in bytes.
 pub const MAX_HOST: usize = 253;
-/// Maximum label length.
+/// Maximum label length, in bytes.
 pub const MAX_LABEL: usize = 63;
 
 /// Domain validation error.
@@ -24,8 +26,10 @@ pub enum DomainError {
     Label,
     /// Looks like an IP address.
     Address,
-    /// Non-ASCII input; use the punycode form.
-    NonAscii,
+    /// The internationalized form could not be converted.
+    Idn,
+    /// A wildcard is misplaced, repeated, or too broad.
+    Wildcard,
 }
 
 impl fmt::Display for DomainError {
@@ -36,7 +40,12 @@ impl fmt::Display for DomainError {
             Self::Shape => write!(f, "domain must have at least two non-empty labels"),
             Self::Label => write!(f, "domain label is invalid"),
             Self::Address => write!(f, "IP addresses are not accepted as domains"),
-            Self::NonAscii => write!(f, "use the punycode form for international domains"),
+            Self::Idn => write!(f, "domain is not a valid internationalized name"),
+            Self::Wildcard => write!(
+                f,
+                "wildcards are allowed only as the leftmost label and must cover a domain, \
+                 for example *.example.com"
+            ),
         }
     }
 }
@@ -45,21 +54,35 @@ impl std::error::Error for DomainError {}
 
 /// Validate and normalize a hostname.
 ///
-/// One trailing dot is accepted and removed; ASCII letters are lowercased.
-/// Returns the canonical form used as a map key.
+/// Accepts one trailing dot, Unicode input and a leftmost `*.` wildcard.
+/// Returns the canonical A-label form used as a map key.
 pub fn normalize(host: &str) -> Result<String, DomainError> {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.is_empty() {
         return Err(DomainError::Empty);
     }
-    if !host.is_ascii() {
-        return Err(DomainError::NonAscii);
+    let (wildcard, base) = match host.strip_prefix("*.") {
+        Some(base) => (true, base),
+        None => (false, host),
+    };
+    if base.is_empty() {
+        return Err(DomainError::Empty);
     }
-    let host = host.to_ascii_lowercase();
-    if host.len() > MAX_HOST {
+    if base.contains('*') {
+        return Err(DomainError::Wildcard);
+    }
+
+    let ascii = idna::domain_to_ascii(base).map_err(|_| DomainError::Idn)?;
+    if ascii.is_empty() {
+        return Err(DomainError::Empty);
+    }
+    if ascii.len() > MAX_HOST {
         return Err(DomainError::TooLong);
     }
-    let labels: Vec<&str> = host.split('.').collect();
+
+    let labels: Vec<&str> = ascii.split('.').collect();
+    // A wildcard still needs a registrable base: `*.com` is refused because the
+    // base has only one label.
     if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
         return Err(DomainError::Shape);
     }
@@ -77,13 +100,32 @@ pub fn normalize(host: &str) -> Result<String, DomainError> {
             return Err(DomainError::Label);
         }
     }
-    if labels
-        .iter()
-        .all(|label| label.bytes().all(|b| b.is_ascii_digit()))
+    if !wildcard
+        && labels
+            .iter()
+            .all(|label| label.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(DomainError::Address);
     }
-    Ok(host)
+
+    let normalized = if wildcard {
+        format!("*.{ascii}")
+    } else {
+        ascii
+    };
+    if normalized.len() > MAX_HOST {
+        return Err(DomainError::TooLong);
+    }
+    Ok(normalized)
+}
+
+/// DNS name that must hold the verification TXT record.
+///
+/// A wildcard is authorized by proving control of its base domain, because
+/// whoever controls the zone controls every name under it.
+pub fn verification_name(host: &str) -> String {
+    let base = host.strip_prefix("*.").unwrap_or(host);
+    format!("_r3panel.{base}")
 }
 
 #[cfg(test)]
@@ -107,6 +149,42 @@ mod tests {
     }
 
     #[test]
+    fn converts_unicode_to_a_labels() {
+        assert_eq!(
+            normalize("bücher.example").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            normalize("BÜCHER.Example.").unwrap(),
+            "xn--bcher-kva.example"
+        );
+        assert_eq!(
+            normalize("*.bücher.example").unwrap(),
+            "*.xn--bcher-kva.example"
+        );
+    }
+
+    #[test]
+    fn accepts_leftmost_wildcards() {
+        assert_eq!(normalize("*.Example.COM.").unwrap(), "*.example.com");
+        assert_eq!(normalize("*.sub.example.com").unwrap(), "*.sub.example.com");
+    }
+
+    #[test]
+    fn rejects_broad_or_misplaced_wildcards() {
+        for host in [
+            "*.com",
+            "*.*.example.com",
+            "foo.*.example.com",
+            "*example.com",
+            "**.example.com",
+            "*.",
+        ] {
+            assert!(normalize(host).is_err(), "{host}");
+        }
+    }
+
+    #[test]
     fn rejects_unsafe_and_ambiguous_hosts() {
         for host in [
             "",
@@ -116,11 +194,32 @@ mod tests {
             "a..example",
             "a_b.example",
             "1.2.3.4",
-            "*.example.com",
             "exa mple.com",
-            "bücher.example",
+            "exa!mple.com",
         ] {
             assert!(normalize(host).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn verification_names_use_the_base_of_a_wildcard() {
+        assert_eq!(verification_name("example.com"), "_r3panel.example.com");
+        assert_eq!(verification_name("*.example.com"), "_r3panel.example.com");
+        assert_eq!(
+            verification_name("*.sub.example.com"),
+            "_r3panel.sub.example.com"
+        );
+        assert_eq!(
+            verification_name("xn--bcher-kva.example"),
+            "_r3panel.xn--bcher-kva.example"
+        );
+    }
+
+    #[test]
+    fn normalization_is_idempotent() {
+        for host in ["example.com", "*.example.com", "bücher.example"] {
+            let once = normalize(host).unwrap();
+            assert_eq!(normalize(&once).unwrap(), once);
         }
     }
 }

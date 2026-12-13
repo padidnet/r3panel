@@ -33,13 +33,14 @@ without a test is a finding, not a note.
 | I2 | No caller-supplied absolute path; roots derive from the id | `files.rs` `validate_relative`; `names.rs`; `store.rs` `add_tenant` | `files::tests::rejects_traversal`; `names::tests`; helper derives from `tenant.id` |
 | I3 | No shell; every process launch is fixed argv | `r3panel-helper` `Runner::exec`, `output`, `sql` | grep for `sh -c`/`Command::new`; only `/bin/sh` executes the tenant cron wrapper by design |
 | I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; `deploy/nginx` | grep `map::` outside helper is empty; `map::write` only called from the helper |
-| I5 | Installer validates every argument | `tenants.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `tenants::tests`, `domains::tests`, fuzz targets `domains`, `queue_name` |
+| I5 | Installer validates every argument | `tenants.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `tenants::tests`, `domains::tests` (wildcard, IDN, traversal), fuzz targets `domains`, `queue_name` |
 | I6 | One database account per tenant, scoped grant | `plan.rs` `database_sql` | `plan::tests::sql_uses_the_uid_account_and_scoped_grant`; never `ON *.*` |
 | I7 | Usernames never become paths/units/databases | `names.rs` takes `i64`; no `Tenant.username` use in generators | `names::tests`; grep for `username` in `names.rs`/`plan.rs` |
 | I8 | Only root writes routing policy | `r3panel-helper` `sync_map`; root-owned map dir; `deploy/README.md` | rehearsal: panel write → `Permission denied`; map `root:root 0644` |
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
 | I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
+| I14 | Wildcards are leftmost, base-verified, and exact keys win | `domains.rs` (`normalize`, `verification_name`); `map.rs` | `domains::tests::accepts_leftmost_wildcards`, `rejects_broad_or_misplaced_wildcards`, `verification_names_use_the_base_of_a_wildcard`; map wildcard test |
 | I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher; 30-day revalidation with 24-hour grace | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`, `stale_verification_is_refreshed`, `failed_revalidation_keeps_routing_within_grace`, `failed_revalidation_revokes_after_grace`; `txt::tests`; fuzz target `txt` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 
@@ -80,6 +81,7 @@ into a privileged path, that is a finding.
 | Confused deputy | Can a less-trusted component choose a target for a more-privileged one? | map, helper argv, systemd units |
 | Arbitrary file read / traversal | Can `root`, `ready` or a path escape its tenant? | `map.rs`, `site.conf`, `files.rs` |
 | Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, DNS proof store |
+| Wildcard scope | Can a wildcard claim a TLD, or shadow a more specific binding? | `domains.rs` base/wildcard rules; nginx exact-before-wildcard |
 | SSRF | Can a target become an arbitrary socket or address? | `map.rs` (targets derived), helper |
 | Target injection | Can data become policy without validation? | `render_checked`, `domains::normalize` |
 | Resolver output abuse | Can a long, malformed or escaped TXT answer bypass or exhaust verification? | `txt.rs` bounds, exact match, fuzz target `txt` |

@@ -225,7 +225,10 @@ boundary in SECURITY.
 Ownership is proven before a host is routed:
 
 1. `domain add` stores a random 64-hex token and the binding starts `pending`.
-2. The operator publishes `_r3panel.<host> TXT "r3panel-verify=<token>"`.
+2. The operator publishes `_r3panel.<host> TXT "r3panel-verify=<token>"`. A
+   wildcard is authorized at its base: `*.example.com` uses
+   `_r3panel.example.com`, because controlling the zone controls every name
+   under it.
 3. The helper queries the record (`dig +short TXT`), parses it with a bounded,
    exact matcher (`src/txt.rs`: chunk concatenation, escapes, size limits), and
    records the proof in a **root-only** database,
@@ -237,6 +240,14 @@ Ownership is proven before a host is routed:
 Routing is not authorization: nginx selects a tenant from the `Host` header,
 which a client sets arbitrarily. `A`/`CNAME` records only decide where packets
 go; the TXT proof decides whether the host may be mapped at all.
+
+Wildcards are allowed only as the leftmost label and must cover a registrable
+base (`*.com` is refused). They match subdomains, not the apex; exact bindings
+take precedence, which nginx enforces by checking exact map keys before
+wildcards.
+
+Unicode input is converted to its A-label with the `idna` crate and stored in
+canonical punycode form, which is what `Host` and SNI carry on the wire.
 
 Verification attempts are rate-limited by `domain_verify_interval`. A failed or
 unavailable lookup leaves the host pending and out of the map.

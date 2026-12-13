@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+idna = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 
 [lints.rust]

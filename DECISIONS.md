@@ -273,3 +273,13 @@ without turning a transient DNS outage into a site outage. Rejected: immediate
 revocation on the first failed lookup (availability regression), no
 re-validation (expired or transferred domains keep routing), short intervals
 (DNS load and unnecessary risk).
+
+## ADR-038 — Leftmost wildcards and IDN A-labels
+
+Wildcards are accepted only as `*.example.com`, authorized by a TXT record at
+the base (`_r3panel.example.com`), because controlling the zone controls every
+name under it. `*.com`, repeated or non-leftmost wildcards are refused. Unicode
+input is converted with the audited `idna` crate and stored as an A-label; that
+is what `Host` and SNI carry, so no decoding is needed in the router. Rejected:
+wildcards in arbitrary positions (ambiguous matching), `*.com` (a whole TLD),
+requiring users to type punycode, hand-rolled punycode conversion.
