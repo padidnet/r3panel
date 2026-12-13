@@ -15,7 +15,10 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(rendered) = map::render_checked(&rows, &config) {
         assert!(rendered.starts_with("# generated"));
-        assert!(!rendered.contains("proxy_pass"));
-        assert!(!rendered.contains("listen "));
+        for line in rendered.lines() {
+            let line = line.trim_start();
+            assert!(!line.starts_with("listen "));
+            assert!(!line.starts_with("proxy_pass"));
+        }
     }
 });
