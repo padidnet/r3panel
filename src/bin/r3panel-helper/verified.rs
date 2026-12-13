@@ -134,3 +134,37 @@ impl Verified {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("r3panel-verified-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("verified.db")
+    }
+
+    #[test]
+    fn store_upsert_retain_remove() {
+        let path = temp("store");
+        let mut store = Verified::open(&path).unwrap();
+        let token = "a".repeat(64);
+        store
+            .upsert("shop.example.com", 30_000, &token, 10)
+            .unwrap();
+        assert_eq!(
+            store.get("shop.example.com").unwrap(),
+            Some(Entry {
+                tenant_id: 30_000,
+                token: token.clone()
+            })
+        );
+        store.retain(&["shop.example.com".to_string()]).unwrap();
+        assert!(store.get("shop.example.com").unwrap().is_some());
+        store.retain(&[]).unwrap();
+        assert!(store.get("shop.example.com").unwrap().is_none());
+        store.remove("shop.example.com").unwrap();
+    }
+}
