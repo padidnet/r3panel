@@ -232,3 +232,13 @@ changes rewrite the data-only map and enqueue a tenant so the helper reloads
 nginx once. Rejected: regenerating the map on every state change (reload storms,
 write races), mapping stopped tenants to a per-state vhost (same problem with
 more config).
+
+## ADR-034 — Sandbox exceptions are narrow and documented
+
+The privileged helper runs with `ProtectSystem=strict`, an empty network surface
+and a system-call allowlist. Four exceptions are required by the work it does:
+`AF_INET`/`AF_INET6` for `nginx -t`, a writable `/var/log` for `php-fpm -t`,
+`RestrictSUIDSGID=no` because tenant trees are setgid so nginx can read files,
+and mode `0751` on `/run/r3panel` so a tenant can traverse to its own cron
+wrapper (other tenants' runtime directories stay `0750`). Each is listed in
+DESIGN and must be justified again if it ever expands.

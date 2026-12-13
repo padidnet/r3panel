@@ -63,6 +63,15 @@ helper, which reads the authoritative row, converges the system, reloads
 nginx/php-fpm if needed, and exits. There is no daemon and no command interface
 an attacker could widen.
 
+The helper's sandbox has four deliberate, documented exceptions:
+
+| Exception | Reason |
+|---|---|
+| `AF_INET AF_INET6` | `nginx -t` creates listening sockets |
+| `/var/log` writable | `php-fpm -t` opens its error log |
+| `RestrictSUIDSGID=no` | tenant trees are setgid (`2750`) so new files inherit the `r3panel-web` group |
+| `/run/r3panel` mode `0751` | tenants must traverse to their cron wrapper; other tenants' runtime directories stay `0750` |
+
 ## Request path
 
 ```
