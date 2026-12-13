@@ -30,8 +30,8 @@ API tokens, no certificates.
 ```
 A1 → nginx → php-fpm → tenant code
 A3/A4 → unix socket → r3panel → SQLite
-r3panel → systemd (fixed units) → r3-install (root, fixed argv)
-r3-install → Unix users, tenant files, pool files, nginx map, DB grants
+r3panel → systemd (fixed units) → r3panel-helper (root, fixed argv)
+r3panel-helper → Unix users, tenant files, pool files, nginx map, DB grants
 tenant code → MariaDB unix socket (identity = uid)
 ```
 
@@ -45,12 +45,12 @@ include are operator-owned files; the panel neither reads nor writes them.
 
 | Thing | Privilege | Why it is acceptable |
 |---|---|---|
-| nginx master | root, worker `r3web` | binds 80/443; standard distro component |
+| nginx master | root, worker `r3panel-web` | binds 80/443; standard distro component |
 | php-fpm master | root | distro component; drops to the pool user |
-| **r3-install** | root | the only privileged code we write: fixed argv, no network, ~300 lines |
+| **r3panel-helper** | root | the only privileged code we write: fixed argv, no network, ~300 lines |
 | purge timer | root | deletes expired tenant trees and databases |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
-| MariaDB `root@localhost` | socket only | used only by r3-install for grants |
+| MariaDB `root@localhost` | socket only | used only by r3panel-helper for grants |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
 
@@ -60,7 +60,7 @@ write the nginx `map` include, which contains data only.
 
 ## Database identity
 
-Each tenant's MariaDB account is named `r3_<id>` and authenticated by
+Each tenant's MariaDB account is named `r3panel_<id>` and authenticated by
 `unix_socket`. The credential is the kernel uid; no password exists.
 
 | Property | Result |
@@ -81,7 +81,7 @@ that tenant's database. That is the isolation boundary.
    derived from the validated id.
 3. No string is passed to a shell. Every process launch uses fixed argv.
 4. The panel writes data, never logic: map entries only, validated and escaped.
-5. `r3-install` validates every argument (id range, username grammar, PHP enum)
+5. `r3panel-helper` validates every argument (id range, username grammar, PHP enum)
    and refuses anything else.
 6. No tenant shares a database account with another tenant.
 7. Usernames never become paths, units or database names; only ids do.
@@ -92,7 +92,7 @@ that tenant's database. That is the isolation boundary.
 
 | Risk | Severity | Mitigation |
 |---|---|---|
-| `r3-install` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
+| `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx logic | high | map file only; static site config is root-owned |
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
@@ -130,7 +130,7 @@ that tenant's database. That is the isolation boundary.
 1. `config.rs` — what the panel accepts as configuration.
 2. `tenants.rs`, `quota.rs`, `files.rs`, `names.rs` — validation and naming.
 3. `store.rs` — state transitions and constraints.
-4. `r3-install` — the entire privileged surface, in one file.
+4. `r3panel-helper` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
 6. `auth.rs` and the single authorization check (milestone 4).
 

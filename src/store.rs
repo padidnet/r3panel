@@ -293,7 +293,7 @@ mod tests {
     fn add_and_read_tenant() {
         let mut store = open("add");
         let tenant = store
-            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         assert_eq!(tenant.id, 30_000);
         assert_eq!(tenant.username, "shop");
@@ -306,10 +306,10 @@ mod tests {
     fn duplicate_username_is_rejected() {
         let mut store = open("duplicate");
         store
-            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         let error = store
-            .add_tenant(&new_tenant("shop"), 2, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 2, 30_000, Path::new("/srv/r3panel"))
             .unwrap_err();
         assert!(matches!(error, StoreError::DuplicateUsername(_)));
     }
@@ -320,7 +320,7 @@ mod tests {
         for name in ["Shop", "../etc", "a", "-shop"] {
             assert!(
                 store
-                    .add_tenant(&new_tenant(name), 1, 30_000, Path::new("/srv/r3"))
+                    .add_tenant(&new_tenant(name), 1, 30_000, Path::new("/srv/r3panel"))
                     .is_err(),
                 "{name}"
             );
@@ -331,7 +331,7 @@ mod tests {
     fn rename_changes_only_the_label() {
         let mut store = open("rename");
         let tenant = store
-            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         store.rename(tenant.id, "store", 2).unwrap();
         let renamed = store.tenant(tenant.id).unwrap().unwrap();
@@ -344,10 +344,10 @@ mod tests {
     fn rename_rejects_duplicate_usernames() {
         let mut store = open("rename-duplicate");
         let first = store
-            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         let second = store
-            .add_tenant(&new_tenant("blog"), 2, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("blog"), 2, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         assert!(matches!(
             store.rename(second.id, "shop", 3),
@@ -360,7 +360,7 @@ mod tests {
     fn state_changes_are_persisted() {
         let mut store = open("state");
         let tenant = store
-            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
             .unwrap();
         store
             .set_state(tenant.id, tenants::State::Running, 2)
@@ -376,7 +376,7 @@ mod tests {
     fn id_floor_is_honoured() {
         let mut store = open("id-floor");
         let tenant = store
-            .add_tenant(&new_tenant("shop"), 1, 42_000, Path::new("/srv/r3"))
+            .add_tenant(&new_tenant("shop"), 1, 42_000, Path::new("/srv/r3panel"))
             .unwrap();
         assert_eq!(tenant.id, 42_000);
     }

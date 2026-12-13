@@ -29,9 +29,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             state_dir: PathBuf::from("/var/lib/r3panel"),
-            tenant_root: PathBuf::from("/srv/r3"),
+            tenant_root: PathBuf::from("/srv/r3panel"),
             run_dir: PathBuf::from("/run/r3panel"),
-            nginx_map: PathBuf::from("/etc/nginx/r3/tenants.map"),
+            nginx_map: PathBuf::from("/etc/nginx/r3panel/tenants.map"),
             id_base: 30_000,
         }
     }

@@ -38,10 +38,12 @@ jobs:
         run: cross build --release --locked --target ${{ matrix.target }}
       - name: package
         run: |
-          bin="target/${{ matrix.target }}/release/r3panel"
-          strip "$bin" 2>/dev/null || llvm-strip "$bin" 2>/dev/null || true
-          cp "$bin" "r3panel-${{ matrix.target }}"
-          sha256sum "r3panel-${{ matrix.target }}" > "r3panel-${{ matrix.target }}.sha256"
+          for bin in r3panel r3panel-helper; do
+            path="target/${{ matrix.target }}/release/$bin"
+            strip "$path" 2>/dev/null || llvm-strip "$path" 2>/dev/null || true
+            cp "$path" "$bin-${{ matrix.target }}"
+            sha256sum "$bin-${{ matrix.target }}" > "$bin-${{ matrix.target }}.sha256"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: r3panel-${{ matrix.target }}

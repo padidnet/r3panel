@@ -36,7 +36,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | Component | Responsibility | Privilege |
 |---|---|---|
 | **r3panel** | state, operator API, orchestration | unprivileged, `AF_UNIX` only, no network |
-| **r3-install** | the only privileged helper: users, trees, pool files, map, grants, quotas, purges | root, no network, fixed argv |
+| **r3panel-helper** | the only privileged entry point: users, trees, pool files, map reload, grants, quotas, purges | root, `libexec`, started only by systemd |
 | **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
 | **php-fpm** | tenant PHP execution | root master, per-pool uid drop |
 | **MariaDB** | tenant databases | unix socket |
@@ -47,14 +47,30 @@ TLS is deliberately absent from this table: certificates are operator- or
 tenant-managed, like in established panels. The core generates plain HTTP
 server blocks; an optional, operator-owned include adds `:443`.
 
+## Control-plane units
+
+| Unit | Role |
+|---|---|
+| `r3panel.service` | unprivileged API and UI (only when the UI is enabled) |
+| `r3panel-helper.service` | one-shot root run: drain the queue, purge expired tenants, reload nginx/php-fpm |
+| `r3panel-queue.path` | starts the helper when a request file appears |
+| `r3panel-helper.timer` | daily trigger: purge and queue backstop |
+| `r3panel-cron@.service` / `r3panel-cron@.timer` | per-tenant cron template |
+
+The helper is never called by the panel. The panel writes a tenant id into
+`/run/r3panel/queue` and sets the desired state in SQLite; systemd starts the
+helper, which reads the authoritative row, converges the system, reloads
+nginx/php-fpm if needed, and exits. There is no daemon and no command interface
+an attacker could widen.
+
 ## Request path
 
 ```
 internet :80[/:443]
   → nginx            host → tenant via map, private paths
-  → FastCGI unix     /run/r3/<id>/web.sock
-  → php-fpm pool     user=r3_<id>
-  → tenant app       /srv/r3/<id>/…
+  → FastCGI unix     /run/r3panel/<id>/web.sock
+  → php-fpm pool     user=r3panel_<id>
+  → tenant app       /srv/r3panel/<id>/…
 ```
 
 The panel is not in this path.
@@ -74,9 +90,9 @@ Isolation layers, each enforced by something we do not write:
 
 | Layer | Mechanism |
 |---|---|
-| filesystem | tenant tree owned `r3_<id>`, mode `0750` |
+| filesystem | tenant tree owned `r3panel_<id>`, mode `0750` |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
-| socket | `web.sock` owner tenant, group `r3web`, `0660` |
+| socket | `web.sock` owner tenant, group `r3panel-web`, `0660` |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
 | panel data | `tenant_id` on every row, one authorization check |
@@ -115,21 +131,21 @@ is no per-tenant role in v1; a read-only role is an additive later change.
 
 ## Naming
 
-`r3` is the namespace; the immutable id is the only variable. Usernames never
+`r3panel` is the namespace; the immutable id is the only variable. Usernames never
 appear in a system name. [`src/names.rs`](src/names.rs) is the only place that
 builds these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
-| file tree | `<tenant_root>/<id>` | `/srv/r3/30000` |
-| runtime dir | `<run_dir>/<id>` | `/run/r3/30000` |
-| FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3/30000/web.sock` |
-| Unix user | `r3_<id>` | `r3_30000` |
-| database | `r3_<id>` | `r3_30000` |
-| database user | `r3_<id>` | `r3_30000` |
-| cron timer | `r3-cron@<id>.timer` | `r3-cron@30000.timer` |
-| cron service | `r3-cron@<id>.service` | `r3-cron@30000.service` |
-| web group | `r3web` | — |
+| file tree | `<tenant_root>/<id>` | `/srv/r3panel/30000` |
+| runtime dir | `<run_dir>/<id>` | `/run/r3panel/30000` |
+| FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3panel/30000/web.sock` |
+| Unix user | `r3panel_<id>` | `r3panel_30000` |
+| database | `r3panel_<id>` | `r3panel_30000` |
+| database user | `r3panel_<id>` | `r3panel_30000` |
+| cron timer | `r3panel-cron@<id>.timer` | `r3panel-cron@30000.timer` |
+| cron service | `r3panel-cron@<id>.service` | `r3panel-cron@30000.service` |
+| web group | `r3panel-web` | — |
 
 The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
 `-`/`@` in systemd, `/` in paths. No module may concatenate these names itself.
@@ -151,8 +167,8 @@ running → deleting → gone
 
 ## Scheduler
 
-One static systemd template per tenant: `r3-cron@<id>.timer` runs
-`r3-cron@<id>.service` as `User=r3_<id>`. The application decides which of its
+One static systemd template per tenant: `r3panel-cron@<id>.timer` runs
+`r3panel-cron@<id>.service` as `User=r3panel_<id>`. The application decides which of its
 own jobs are due; schedule state lives in the tenant's database. systemd
 guarantees a job never overlaps itself. Runtime limit, timezone and retention
 are defaults configurable globally and per tenant.
@@ -174,31 +190,31 @@ The split is *static logic* versus *panel data*:
 
 | File | Owner | Contents |
 |---|---|---|
-| `/etc/nginx/r3/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
-| `/etc/nginx/r3/tenants.map` | panel | only `map` entries: host → root, socket |
-| `/etc/nginx/r3/tls/` | operator | optional `:443` include and certificates |
-| `/etc/php/*/fpm/pool.d/r3_<id>.conf` | r3-install | one pool per tenant, from a template |
-| `/etc/systemd/system/r3-cron@.service/.timer` | root | static templates, `User=r3_%i` |
+| `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
+| `/etc/nginx/r3panel/tenants.map` | panel | only `map` entries: host → root, socket |
+| `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
+| `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per tenant, from a template |
+| `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3_%i` |
 
 A `map` file cannot execute anything and cannot add directives. The panel writes
 it atomically; a root-owned path unit runs `nginx -t` and reloads.
 
 ## Database credentials
 
-Every tenant gets a dedicated MariaDB account named `r3_<id>`, authenticated by
-`unix_socket`, with grants only on `r3_<id>.*`:
+Every tenant gets a dedicated MariaDB account named `r3panel_<id>`, authenticated by
+`unix_socket`, with grants only on `r3panel_<id>.*`:
 
 ```sql
 CREATE USER 'r3_30000'@'localhost' IDENTIFIED VIA unix_socket;
-CREATE DATABASE `r3_30000`;
-GRANT ALL PRIVILEGES ON `r3_30000`.* TO 'r3_30000'@'localhost';
+CREATE DATABASE `r3panel_30000`;
+GRANT ALL PRIVILEGES ON `r3panel_30000`.* TO 'r3_30000'@'localhost';
 ```
 
 The kernel uid is the credential: nothing to store, rotate or leak, and another
 tenant cannot use the account even if it knows the name. An application that
 requires TCP can opt into a generated password account written only to its
 `.env` (`0600`), logged as an exception. The provisioning account is
-`root@localhost` over the socket and is used only by `r3-install`.
+`root@localhost` over the socket and is used only by `r3panel-helper`.
 
 ## Defaults and tenant options
 
@@ -220,8 +236,8 @@ outside the tenant boundary is not.
 
 Backups are tenant-run, not a privileged panel feature. A tenant-owned systemd
 unit dumps its database over its own `unix_socket` account and archives its tree
-as its own uid, writing to `/var/backups/r3/<id>`. The panel schedules and
-reports it; `r3-install` is not involved, and restoring needs no root either.
+as its own uid, writing to `/var/backups/r3panel/<id>`. The panel schedules and
+reports it; `r3panel-helper` is not involved, and restoring needs no root either.
 
 ## Resource isolation
 
@@ -261,7 +277,7 @@ before applying a migration.
 ## Milestones
 
 1. **State and rules** — done: schema, identity, quotas, names, CLI.
-2. **Installer** — `r3-install`: users, trees, pools, map, database accounts, quotas.
+2. **Installer** — `r3panel-helper`: users, trees, pools, map, database accounts, quotas.
 3. **Generation** — nginx map + static site, php-fpm template, systemd units.
 4. **Control API + auth** — unix socket JSON, sessions, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.

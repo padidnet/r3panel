@@ -25,7 +25,7 @@ a TCP connection. Rejected: a localhost TCP port.
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
-Cron is one static unit template per tenant (`r3-cron@<id>.timer` / `.service`)
+Cron is one static unit template per tenant (`r3panel-cron@<id>.timer` / `.service`)
 with `User=`, `ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`,
 `MemoryMax`, `TasksMax`. systemd guarantees a job never overlaps itself.
 Rejected: an in-process scheduler, per-tenant crontabs (no sandboxing).
@@ -79,7 +79,7 @@ macros beyond derives. `cargo-deny` and a dependency count run in CI.
 
 ## ADR-014 — The panel writes data, not logic
 
-The panel may write only `/etc/nginx/r3/tenants.map`, a file of `map` entries
+The panel may write only `/etc/nginx/r3panel/tenants.map`, a file of `map` entries
 (host → root, socket). The nginx server block is static and root-owned. A `map`
 entry cannot execute, load modules or add directives. Reloading is a root-owned
 path unit running `nginx -t` and `nginx -s reload`. Rejected: generated server
@@ -88,20 +88,22 @@ blocks per tenant.
 ## ADR-015 — One small privileged installer
 
 A php-fpm pool file is trusted by a root master, so it cannot be panel data.
-`r3-install` is the only privileged code we write: fixed argv, typed arguments,
-no shell, no network, static templates. Rejected: the panel as root, a
-privileged daemon with a protocol, panel-generated pools.
+`r3panel-helper` is the only privileged code we write. It is installed in
+`libexec`, never setuid, and started only by systemd: a path unit for queue
+activity and a timer for purge. The queue carries tenant ids, not commands; the
+helper reads the desired state from SQLite and converges. Rejected: the panel as
+root, a privileged daemon with a protocol, panel-generated pools.
 
 ## ADR-016 — Names derive from the immutable id
 
-Every system object is `r3` + purpose + id, separator by target grammar.
+Every system object is `r3panel` + purpose + id, separator by target grammar.
 `src/names.rs` is the only place that builds them; tests assert exact strings.
 Rejected: names built at call sites, names derived from usernames.
 
 ## ADR-017 — Per-tenant database account with unix_socket authentication
 
-Each tenant gets a MariaDB account named `r3_<id>`, authenticated by
-`unix_socket`, granted only `r3_<id>.*`. The kernel uid is the credential; there
+Each tenant gets a MariaDB account named `r3panel_<id>`, authenticated by
+`unix_socket`, granted only `r3panel_<id>.*`. The kernel uid is the credential; there
 is no password to store or rotate. TCP-only applications can opt into a
 generated password account in their `.env` (`0600`), logged as an exception.
 Rejected: a shared account (cross-tenant read), password-only accounts,
@@ -146,7 +148,7 @@ later. Rejected: reseller and package hierarchies.
 ## ADR-023 — Backups are tenant-run
 
 The tenant's own systemd unit dumps its database over its `unix_socket` account
-and archives its tree as its own uid, writing to `/var/backups/r3/<id>`. No
+and archives its tree as its own uid, writing to `/var/backups/r3panel/<id>`. No
 privileged backup code, and restore needs no root. Rejected: panel-run backups
 (requires root for every tenant tree), no backups (unacceptable).
 
@@ -201,3 +203,13 @@ signature; changelog from commits. Unit and integration tests run against real
 nginx, php-fpm and MariaDB in CI; unit files are checked with
 `systemd-analyze verify`; sandbox behaviour is exercised on a nightly disposable
 VM. Rejected: untested sandbox claims, unsigned artifacts.
+
+## ADR-031 — Uniform r3panel namespace, two binaries from one crate
+
+Every name — binaries, units, directories, tenant users and databases — uses the
+product prefix: `r3panel`, `r3panel-helper`, `r3panel_<id>`, `r3panel-cron@<id>`,
+`/srv/r3panel/<id>`. The unprivileged server and the privileged helper are two
+bin targets over one library, so validation cannot drift; the helper lives in
+`libexec` and is never setuid. Rejected: a short `r3` namespace (cryptic CLI and
+harder to search), a separate helper crate (duplicated rules), a single binary
+with a root subcommand (privileged code inside the server artifact).

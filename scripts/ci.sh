@@ -15,7 +15,7 @@ cargo test --all --locked
 echo "== budget"
 status=0
 total=0
-for f in src/*.rs; do
+for f in src/*.rs src/bin/*.rs; do
     [ -e "$f" ] || continue
     n=$(wc -l < "$f")
     total=$((total + n))

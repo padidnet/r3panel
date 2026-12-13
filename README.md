@@ -5,14 +5,15 @@ for **rock**: as few moving parts as possible.
 
 One tenant is three things:
 
-- one file tree (`/srv/r3/<id>`),
-- one database (`r3_<id>` in MariaDB),
-- one scheduler (`r3-cron@<id>.timer`).
+- one file tree (`/srv/r3panel/<id>`),
+- one database (`r3panel_<id>` in MariaDB),
+- one scheduler (`r3panel-cron@<id>.timer`).
 
 One user is a panel account with zero or more tenant assignments.
 
 The panel is a **control plane only**. It has no public listener and no
-capabilities. HTTP, host routing, static files and FastCGI are delegated to
+capabilities; privileged work is a separate `r3panel-helper` binary started by
+systemd, never called by the server. HTTP, host routing, static files and FastCGI are delegated to
 [nginx][nginx]; sandboxing and scheduling to systemd; isolation between tenants
 to the kernel (uid, permissions, sockets, database grants). TLS is optional and
 operator-managed, not part of the core.
