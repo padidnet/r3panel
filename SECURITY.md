@@ -48,6 +48,10 @@ entry selects three security-sensitive targets for a host: the filesystem root
 nginx may serve, the FastCGI socket it may execute against, and the readiness
 marker that decides 503.
 
+A client chooses the `Host` header, and DNS `A`/`CNAME` records do not
+authenticate a request. Authorization is the DNS TXT proof checked before a host
+enters the map; routing records alone are never treated as ownership.
+
 If the unprivileged panel could author that map, a panel compromise would become
 a confused-deputy escalation:
 

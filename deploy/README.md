@@ -105,20 +105,60 @@ r3panel domain add 30000 shop.example.com
 Adding the tenant writes a queue request; systemd starts the helper, which
 creates the user, tree, quota, database account, pool and timer.
 
-## 6. Domain verification
+## 6. Domains: authorization and routing
+
+Two DNS records do two different jobs:
+
+| Record | Job | Checked by |
+|---|---|---|
+| `_r3panel.<host>` TXT `"r3panel-verify=<token>"` | authorizes the binding | the helper, once |
+| `<host>` A `<zone-ip>` or CNAME `<zone-host>` | routes traffic to this server | DNS resolvers |
+
+The TXT record proves ownership; the A/CNAME makes the site reachable. Pointing
+DNS at the server is **not** an ownership proof: nginx selects a tenant from
+the HTTP `Host` header, which any client can send.
+
+### Order
 
 ```sh
 r3panel domain add 30000 shop.example.com
-# prints the token and the record to create
+# prints the token and the exact TXT record
 
-# at the DNS provider:
-#   _r3panel.shop.example.com.  TXT  "r3panel-verify=<token>"
-
+# 1. create:  _r3panel.shop.example.com  TXT  "r3panel-verify=<token>"
+# 2. verify:
 r3panel domain verify shop.example.com
 r3panel domain list
+
+# 3. only then point routing DNS at the zone
 ```
 
-Only verified hosts are rendered into the nginx map. The helper checks DNS and
-records the proof in `/var/lib/r3panel-verified/verified.db` (root, `0700`
-directory); the panel's `verify_status` column is advisory and cannot route a
-host on its own.
+Pointing A/CNAME first also works, but the host answers `421` until verification
+succeeds. TXT first avoids that window.
+
+### Examples
+
+Subdomain (`CNAME` is fine):
+
+```dns
+shop.example.com.           CNAME  <zone-host>
+_r3panel.shop.example.com.  TXT    "r3panel-verify=<token>"
+```
+
+Apex (`CNAME` is not allowed at the apex; use `A`/`ALIAS`):
+
+```dns
+example.com.                A      203.0.113.10
+_r3panel.example.com.       TXT    "r3panel-verify=<token>"
+```
+
+### Notes
+
+- Use the exact token printed by `domain add`; one TXT record, no extra quotes
+  in the value.
+- Check propagation with `dig +short TXT _r3panel.<host>`.
+- Wildcards and raw Unicode hostnames are not supported in v1; use punycode.
+- Removing the TXT record later does not revoke an already verified binding in
+  v1. Periodic revalidation is deferred (see the residual risks in SECURITY).
+- Only verified hosts enter the nginx map. The proof lives in
+  `/var/lib/r3panel-verified/verified.db` (root, `0700`); the panel's
+  `verify_status` column is advisory and cannot route a host.

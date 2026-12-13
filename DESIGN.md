@@ -234,6 +234,10 @@ Ownership is proven before a host is routed:
    token. The panel's `verify_status` column is for display; a compromised panel
    can set it, but cannot route the host without DNS proof.
 
+Routing is not authorization: nginx selects a tenant from the `Host` header,
+which a client sets arbitrarily. `A`/`CNAME` records only decide where packets
+go; the TXT proof decides whether the host may be mapped at all.
+
 Verification attempts are rate-limited by `domain_verify_interval`. A failed or
 unavailable lookup leaves the host pending and out of the map.
 

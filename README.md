@@ -40,7 +40,9 @@ r3panel tenant delete 30000 --yes
 r3panel tenant list
 r3panel tenant rename 30000 store
 r3panel domain add 30000 shop.example.com
+# create the printed _r3panel TXT record, then:
 r3panel domain verify shop.example.com
+# only after verification, point A/CNAME at the zone
 r3panel domain list
 ```
 
