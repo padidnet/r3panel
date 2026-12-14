@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             nginx mariadb-server php8.2-fpm php8.2-cli php8.2-mysql \
-            cron openssh-server curl wget tar coreutils python3 \
+            cron openssh-server curl wget tar coreutils python3 openssl \
             software-properties-common
       - name: build
         run: cargo build --locked

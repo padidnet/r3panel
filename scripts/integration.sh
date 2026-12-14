@@ -17,6 +17,8 @@ SITE_HOST=shop.test
 SHOP_PASSWORD='shop integration password 123'
 
 log() { echo "== $*"; }
+# Self-signed HTTPS is used because production cookies are Secure.
+curl() { command curl -k "$@"; }
 on_error() {
     echo "== integration failure diagnostics" >&2
     echo "--- adminer body" >&2
@@ -128,12 +130,18 @@ if ! grep -q '^Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config; then
     sed -i '1i Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config
 fi
 
+install -d -m 0700 /etc/nginx/r3panel-test-tls
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=panel.test \
+    -keyout /etc/nginx/r3panel-test-tls/key.pem -out /etc/nginx/r3panel-test-tls/cert.pem >/dev/null 2>&1
+chmod 0600 /etc/nginx/r3panel-test-tls/key.pem
 cat > /etc/nginx/conf.d/r3panel.conf <<'NGINX'
 include /etc/nginx/r3panel/generated/*.map;
 include /etc/nginx/r3panel/site.conf;
 server {
-    listen 127.0.0.1:8080;
+    listen 127.0.0.1:8443 ssl;
     server_name panel.test;
+    ssl_certificate /etc/nginx/r3panel-test-tls/cert.pem;
+    ssl_certificate_key /etc/nginx/r3panel-test-tls/key.pem;
     client_max_body_size 64m;
     location /v1/ {
         include /etc/nginx/r3panel/api.conf;
@@ -179,7 +187,7 @@ wait_for "users running" bash -c '
 log "API login and domain/database/cron setup"
 curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
     -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \
-    http://127.0.0.1:8080/v1/auth/login
+    https://127.0.0.1:8443/v1/auth/login
 COOKIE="$(grep -i '^set-cookie:' /tmp/login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
 CSRF="$(python3 -c 'import json; print(json.load(open("/tmp/body.json"))["csrf"])')"
 test -n "$COOKIE"
@@ -187,10 +195,10 @@ api() {
     local method="$1" path="$2" data="${3:-}"
     if [ -n "$data" ]; then
         curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
-            -H 'Content-Type: application/json' -X "$method" -d "$data" "http://127.0.0.1:8080$path"
+            -H 'Content-Type: application/json' -X "$method" -d "$data" "https://127.0.0.1:8443$path"
     else
         curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
-            -X "$method" "http://127.0.0.1:8080$path"
+            -X "$method" "https://127.0.0.1:8443$path"
     fi
 }
 
@@ -230,18 +238,18 @@ wait_for "dufs socket active" test -S "/run/r3panel/$SHOP_ID/files.sock"
 wait_for "dufs service active" systemctl is-active --quiet "r3panel-dufs@$SHOP_ID.service"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -X PUT \
     --data-binary 'dufs-ok' -o /dev/null -w 'dufs PUT %{http_code}\n' \
-    "http://127.0.0.1:8080/files/$SHOP_ID/dufs.txt"
+    "https://127.0.0.1:8443/files/$SHOP_ID/dufs.txt"
 test "$(cat "/srv/r3panel/$SHOP_ID/dufs.txt")" = "dufs-ok"
 test "$(stat -c %u "/srv/r3panel/$SHOP_ID/dufs.txt")" = "$SHOP_ID"
 test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
-    "http://127.0.0.1:8080/files/$SHOP_ID/dufs.txt")" = "dufs-ok"
+    "https://127.0.0.1:8443/files/$SHOP_ID/dufs.txt")" = "dufs-ok"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
-    "http://127.0.0.1:8080/files/$SHOP_ID/"
+    "https://127.0.0.1:8443/files/$SHOP_ID/"
 
 log "Adminer wrapper auto-login against MariaDB"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
-    "http://127.0.0.1:8080/adminer/$SHOP_ID/"
+    "https://127.0.0.1:8443/adminer/$SHOP_ID/"
 grep -q "r3panel_adminer_autologin" /tmp/adminer.html
 grep -q "r3panel_$SHOP_ID" /tmp/adminer.html
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
@@ -250,11 +258,11 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies
     --data-urlencode 'auth[driver]=server' --data-urlencode 'auth[server]=localhost' \
     --data-urlencode "auth[username]=r3panel_$SHOP_ID" --data-urlencode 'auth[password]=' \
     --data-urlencode 'auth[db]=' --data-urlencode "token=$TOKEN" \
-    "http://127.0.0.1:8080/adminer/$SHOP_ID/?username=r3panel_$SHOP_ID"
+    "https://127.0.0.1:8443/adminer/$SHOP_ID/?username=r3panel_$SHOP_ID"
 grep -qi '^location:' /tmp/adminer-post.headers
 LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print $2}')"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
-    "http://127.0.0.1:8080/adminer/$SHOP_ID/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
+    "https://127.0.0.1:8443/adminer/$SHOP_ID/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
 grep -q 'shopdb' /tmp/adminer-db.html
 
 log "per-job cron wrapper, limits and log file"
@@ -283,7 +291,7 @@ wait_for "user stopped" bash -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
   python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"state\"] == \"stopped\" for u in d)"'
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "http://127.0.0.1:8080/files/$SHOP_ID/")" = "200"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_ID/")" = "200"
 test -f "/run/r3panel/$SHOP_ID/files.sock"
 if crontab -u "r3panel_$SHOP_ID" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
     echo "crontab still contains job after stop" >&2
