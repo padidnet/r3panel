@@ -75,10 +75,14 @@ include /etc/nginx/r3panel/generated/*.map;
 include /etc/nginx/r3panel/site.conf;
 ```
 
-Copy `deploy/nginx/r3panel-site.conf` to `/etc/nginx/r3panel/site.conf`
-(root-owned, `0644`) and `deploy/nginx/empty.map` to
-`/etc/nginx/r3panel/generated/tenants.map` so nginx starts before the first
-reconcile. TLS is optional and operator-managed.
+Copy `deploy/nginx/r3panel-site.conf` to `/etc/nginx/r3panel/site.conf`,
+`deploy/nginx/r3panel-locations.conf` to
+`/etc/nginx/r3panel/locations.conf`, and `deploy/nginx/empty.map` to
+`/etc/nginx/r3panel/generated/tenants.map` (all root-owned, `0644`), so nginx
+starts before the first reconcile. The site block includes the shared locations
+file. Existing installations should install `locations.conf` and replace
+`site.conf`; the previous self-contained site block keeps working until then.
+TLS is optional and operator-managed.
 
 The generated directory is root-owned. The panel cannot write routing policy;
 only `r3panel-helper` regenerates the map from validated, derived targets.
@@ -255,8 +259,9 @@ include /etc/nginx/r3panel/site.conf;
 include /etc/nginx/r3panel/site-tls.conf;
 ```
 
-The template mirrors the HTTP locations. Keep them in sync when upgrading; a
-future release may factor them into a shared include.
+The template includes `/etc/nginx/r3panel/locations.conf`, the same file used by
+the HTTP site, so both transports share one set of location rules. Upgrading
+the location behaviour means replacing that one file and reloading.
 
 ### Security notes
 

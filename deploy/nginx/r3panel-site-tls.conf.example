@@ -12,7 +12,8 @@
 # only (`*.example.com` covers `a.example.com`, not `example.com` or
 # `a.b.example.com`).
 #
-# The locations mirror r3panel-site.conf. Keep them in sync when upgrading.
+# The location blocks are shared with the HTTP site in
+# /etc/nginx/r3panel/locations.conf.
 
 server {
     listen 443 ssl default_server;
@@ -32,21 +33,5 @@ server {
     client_max_body_size 64m;
     disable_symlinks on;
 
-    location / {
-        if ($r3panel_known = 0) { return 421; }
-        if (!-f $r3panel_ready) { return 503; }
-        try_files $uri $uri/ =404;
-        error_page 404 = /index.php?$query_string;
-    }
-
-    location ~ \.php$ {
-        if ($r3panel_known = 0) { return 421; }
-        if (!-f $r3panel_ready) { return 503; }
-        try_files $uri =404;
-        include fastcgi_params;
-        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-        fastcgi_param HTTP_PROXY "";
-        fastcgi_read_timeout 60s;
-        fastcgi_pass $r3panel_socket;
-    }
+    include /etc/nginx/r3panel/locations.conf;
 }
