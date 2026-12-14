@@ -280,11 +280,17 @@ the location behaviour means replacing that one file and reloading.
 `tenant` and `domain` commands accept `--json`:
 
 ```sh
+r3panel init --json
+r3panel doctor --json
 r3panel tenant add shop --json
 r3panel tenant list --json
 r3panel domain add 30000 shop.example.com --json
 r3panel domain list --json
 ```
+
+`doctor --json` returns `{"config": …, "ok": true|false, "checks": [...]}` with
+one entry per path, status `ok`, `missing` or `not_a_directory`, and the schema
+for the database.
 
 Output is one JSON document per invocation; with `--json`, errors are emitted as
 `{"error": "..."}` on stderr and the exit status is non-zero. This is the

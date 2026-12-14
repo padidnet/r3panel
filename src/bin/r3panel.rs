@@ -38,7 +38,7 @@ Commands:
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
-  --json                          machine-readable output (tenant and domain commands)
+  --json                          machine-readable output (init, doctor, tenant, domain)
 ";
 
 fn main() -> ExitCode {
@@ -71,8 +71,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             println!("r3panel {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        "init" => init(&config_path),
-        "doctor" => doctor(&config_path),
+        "init" => init(&config_path, json_flag(&rest)),
+        "doctor" => doctor(&config_path, json_flag(&rest)),
         "tenant" => tenant(&config_path, &rest[1..]),
         "domain" => domain(&config_path, &rest[1..]),
         other => Err(format!("unknown command `{other}` (try `r3panel help`)").into()),
@@ -97,12 +97,14 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
     Ok((config, rest))
 }
 
-fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
+fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
-    for directory in [&config.state_dir, &config.run_dir] {
-        fs::create_dir_all(directory)?;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o750))?;
-    }
+    fs::create_dir_all(&config.state_dir)?;
+    fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o750))?;
+    // Tenants traverse the runtime root to reach their cron wrapper; each
+    // tenant directory inside it stays 0750.
+    fs::create_dir_all(&config.run_dir)?;
+    fs::set_permissions(&config.run_dir, fs::Permissions::from_mode(0o751))?;
     if !config.tenant_root.is_dir() {
         return Err(format!(
             "tenant root {} must exist (see deploy/README.md)",
@@ -116,56 +118,140 @@ fn init(config_path: &Path) -> Result<(), Box<dyn Error>> {
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
     let version = store.migrate()?;
-    println!("initialised {}", config.state_dir.display());
-    println!("database    {} (schema {version})", database.display());
-    println!("tenants     {}", config.tenant_root.display());
+    if json {
+        print_json(init_json(config_path, &config, version));
+    } else {
+        println!("initialised {}", config.state_dir.display());
+        println!("database    {} (schema {version})", database.display());
+        println!("tenants     {}", config.tenant_root.display());
+    }
     Ok(())
 }
 
-fn doctor(config_path: &Path) -> Result<(), Box<dyn Error>> {
+/// One doctor check.
+struct Check {
+    name: &'static str,
+    path: String,
+    status: &'static str,
+    schema: Option<i64>,
+}
+
+fn doctor(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
-    println!("config        {}", config_path.display());
-    for (label, directory) in [
+    let mut checks = Vec::new();
+
+    for (name, directory) in [
         ("state_dir", &config.state_dir),
         ("run_dir", &config.run_dir),
         ("tenant_root", &config.tenant_root),
     ] {
-        match fs::metadata(directory) {
-            Ok(meta) if meta.is_dir() => println!("{label:<13} {} ok", directory.display()),
-            Ok(_) => {
-                return Err(format!("{label} {} is not a directory", directory.display()).into())
+        let status = match fs::metadata(directory) {
+            Ok(meta) if meta.is_dir() => "ok",
+            Ok(_) => "not_a_directory",
+            Err(_) => "missing",
+        };
+        checks.push(Check {
+            name,
+            path: directory.display().to_string(),
+            status,
+            schema: None,
+        });
+    }
+
+    let database = config.state_dir.join("state.db");
+    let schema = if database.exists() {
+        let mut store = store::Store::open(&database)?;
+        Some(store.migrate()?)
+    } else {
+        None
+    };
+    checks.push(Check {
+        name: "database",
+        path: database.display().to_string(),
+        status: if schema.is_some() { "ok" } else { "missing" },
+        schema,
+    });
+
+    let queue = config.queue_dir();
+    checks.push(Check {
+        name: "queue",
+        path: queue.display().to_string(),
+        status: if queue.is_dir() { "ok" } else { "missing" },
+        schema: None,
+    });
+
+    checks.push(Check {
+        name: "nginx_map",
+        path: config.nginx_map.display().to_string(),
+        status: if config.nginx_map.exists() {
+            "ok"
+        } else {
+            "missing"
+        },
+        schema: None,
+    });
+
+    if json {
+        print_json(doctor_json(config_path, &checks));
+    } else {
+        println!("config        {}", config_path.display());
+        for check in &checks {
+            let label = if check.name == "nginx_map" {
+                "nginx map"
+            } else {
+                check.name
+            };
+            match (check.name, check.status) {
+                ("database", "ok") => println!(
+                    "database      {} schema {}",
+                    check.path,
+                    check.schema.unwrap_or(0)
+                ),
+                ("database", _) => println!("database      {} missing (run init)", check.path),
+                ("queue", "missing") => {
+                    println!("queue         {} missing (run init)", check.path)
+                }
+                ("nginx_map", "missing") => {
+                    println!("nginx map     {} missing (warning)", check.path)
+                }
+                (_, "ok") => println!("{label:<13} {} ok", check.path),
+                (_, "not_a_directory") => {
+                    println!("{label:<13} {} not a directory", check.path)
+                }
+                _ => println!("{label:<13} {} missing", check.path),
             }
-            Err(_) => println!("{label:<13} {} missing", directory.display()),
         }
     }
-    let database = config.state_dir.join("state.db");
-    if database.exists() {
-        let mut store = store::Store::open(&database)?;
-        println!(
-            "database      {} schema {}",
-            database.display(),
-            store.migrate()?
-        );
-    } else {
-        println!("database      {} missing (run init)", database.display());
-    }
-    if config.queue_dir().is_dir() {
-        println!("queue         {} ok", config.queue_dir().display());
-    } else {
-        println!(
-            "queue         {} missing (run init)",
-            config.queue_dir().display()
-        );
-    }
-    if config.nginx_map.exists() {
-        println!("nginx map     {} ok", config.nginx_map.display());
-    } else {
-        println!(
-            "nginx map     {} missing (warning)",
-            config.nginx_map.display()
-        );
-    }
     Ok(())
+}
+
+fn init_json(config_path: &Path, config: &config::Config, schema: i64) -> Value {
+    json!({
+        "config": config_path.display().to_string(),
+        "state_dir": config.state_dir.display().to_string(),
+        "database": config.state_dir.join("state.db").display().to_string(),
+        "schema": schema,
+        "tenant_root": config.tenant_root.display().to_string(),
+        "run_dir": config.run_dir.display().to_string(),
+        "queue": config.queue_dir().display().to_string(),
+    })
+}
+
+fn doctor_json(config_path: &Path, checks: &[Check]) -> Value {
+    let ok = checks.iter().all(|check| check.status == "ok");
+    json!({
+        "config": config_path.display().to_string(),
+        "ok": ok,
+        "checks": checks
+            .iter()
+            .map(|check| json!({
+                "name": check.name,
+                "path": check.path,
+                "status": check.status,
+                "schema": check.schema,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -505,5 +591,69 @@ mod tests {
     fn json_flag_is_detected() {
         assert!(json_flag(&["list".to_string(), "--json".to_string()]));
         assert!(!json_flag(&["list".to_string()]));
+    }
+
+    #[test]
+    fn init_json_has_paths_and_schema() {
+        let config = config::Config::default();
+        let value = init_json(Path::new("/etc/r3panel/r3panel.conf"), &config, 3);
+        assert_eq!(value["schema"], json!(3));
+        assert_eq!(value["queue"], json!("/run/r3panel/queue"));
+        assert_eq!(value["tenant_root"], json!("/srv/r3panel"));
+    }
+
+    #[test]
+    fn init_sets_safe_directory_modes() {
+        let root = std::env::temp_dir().join(format!("r3panel-init-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tenants")).unwrap();
+        let config_path = root.join("r3panel.conf");
+        fs::write(
+            &config_path,
+            format!(
+                "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+                root.join("state").display(),
+                root.join("tenants").display(),
+                root.join("run").display(),
+                root.join("map").display()
+            ),
+        )
+        .unwrap();
+        init(&config_path, true).unwrap();
+
+        let mode =
+            |path: std::path::PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(root.join("state")), 0o750);
+        assert_eq!(mode(root.join("run")), 0o751);
+        assert_eq!(mode(root.join("run/queue")), 0o700);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn doctor_json_reports_checks_and_overall_status() {
+        let checks = vec![
+            Check {
+                name: "state_dir",
+                path: "/var/lib/r3panel".to_string(),
+                status: "ok",
+                schema: None,
+            },
+            Check {
+                name: "database",
+                path: "/var/lib/r3panel/state.db".to_string(),
+                status: "ok",
+                schema: Some(3),
+            },
+            Check {
+                name: "nginx_map",
+                path: "/etc/nginx/r3panel/generated/tenants.map".to_string(),
+                status: "missing",
+                schema: None,
+            },
+        ];
+        let value = doctor_json(Path::new("/etc/r3panel/r3panel.conf"), &checks);
+        assert_eq!(value["ok"], json!(false));
+        assert_eq!(value["checks"][1]["schema"], json!(3));
+        assert_eq!(value["checks"][2]["status"], json!("missing"));
     }
 }

@@ -46,8 +46,9 @@ r3panel domain verify shop.example.com
 r3panel domain list
 ```
 
-Add `--json` to any `tenant` or `domain` command for automation; errors are
-emitted as `{"error": "..."}` on stderr when `--json` is present.
+Add `--json` to `init`, `doctor`, or any `tenant`/`domain` command for
+automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
+present.
 
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
