@@ -21,7 +21,7 @@ const USAGE: &str = "\
 r3panel <command>
 
 Commands:
-  init                            create directories and the panel database
+  init                            create or normalize directories and the panel database
   doctor [--fix]                  check configuration, state and paths; --fix repairs
                                   panel-owned directories and the database
   version                         print the version
@@ -117,14 +117,29 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
     Ok((config, rest))
 }
 
+/// Correct a directory's mode without requiring ownership when it already
+/// matches; this keeps `init` working on a root-owned tenant root at `0755`.
+fn normalize_directory(path: &Path, mode: u32) -> Result<(), Box<dyn Error>> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(format!("{} is not a directory", path.display()).into());
+    }
+    if metadata.permissions().mode() & 0o777 != mode {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+            format!("cannot set mode {mode:04o} on {}: {error}", path.display())
+        })?;
+    }
+    Ok(())
+}
+
 fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     fs::create_dir_all(&config.state_dir)?;
-    fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o750))?;
+    normalize_directory(&config.state_dir, 0o750)?;
     // Tenants traverse the runtime root to reach their cron wrapper; each
     // tenant directory inside it stays 0750.
     fs::create_dir_all(&config.run_dir)?;
-    fs::set_permissions(&config.run_dir, fs::Permissions::from_mode(0o751))?;
+    normalize_directory(&config.run_dir, 0o751)?;
     if !config.tenant_root.is_dir() {
         return Err(format!(
             "tenant root {} must exist (see deploy/README.md)",
@@ -132,9 +147,10 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
+    normalize_directory(&config.tenant_root, 0o755)?;
     let queue_dir = config.queue_dir();
     fs::create_dir_all(&queue_dir)?;
-    fs::set_permissions(&queue_dir, fs::Permissions::from_mode(0o700))?;
+    normalize_directory(&queue_dir, 0o700)?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
     let version = store.migrate()?;

@@ -91,6 +91,40 @@ fn init_sets_safe_directory_modes() {
 }
 
 #[test]
+fn init_normalizes_existing_directory_modes() {
+    let root = std::env::temp_dir().join(format!("r3panel-init-modes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("state")).unwrap();
+    fs::create_dir_all(root.join("run/queue")).unwrap();
+    fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::set_permissions(root.join("state"), fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(root.join("run/queue"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o700)).unwrap();
+    let config_path = root.join("r3panel.conf");
+    fs::write(
+        &config_path,
+        format!(
+            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            root.join("state").display(),
+            root.join("tenants").display(),
+            root.join("run").display(),
+            root.join("map").display()
+        ),
+    )
+    .unwrap();
+    init(&config_path, true).unwrap();
+
+    let mode = |path: std::path::PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(root.join("state")), 0o750);
+    assert_eq!(mode(root.join("run")), 0o751);
+    assert_eq!(mode(root.join("run/queue")), 0o700);
+    assert_eq!(mode(root.join("tenants")), 0o755);
+    assert!(root.join("state/state.db").is_file());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn doctor_fails_when_a_check_is_missing() {
     let root = std::env::temp_dir().join(format!("r3panel-doctor-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

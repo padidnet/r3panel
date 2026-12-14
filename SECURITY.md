@@ -147,9 +147,9 @@ that tenant's database. That is the isolation boundary.
    derived from the validated id.
 3. No string is passed to a shell. Every process launch uses fixed argv.
 4. The panel writes data, never logic: map entries only, validated and escaped.
-   `doctor --fix` obeys the same boundary: it may create panel state paths,
-   repair their modes, and migrate the database, but never writes the nginx map
-   or routing config.
+   `init` and `doctor --fix` obey the same boundary: they may create panel
+   state paths, normalize their modes, and migrate the database, but never
+   write the nginx map or routing config.
 5. `r3panel-helper` validates every argument (id range, username grammar, PHP enum)
    and refuses anything else.
 6. No tenant shares a database account with another tenant.

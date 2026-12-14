@@ -20,8 +20,11 @@ systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 ```
 
 `/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
-also creates them for a first run. The runtime root is `0751` so a tenant can
-traverse to its own cron wrapper, while each tenant directory stays `0750`.
+also creates them for a first run. `init` normalizes the modes of existing
+state, runtime, queue and tenant-root directories as well; the tenant root must
+still exist, and a wrong mode is only repaired if `r3panel` owns it. The
+runtime root is `0751` so a tenant can traverse to its own cron wrapper, while
+each tenant directory stays `0750`.
 
 The cron unit invokes the wrapper through `/bin/sh` because `/run` is commonly
 mounted `noexec`.
