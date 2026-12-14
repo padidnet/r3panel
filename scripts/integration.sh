@@ -276,11 +276,11 @@ wait_for "cron log output" grep -q 'cron-ok' "$LOG"
 grep -q 'start job' "$LOG"
 
 log "boot convergence restores runtime dirs/ready before php-fpm/nginx"
-systemctl stop nginx php8.2-fpm
+systemctl stop nginx php8.2-fpm "r3panel-files@$SHOP_ID.socket" "r3panel-dufs@$SHOP_ID.service"
 rm -rf "/run/r3panel/$SHOP_ID"
 systemctl start r3panel-helper-boot.service
 test -f "/run/r3panel/$SHOP_ID/ready"
-systemctl start php8.2-fpm nginx
+systemctl start "r3panel-dufs@$SHOP_ID.service" "r3panel-files@$SHOP_ID.socket" php8.2-fpm nginx
 wait_for "site works after boot convergence" bash -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
