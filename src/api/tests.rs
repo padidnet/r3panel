@@ -454,6 +454,38 @@ fn openapi_is_valid_and_covers_every_route() {
 }
 
 #[test]
+fn ip_login_throttle_is_enforced() {
+    let mut fixture = fixture("ip-throttle");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    for _ in 0..LOGIN_IP_ATTEMPTS {
+        app.store
+            .login_ip_failed("203.0.113.5", now(), LOGIN_WINDOW)
+            .unwrap();
+    }
+    let mut blocked = request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"admin","password":"correct horse battery"}"#),
+    );
+    blocked
+        .headers
+        .push(("x-real-ip".to_string(), "203.0.113.5".to_string()));
+    assert_eq!(app.handle(blocked).status, 429);
+
+    let mut allowed = request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"admin","password":"correct horse battery"}"#),
+    );
+    allowed
+        .headers
+        .push(("x-real-ip".to_string(), "203.0.113.6".to_string()));
+    let response = app.handle(allowed);
+    assert_eq!(response.status, 200, "{}", response.body);
+}
+
+#[test]
 fn login_throttle_returns_429_and_is_cleared_by_success() {
     let mut fixture = fixture("throttle");
     user(&mut fixture.app, "admin", "correct horse battery", "root");

@@ -414,13 +414,15 @@ Endpoints:
 | `DELETE` | `/v1/domains/<host>` | unbind |
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
-username in SQLite (ten failures in fifteen minutes, surviving restarts);
-sessions use a 12-hour idle and
+username (ten failures) and per source IP (thirty failures) in fifteen-minute
+windows stored in SQLite, so they survive restarts. The source address is
+nginx's `X-Real-IP`, set from `$remote_addr` in the supplied API include.
+Sessions use a 12-hour idle and
 seven-day absolute limit, at most five per user. Self-service password change
 re-checks the current password and keeps only the calling session; an
 administrator password reset revokes all of that user's sessions. The cookie is
 `__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
 be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
-Schema version 5 adds persistent login throttling; any command migrates an
+Schema version 6 adds persistent per-IP throttling; any command migrates an
 older database before use. The full OpenAPI document is served at
 `GET /v1/openapi.json` and stored as [`openapi.json`](../openapi.json).

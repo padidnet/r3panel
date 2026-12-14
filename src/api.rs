@@ -5,6 +5,7 @@
 //! password plus a hashed session cookie; mutations require the session's CSRF
 //! token. Every tenant access passes one authorization check.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,6 +28,7 @@ const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
 const LOGIN_WINDOW: i64 = 15 * 60;
 const LOGIN_ATTEMPTS: u32 = 10;
+const LOGIN_IP_ATTEMPTS: u32 = 30;
 const COOKIE_MAX_AGE: i64 = auth::ABSOLUTE_SECONDS;
 
 /// An authenticated request.
@@ -101,6 +103,7 @@ impl App {
         store.prune_audit(now - AUDIT_RETENTION)?;
         store.prune_idempotency(now - IDEMPOTENCY_RETENTION)?;
         store.prune_login_throttle(now - LOGIN_WINDOW)?;
+        store.prune_login_ip(now - LOGIN_WINDOW)?;
         let dummy = token::random_hex(32)?;
         let dummy_hash = auth::hash_password(&dummy).map_err(|error| format!("api: {error}"))?;
         Ok(Self {
@@ -165,12 +168,17 @@ impl App {
         let username = field_str(&body, "username")?;
         let password = field_str(&body, "password")?;
         let key = username.trim().to_ascii_lowercase();
+        let ip = client_ip(request);
         let now = now();
-        if self
+        let blocked = self
             .store
             .login_blocked(&key, now, LOGIN_WINDOW, LOGIN_ATTEMPTS)
             .map_err(ApiError::internal)?
-        {
+            || self
+                .store
+                .login_ip_blocked(&ip, now, LOGIN_WINDOW, LOGIN_IP_ATTEMPTS)
+                .map_err(ApiError::internal)?;
+        if blocked {
             return Err(ApiError::new(
                 429,
                 "rate_limited",
@@ -195,6 +203,9 @@ impl App {
             self.store
                 .login_failed(&key, now, LOGIN_WINDOW)
                 .map_err(ApiError::internal)?;
+            self.store
+                .login_ip_failed(&ip, now, LOGIN_WINDOW)
+                .map_err(ApiError::internal)?;
             return Err(ApiError::new(
                 401,
                 "invalid_credentials",
@@ -204,6 +215,9 @@ impl App {
         if !valid {
             self.store
                 .login_failed(&key, now, LOGIN_WINDOW)
+                .map_err(ApiError::internal)?;
+            self.store
+                .login_ip_failed(&ip, now, LOGIN_WINDOW)
                 .map_err(ApiError::internal)?;
             return Err(ApiError::new(
                 401,
@@ -634,6 +648,14 @@ fn cookie<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
         let (key, value) = part.trim().split_once('=')?;
         (key == name).then_some(value)
     })
+}
+
+fn client_ip(request: &Request) -> String {
+    request
+        .header("x-real-ip")
+        .and_then(|value| value.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| "local".to_string())
 }
 
 fn require_csrf(auth: &Auth, request: &Request) -> Result<(), ApiError> {

@@ -178,6 +178,26 @@ fn login_throttle_is_persistent_and_expires() {
 }
 
 #[test]
+fn ip_login_throttle_is_persistent_and_expires() {
+    let path = temp_db("ip-throttle");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.migrate().unwrap();
+        for _ in 0..30 {
+            assert!(!store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
+            store.login_ip_failed("203.0.113.5", 10, 900).unwrap();
+        }
+        assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
+    assert!(!store.login_ip_blocked("203.0.113.5", 911, 900, 30).unwrap());
+    assert!(!store.login_ip_blocked("203.0.113.6", 10, 900, 30).unwrap());
+    store.prune_login_ip(100).unwrap();
+    assert!(!store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
+}
+
+#[test]
 fn idempotency_and_audit_are_pruned() {
     let mut store = open("idempotency");
     let user = store.create_user("admin", "x", "root", 1).unwrap();

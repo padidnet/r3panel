@@ -3,12 +3,12 @@
   "info": {
     "title": "r3panel operator API",
     "version": "1.0.0",
-    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`.",
+    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`).",
     "license": {
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 5,
+  "x-r3panel-schema-version": 6,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -944,7 +944,7 @@
         }
       },
       "RateLimited": {
-        "description": "Too many login failures in the current window",
+        "description": "Too many login failures for this username or source IP in the current window",
         "content": {
           "application/json": {
             "schema": {
