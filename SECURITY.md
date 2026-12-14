@@ -121,8 +121,10 @@ Residual risks, accepted for now:
 | r3panel | none | no capabilities, `AF_UNIX` only |
 
 The panel cannot author a php-fpm pool (a root master would trust it), cannot
-modify unit templates, and cannot write outside its own state directory. It can
-write the nginx `map` include, which contains data only.
+modify unit templates, and cannot write outside its own state directory. It
+writes tenant intent to SQLite; only the root helper writes the nginx `map`
+include. Panel state uses fixed modes (`0750` state, `0751` runtime, `0700`
+queue, `0600` database), enforced by `init` and `doctor --fix`.
 
 ## Database identity
 

@@ -50,15 +50,16 @@ Add `--json` to `init`, `doctor`, or any `tenant`/`domain` command for
 automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
 present. `doctor` exits non-zero if any check fails.
 
-`init` creates the panel directories and database and normalizes the modes of
-existing state, runtime, queue and tenant-root directories; `init --json`
-reports each directory's resulting octal `mode` plus `created`/`normalized`
-flags. `doctor --fix`
-creates missing panel-owned paths (state, runtime, queue) and the database with
-the current schema, and restores the same modes (`0750` state, `0751` runtime,
-`0700` queue, `0755` tenant root). It deliberately does not create the tenant
-root, the nginx map, or any other routing configuration; a missing map still
-fails the run until an operator installs it.
+`init` creates the panel directories and database, normalizes the modes of
+existing state, runtime, queue and tenant-root directories, and sets the
+database file to `0600`. `init --json` reports each directory's resulting octal
+`mode` plus `created`/`normalized` flags, and the `database_mode`.
+`doctor --fix` creates missing panel-owned paths (state, runtime, queue) and
+the database with the current schema, and restores the same modes (`0750` state,
+`0751` runtime, `0700` queue, `0755` tenant root, `0600` database). It
+deliberately does not create the tenant root, the nginx map, or any other
+routing configuration; a missing map still fails the run until an operator
+installs it.
 
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the

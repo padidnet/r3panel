@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+use r3panel::modes::{
+    create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
+};
 use r3panel::{config, domains, names, queue, quota, store, tenants, token};
 use serde_json::{json, Value};
 
@@ -117,52 +120,6 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
     Ok((config, rest))
 }
 
-/// Correct a directory's mode without requiring ownership when it already
-/// matches; this keeps `init` working on a root-owned tenant root at `0755`.
-/// Returns true when the mode was changed.
-fn normalize_directory(path: &Path, mode: u32) -> Result<bool, Box<dyn Error>> {
-    let metadata = fs::metadata(path)?;
-    if !metadata.is_dir() {
-        return Err(format!("{} is not a directory", path.display()).into());
-    }
-    if metadata.permissions().mode() & 0o777 == mode {
-        return Ok(false);
-    }
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .map_err(|error| format!("cannot set mode {mode:04o} on {}: {error}", path.display()))?;
-    Ok(true)
-}
-
-/// Create a panel directory if needed and normalize its mode.
-/// Returns `(created, normalized)`.
-fn create_directory(path: &Path, mode: u32) -> Result<(bool, bool), Box<dyn Error>> {
-    let existed = path.is_dir();
-    fs::create_dir_all(path)?;
-    let normalized = normalize_directory(path, mode)?;
-    Ok((!existed, normalized))
-}
-
-/// A directory prepared by `init`, as reported by `init --json`.
-struct DirectoryMode {
-    name: &'static str,
-    path: PathBuf,
-    mode: u32,
-    created: bool,
-    normalized: bool,
-}
-
-impl DirectoryMode {
-    fn new(name: &'static str, path: &Path, mode: u32, created: bool, normalized: bool) -> Self {
-        Self {
-            name,
-            path: path.to_path_buf(),
-            mode,
-            created,
-            normalized,
-        }
-    }
-}
-
 fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let mut directories = Vec::new();
@@ -207,8 +164,14 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     ));
 
     let database = config.state_dir.join("state.db");
+    if database.exists() {
+        // Normalize before opening so a too-restrictive mode cannot block init.
+        normalize_file(&database, DATABASE_MODE)?;
+    }
     let mut store = store::Store::open(&database)?;
     let version = store.migrate()?;
+    drop(store);
+    normalize_file(&database, DATABASE_MODE)?;
     if json {
         print_json(init_json(config_path, &config, version, &directories));
     } else {
@@ -248,10 +211,6 @@ fn ensure_directory(path: &Path, mode: u32) -> Result<bool, String> {
 fn ensure_database(path: &Path) -> Result<i64, String> {
     let mut store = store::Store::open(path).map_err(|error| error.to_string())?;
     store.migrate().map_err(|error| error.to_string())
-}
-
-fn octal(mode: u32) -> String {
-    format!("{mode:04o}")
 }
 
 fn directory_check(
@@ -308,38 +267,73 @@ fn directory_check(
 fn database_check(path: &Path, fix: bool) -> Check {
     let mut status = "missing";
     let mut schema = None;
+    let mut mode = fs::metadata(path)
+        .ok()
+        .map(|meta| meta.permissions().mode() & 0o777);
     let mut fixed = false;
     let mut created = false;
     let mut error = None;
+
     if path.exists() {
+        // Repair the mode before opening: a too-restrictive database must not
+        // prevent the fix from running.
+        if fix && mode != Some(DATABASE_MODE) {
+            match normalize_file(path, DATABASE_MODE) {
+                Ok(_) => {
+                    mode = Some(DATABASE_MODE);
+                    fixed = true;
+                }
+                Err(failure) => error = Some(failure.to_string()),
+            }
+        }
         match ensure_database(path) {
             Ok(version) => {
                 schema = Some(version);
-                status = "ok";
+                status = if mode == Some(DATABASE_MODE) {
+                    "ok"
+                } else {
+                    "wrong_mode"
+                };
             }
             Err(message) => {
                 status = "error";
-                error = Some(message);
+                error = Some(match error {
+                    Some(mode_error) => format!("{mode_error}; {message}"),
+                    None => message,
+                });
             }
         }
     } else if fix {
         match ensure_database(path) {
             Ok(version) => {
                 schema = Some(version);
-                status = "ok";
-                fixed = true;
                 created = true;
+                match normalize_file(path, DATABASE_MODE) {
+                    Ok(_) => {
+                        status = "ok";
+                        mode = Some(DATABASE_MODE);
+                        fixed = true;
+                    }
+                    Err(failure) => {
+                        status = "wrong_mode";
+                        mode = fs::metadata(path)
+                            .ok()
+                            .map(|meta| meta.permissions().mode() & 0o777);
+                        error = Some(failure.to_string());
+                    }
+                }
             }
             Err(message) => error = Some(message),
         }
     }
+
     Check {
         name: "database",
         path: path.display().to_string(),
         status,
         schema,
-        mode: None,
-        expected_mode: None,
+        mode,
+        expected_mode: Some(DATABASE_MODE),
         fixed,
         created,
         error,
@@ -396,15 +390,31 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                     "database      {} schema {}{}",
                     check.path,
                     check.schema.unwrap_or(0),
-                    if check.created { " (created)" } else { "" }
+                    if check.created {
+                        " (created)"
+                    } else if check.fixed {
+                        " (mode repaired)"
+                    } else {
+                        ""
+                    }
+                ),
+                ("database", "wrong_mode") => println!(
+                    "database      {} schema {} mode {} (expected {}){suffix}",
+                    check.path,
+                    check.schema.unwrap_or(0),
+                    check.mode.map(octal).unwrap_or_else(|| "?".to_string()),
+                    check
+                        .expected_mode
+                        .map(octal)
+                        .unwrap_or_else(|| "?".to_string())
                 ),
                 ("database", "error") => {
                     println!("database      {} error{suffix}", check.path)
                 }
-                ("database", _) if suffix.is_empty() => {
+                ("database", "missing") if suffix.is_empty() => {
                     println!("database      {} missing (run init)", check.path)
                 }
-                ("database", _) => println!("database      {} missing{suffix}", check.path),
+                ("database", "missing") => println!("database      {} missing{suffix}", check.path),
                 ("queue", "missing") if suffix.is_empty() => {
                     println!("queue         {} missing (run init)", check.path)
                 }
@@ -457,6 +467,7 @@ fn init_json(
         "config": config_path.display().to_string(),
         "state_dir": config.state_dir.display().to_string(),
         "database": config.state_dir.join("state.db").display().to_string(),
+        "database_mode": octal(DATABASE_MODE),
         "schema": schema,
         "tenant_root": config.tenant_root.display().to_string(),
         "run_dir": config.run_dir.display().to_string(),

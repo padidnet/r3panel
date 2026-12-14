@@ -19,6 +19,7 @@ pub mod config;
 pub mod domains;
 pub mod files;
 pub mod map;
+pub mod modes;
 pub mod names;
 pub mod plan;
 pub mod queue;
