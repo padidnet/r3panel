@@ -395,6 +395,68 @@ impl Store {
         Ok(())
     }
 
+    /// Is this login name inside an active failure window?
+    pub fn login_blocked(
+        &self,
+        username: &str,
+        now: i64,
+        window: i64,
+        limit: u32,
+    ) -> Result<bool, AccountError> {
+        let row: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT failures, window_start FROM login_throttle WHERE username = ?1",
+                params![username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((failures, start)) if now - start <= window => failures >= limit as i64,
+            _ => false,
+        })
+    }
+
+    /// Count a failed login, resetting an expired window.
+    pub fn login_failed(
+        &mut self,
+        username: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<(), AccountError> {
+        self.conn.execute(
+            "DELETE FROM login_throttle WHERE window_start < ?1",
+            params![now - window],
+        )?;
+        self.conn.execute(
+            "INSERT INTO login_throttle (username, failures, window_start)
+             VALUES (?1, 1, ?2)
+             ON CONFLICT(username) DO UPDATE SET
+                 failures = CASE WHEN ?2 - window_start > ?3 THEN 1 ELSE failures + 1 END,
+                 window_start = CASE WHEN ?2 - window_start > ?3 THEN ?2 ELSE window_start END",
+            params![username, now, window],
+        )?;
+        Ok(())
+    }
+
+    /// Clear a login name's failures after a successful login.
+    pub fn login_succeeded(&mut self, username: &str) -> Result<(), AccountError> {
+        self.conn.execute(
+            "DELETE FROM login_throttle WHERE username = ?1",
+            params![username],
+        )?;
+        Ok(())
+    }
+
+    /// Delete throttle rows whose window ended before `before`.
+    pub fn prune_login_throttle(&mut self, before: i64) -> Result<(), AccountError> {
+        self.conn.execute(
+            "DELETE FROM login_throttle WHERE window_start < ?1",
+            params![before],
+        )?;
+        Ok(())
+    }
+
     /// Append an audit record.
     pub fn audit(
         &mut self,

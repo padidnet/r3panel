@@ -156,6 +156,28 @@ fn sessions_are_capped_and_expire() {
 }
 
 #[test]
+fn login_throttle_is_persistent_and_expires() {
+    let path = temp_db("throttle");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.migrate().unwrap();
+        for _ in 0..10 {
+            assert!(!store.login_blocked("admin", 10, 900, 10).unwrap());
+            store.login_failed("admin", 10, 900).unwrap();
+        }
+        assert!(store.login_blocked("admin", 10, 900, 10).unwrap());
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert!(store.login_blocked("admin", 10, 900, 10).unwrap());
+    assert!(!store.login_blocked("admin", 911, 900, 10).unwrap());
+    store.login_succeeded("admin").unwrap();
+    assert!(!store.login_blocked("admin", 911, 900, 10).unwrap());
+    store.login_failed("other", 20, 900).unwrap();
+    store.prune_login_throttle(100).unwrap();
+    assert!(!store.login_blocked("other", 20, 900, 10).unwrap());
+}
+
+#[test]
 fn idempotency_and_audit_are_pruned() {
     let mut store = open("idempotency");
     let user = store.create_user("admin", "x", "root", 1).unwrap();

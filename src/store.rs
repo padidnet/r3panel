@@ -18,7 +18,8 @@ const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
 const SCHEMA_V2: &str = include_str!("../migrations/0002.sql");
 const SCHEMA_V3: &str = include_str!("../migrations/0003.sql");
 const SCHEMA_V4: &str = include_str!("../migrations/0004.sql");
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_V5: &str = include_str!("../migrations/0005.sql");
+const SCHEMA_VERSION: i64 = 5;
 
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +154,10 @@ impl Store {
         }
         if version == 3 {
             self.conn.execute_batch(SCHEMA_V4)?;
+            version = 4;
+        }
+        if version == 4 {
+            self.conn.execute_batch(SCHEMA_V5)?;
         }
         self.schema_version()
     }

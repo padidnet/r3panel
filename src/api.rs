@@ -5,7 +5,6 @@
 //! password plus a hashed session cookie; mutations require the session's CSRF
 //! token. Every tenant access passes one authorization check.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,6 +19,9 @@ use crate::present;
 use crate::{domains, queue, quota, store, tenants, token};
 
 mod users;
+
+/// Served OpenAPI document.
+pub const OPENAPI: &str = include_str!("../openapi.json");
 
 const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
@@ -76,42 +78,11 @@ impl ApiError {
     }
 }
 
-/// Per-username login throttle. A process restart clears it.
-#[derive(Default)]
-struct LoginLimiter {
-    failures: HashMap<String, (u32, i64)>,
-}
-
-impl LoginLimiter {
-    fn blocked(&mut self, key: &str, now: i64) -> bool {
-        match self.failures.get(key) {
-            Some((count, start)) if now - start <= LOGIN_WINDOW => *count >= LOGIN_ATTEMPTS,
-            _ => false,
-        }
-    }
-
-    fn failed(&mut self, key: &str, now: i64) {
-        if self.failures.len() > 4096 {
-            self.failures.clear();
-        }
-        let entry = self.failures.entry(key.to_string()).or_insert((0, now));
-        if now - entry.1 > LOGIN_WINDOW {
-            *entry = (0, now);
-        }
-        entry.0 = entry.0.saturating_add(1);
-    }
-
-    fn succeeded(&mut self, key: &str) {
-        self.failures.remove(key);
-    }
-}
-
 /// The API process state.
 pub struct App {
     config: Config,
     store: store::Store,
     dummy_hash: String,
-    limiter: LoginLimiter,
 }
 
 impl App {
@@ -129,13 +100,13 @@ impl App {
         store.prune_sessions(now)?;
         store.prune_audit(now - AUDIT_RETENTION)?;
         store.prune_idempotency(now - IDEMPOTENCY_RETENTION)?;
+        store.prune_login_throttle(now - LOGIN_WINDOW)?;
         let dummy = token::random_hex(32)?;
         let dummy_hash = auth::hash_password(&dummy).map_err(|error| format!("api: {error}"))?;
         Ok(Self {
             config,
             store,
             dummy_hash,
-            limiter: LoginLimiter::default(),
         })
     }
 
@@ -155,6 +126,11 @@ impl App {
             .collect();
         match (request.method.as_str(), segments.as_slice()) {
             ("GET", ["v1", "health"]) => Ok(Response::json(200, json!({ "ok": true }))),
+            ("GET", ["v1", "openapi.json"]) => Ok(Response {
+                status: 200,
+                body: OPENAPI.to_string(),
+                set_cookie: None,
+            }),
             ("POST", ["v1", "auth", "login"]) => self.login(request),
             ("POST", ["v1", "auth", "logout"]) => self.logout(request),
             ("GET", ["v1", "auth", "me"]) => self.me(request),
@@ -190,7 +166,11 @@ impl App {
         let password = field_str(&body, "password")?;
         let key = username.trim().to_ascii_lowercase();
         let now = now();
-        if self.limiter.blocked(&key, now) {
+        if self
+            .store
+            .login_blocked(&key, now, LOGIN_WINDOW, LOGIN_ATTEMPTS)
+            .map_err(ApiError::internal)?
+        {
             return Err(ApiError::new(
                 429,
                 "rate_limited",
@@ -212,7 +192,9 @@ impl App {
             }
         };
         let Some((user, _)) = found else {
-            self.limiter.failed(&key, now);
+            self.store
+                .login_failed(&key, now, LOGIN_WINDOW)
+                .map_err(ApiError::internal)?;
             return Err(ApiError::new(
                 401,
                 "invalid_credentials",
@@ -220,14 +202,18 @@ impl App {
             ));
         };
         if !valid {
-            self.limiter.failed(&key, now);
+            self.store
+                .login_failed(&key, now, LOGIN_WINDOW)
+                .map_err(ApiError::internal)?;
             return Err(ApiError::new(
                 401,
                 "invalid_credentials",
                 "invalid username or password",
             ));
         }
-        self.limiter.succeeded(&key);
+        self.store
+            .login_succeeded(&key)
+            .map_err(ApiError::internal)?;
 
         let token = auth::new_token().map_err(ApiError::internal)?;
         let csrf = auth::new_csrf().map_err(ApiError::internal)?;

@@ -391,6 +391,7 @@ Endpoints:
 
 | Method | Path | Notes |
 |---|---|---|
+| `GET` | `/v1/openapi.json` | OpenAPI 3.0 document; no authentication |
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
@@ -413,11 +414,13 @@ Endpoints:
 | `DELETE` | `/v1/domains/<host>` | unbind |
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
-username (ten failures in fifteen minutes); sessions use a 12-hour idle and
+username in SQLite (ten failures in fifteen minutes, surviving restarts);
+sessions use a 12-hour idle and
 seven-day absolute limit, at most five per user. Self-service password change
 re-checks the current password and keeps only the calling session; an
 administrator password reset revokes all of that user's sessions. The cookie is
 `__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
 be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
-Schema version 4 adds session deadlines and idempotency; any command migrates
-an older database before use.
+Schema version 5 adds persistent login throttling; any command migrates an
+older database before use. The full OpenAPI document is served at
+`GET /v1/openapi.json` and stored as [`openapi.json`](../openapi.json).

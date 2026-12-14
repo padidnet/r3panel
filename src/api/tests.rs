@@ -421,16 +421,62 @@ fn root_manages_users_and_assignments() {
 }
 
 #[test]
-fn login_limiter_has_a_bounded_window() {
-    let mut limiter = LoginLimiter::default();
-    for _ in 0..LOGIN_ATTEMPTS {
-        assert!(!limiter.blocked("admin", 0));
-        limiter.failed("admin", 0);
+fn openapi_is_valid_and_covers_every_route() {
+    let spec: Value = serde_json::from_str(OPENAPI).unwrap();
+    assert_eq!(spec["openapi"], json!("3.0.3"));
+    for path in [
+        "/v1/health",
+        "/v1/openapi.json",
+        "/v1/auth/login",
+        "/v1/auth/logout",
+        "/v1/auth/me",
+        "/v1/auth/password",
+        "/v1/users",
+        "/v1/users/{username}",
+        "/v1/users/{username}/tenants/{tenant_id}",
+        "/v1/tenants",
+        "/v1/tenants/{tenant_id}",
+        "/v1/tenants/{tenant_id}/actions",
+        "/v1/domains",
+        "/v1/domains/{host}",
+        "/v1/domains/{host}/verify",
+    ] {
+        assert!(spec["paths"].get(path).is_some(), "missing {path}");
     }
-    assert!(limiter.blocked("admin", 0));
-    assert!(!limiter.blocked("admin", LOGIN_WINDOW + 1));
-    limiter.failed("admin", LOGIN_WINDOW + 2);
-    assert!(!limiter.blocked("admin", LOGIN_WINDOW + 2));
-    limiter.succeeded("admin");
-    assert!(!limiter.blocked("admin", LOGIN_WINDOW + 2));
+
+    let mut fixture = fixture("openapi");
+    let response = fixture.app.handle(request("GET", "/v1/openapi.json", None));
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        value(&response)["info"]["title"],
+        json!("r3panel operator API")
+    );
+}
+
+#[test]
+fn login_throttle_returns_429_and_is_cleared_by_success() {
+    let mut fixture = fixture("throttle");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    for _ in 0..LOGIN_ATTEMPTS {
+        app.store
+            .login_failed("admin", now(), LOGIN_WINDOW)
+            .unwrap();
+    }
+    let blocked = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"admin","password":"correct horse battery"}"#),
+    ));
+    assert_eq!(blocked.status, 429);
+    assert_eq!(value(&blocked)["code"], json!("rate_limited"));
+
+    app.store
+        .prune_login_throttle(now() + LOGIN_WINDOW + 1)
+        .unwrap();
+    let (_, _) = login(app, "admin", "correct horse battery");
+    assert!(!app
+        .store
+        .login_blocked("admin", now(), LOGIN_WINDOW, LOGIN_ATTEMPTS)
+        .unwrap());
 }

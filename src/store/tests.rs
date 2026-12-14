@@ -25,8 +25,8 @@ fn new_tenant(name: &str) -> NewTenant {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 4);
-    assert_eq!(store.migrate().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.migrate().unwrap(), 5);
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn v1_database_migrates_to_current() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 4);
+    assert_eq!(store.migrate().unwrap(), 5);
     let tenant = store
         .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
         .unwrap();
