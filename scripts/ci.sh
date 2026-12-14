@@ -11,10 +11,10 @@ echo "== test"
 cargo test --all --locked
 
 echo "== architecture"
-python3 scripts/architecture.py
+python3 -B scripts/architecture.py
 
 echo "== public-api"
-python3 scripts/public_api.py --check
+python3 -B scripts/public_api.py --check
 
 echo "== clippy"
 cargo clippy --all-targets -- \
