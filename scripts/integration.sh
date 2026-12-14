@@ -42,6 +42,7 @@ install -d -m 0700 /var/lib/r3panel-verified
 rm -f /etc/nginx/sites-enabled/default
 
 log "install binaries and deployment assets"
+install -d -m 0755 /usr/local/libexec
 install -m 0755 "$REPO/target/debug/r3panel" /usr/local/bin/r3panel
 install -m 0755 "$REPO/target/debug/r3panel-helper" /usr/local/libexec/r3panel-helper
 install -m 0644 "$REPO"/deploy/systemd/r3panel-*.service "$REPO"/deploy/systemd/r3panel-*.timer \
