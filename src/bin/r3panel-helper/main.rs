@@ -282,20 +282,32 @@ fn reconcile(
     runner: &mut Runner,
 ) -> Result<(), String> {
     let mut verified = verified::Verified::open(&config.verified_db)?;
-    let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
     let mut routing_changed = false;
-    for id in ids {
-        let user = store.user(id).map_err(|error| error.to_string())?;
-        if let Some(user) = user {
-            match converge(config, store, runner, &user) {
-                Ok(changed) => routing_changed |= changed,
-                Err(error) => {
-                    eprintln!("user {id}: {error}");
-                    let _ = store.set_state(id, hosting::State::Error, now());
+    loop {
+        let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
+        if ids.is_empty() {
+            break;
+        }
+        for id in ids {
+            let user = store.user(id).map_err(|error| error.to_string())?;
+            if let Some(user) = user {
+                match converge(config, store, runner, &user) {
+                    Ok(changed) => routing_changed |= changed,
+                    Err(error) => {
+                        eprintln!("user {id}: {error}");
+                        let _ = store.set_state(id, hosting::State::Error, now());
+                    }
                 }
             }
+            queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
         }
-        queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
+        verify_domains(config, store, runner, &mut verified)?;
+        sync_sshd(config, store, runner)?;
+        let map_changed = sync_map(config, store, &verified)?;
+        if routing_changed || map_changed {
+            reload_nginx(config, runner)?;
+            routing_changed = false;
+        }
     }
     verify_domains(config, store, runner, &mut verified)?;
     sync_sshd(config, store, runner)?;
