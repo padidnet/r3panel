@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 idna = "1"
+serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 
 [lints.rust]

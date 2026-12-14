@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use r3panel::{config, domains, names, queue, quota, store, tenants, token};
+use serde_json::{json, Value};
 
 use std::env;
 use std::error::Error;
@@ -37,13 +38,19 @@ Commands:
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
+  --json                          machine-readable output (tenant and domain commands)
 ";
 
 fn main() -> ExitCode {
+    let json_mode = env::args().any(|argument| argument == "--json");
     match run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("r3panel: {error}");
+            if json_mode {
+                eprintln!("{}", json!({ "error": error.to_string() }));
+            } else {
+                eprintln!("r3panel: {error}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -168,15 +175,20 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     store.migrate()?;
     match args.first().map(String::as_str) {
         Some("list") => {
-            println!(
-                "{:>6} {:<16} {:<6} {:<9} quota",
-                "id", "username", "php", "state"
-            );
-            for tenant in store.tenants()? {
+            let tenants = store.tenants()?;
+            if json_flag(args) {
+                print_json(json!(tenants.iter().map(tenant_json).collect::<Vec<_>>()));
+            } else {
                 println!(
-                    "{:>6} {:<16} {:<6} {:<9} {} MiB",
-                    tenant.id, tenant.username, tenant.php, tenant.state, tenant.quota_mb
+                    "{:>6} {:<16} {:<6} {:<9} quota",
+                    "id", "username", "php", "state"
                 );
+                for tenant in tenants {
+                    println!(
+                        "{:>6} {:<16} {:<6} {:<9} {} MiB",
+                        tenant.id, tenant.username, tenant.php, tenant.state, tenant.quota_mb
+                    );
+                }
             }
             Ok(())
         }
@@ -196,7 +208,11 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let username = args.get(2).ok_or("tenant rename needs a username")?;
             tenants::validate_username(username)?;
             store.rename(id, username, now()?)?;
-            println!("tenant {id} username={username}");
+            if json_flag(args) {
+                print_json(json!({ "id": id, "username": username }));
+            } else {
+                println!("tenant {id} username={username}");
+            }
             Ok(())
         }
         _ => Err(
@@ -217,9 +233,14 @@ fn add_tenant(
 
     let mut php = "8.2".to_string();
     let mut quota_mb = 0u64;
+    let mut json = false;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
+            "--json" => {
+                json = true;
+                index += 1;
+            }
             "--php" => {
                 php = args.get(index + 1).ok_or("--php needs a value")?.clone();
                 index += 2;
@@ -253,14 +274,18 @@ fn add_tenant(
         .tenant(tenant.id)?
         .ok_or("tenant vanished after insert")?;
 
-    println!(
-        "tenant {} username={} state={}",
-        tenant.id, tenant.username, tenant.state
-    );
-    println!("  tree   {}", tenant.root);
-    println!("  user   {}", names::unix_user(tenant.id));
-    println!("  db     {}", names::database(tenant.id));
-    println!("  timer  {}", names::cron_timer(tenant.id));
+    if json {
+        print_json(tenant_json(&tenant));
+    } else {
+        println!(
+            "tenant {} username={} state={}",
+            tenant.id, tenant.username, tenant.state
+        );
+        println!("  tree   {}", tenant.root);
+        println!("  user   {}", names::unix_user(tenant.id));
+        println!("  db     {}", names::database(tenant.id));
+        println!("  timer  {}", names::cron_timer(tenant.id));
+    }
     Ok(())
 }
 
@@ -285,13 +310,18 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             queue::enqueue(&config.run_dir, id)?;
             let domain = store.domain(&host)?.ok_or("domain vanished after insert")?;
-            println!("domain {} -> tenant {} ({})", domain.host, id, domain.status);
-            if domain.status != "verified" {
-                println!(
-                    "  add DNS TXT: _r3panel.{} = r3panel-verify={}",
-                    domain.host, domain.token
-                );
-                println!("  then: r3panel domain verify {}", domain.host);
+            if json_flag(args) {
+                print_json(domain_json(&domain));
+            } else {
+                println!("domain {} -> tenant {} ({})", domain.host, id, domain.status);
+                if domain.status != "verified" {
+                    println!(
+                        "  add DNS TXT: {} = r3panel-verify={}",
+                        domains::verification_name(&domain.host),
+                        domain.token
+                    );
+                    println!("  then: r3panel domain verify {}", domain.host);
+                }
             }
             Ok(())
         }
@@ -301,7 +331,11 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err(format!("domain {host} does not exist").into());
             };
             queue::enqueue(&config.run_dir, id)?;
-            println!("verification queued for {host}");
+            if json_flag(args) {
+                print_json(json!({ "host": host, "tenant_id": id, "queued": true }));
+            } else {
+                println!("verification queued for {host}");
+            }
             Ok(())
         }
         Some("remove") => {
@@ -310,26 +344,35 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err(format!("domain {host} does not exist").into());
             };
             queue::enqueue(&config.run_dir, id)?;
-            println!("domain {host} removed");
+            if json_flag(args) {
+                print_json(json!({ "host": host, "removed": true }));
+            } else {
+                println!("domain {host} removed");
+            }
             Ok(())
         }
         Some("list") => {
-            for domain in store.domains()? {
-                match domain.status.as_str() {
-                    "verified" => {
-                        println!("{} tenant={} verified", domain.host, domain.tenant_id);
-                    }
-                    "failing" => {
-                        println!(
-                            "{} tenant={} failing (routing continues during grace)",
-                            domain.host, domain.tenant_id
-                        );
-                    }
-                    _ => {
-                        println!(
-                            "{} tenant={} pending token={}",
-                            domain.host, domain.tenant_id, domain.token
-                        );
+            let domains = store.domains()?;
+            if json_flag(args) {
+                print_json(json!(domains.iter().map(domain_json).collect::<Vec<_>>()));
+            } else {
+                for domain in domains {
+                    match domain.status.as_str() {
+                        "verified" => {
+                            println!("{} tenant={} verified", domain.host, domain.tenant_id);
+                        }
+                        "failing" => {
+                            println!(
+                                "{} tenant={} failing (routing continues during grace)",
+                                domain.host, domain.tenant_id
+                            );
+                        }
+                        _ => {
+                            println!(
+                                "{} tenant={} pending token={}",
+                                domain.host, domain.tenant_id, domain.token
+                            );
+                        }
                     }
                 }
             }
@@ -351,8 +394,49 @@ fn transition(
     let id = parse_id(args.get(1).ok_or("this command needs a tenant id")?)?;
     store.set_state(id, state, now()?)?;
     queue::enqueue(&config.run_dir, id)?;
-    println!("tenant {id} state={}", state.as_str());
+    if json_flag(args) {
+        print_json(json!({ "id": id, "state": state.as_str() }));
+    } else {
+        println!("tenant {id} state={}", state.as_str());
+    }
     Ok(())
+}
+
+fn json_flag(args: &[String]) -> bool {
+    args.iter().any(|argument| argument == "--json")
+}
+
+fn print_json(value: Value) {
+    println!("{value}");
+}
+
+fn tenant_json(tenant: &store::Tenant) -> Value {
+    json!({
+        "id": tenant.id,
+        "username": tenant.username,
+        "php": tenant.php,
+        "state": tenant.state,
+        "root": tenant.root,
+        "quota_mb": tenant.quota_mb,
+        "quota_inodes": tenant.quota_inodes,
+        "unix_user": names::unix_user(tenant.id),
+        "database": names::database(tenant.id),
+        "cron_timer": names::cron_timer(tenant.id),
+    })
+}
+
+fn domain_json(domain: &store::Domain) -> Value {
+    json!({
+        "host": domain.host,
+        "tenant_id": domain.tenant_id,
+        "status": domain.status,
+        "verify_token": domain.token,
+        "txt_name": domains::verification_name(&domain.host),
+        "txt_value": format!("r3panel-verify={}", domain.token),
+        "verified_at": domain.verified_at,
+        "checked_at": domain.checked_at,
+        "failed_at": domain.failed_at,
+    })
 }
 
 fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
@@ -363,4 +447,63 @@ fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
 
 fn now() -> Result<i64, Box<dyn Error>> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tenant() -> store::Tenant {
+        store::Tenant {
+            id: 30_000,
+            username: "shop".to_string(),
+            root: "/srv/r3panel/30000".to_string(),
+            php: "8.2".to_string(),
+            state: "running".to_string(),
+            quota_mb: 2048,
+            quota_inodes: 0,
+            deleted_at: None,
+        }
+    }
+
+    fn domain() -> store::Domain {
+        store::Domain {
+            host: "shop.example.com".to_string(),
+            tenant_id: 30_000,
+            token: "a".repeat(64),
+            status: "failing".to_string(),
+            verified_at: Some(10),
+            checked_at: Some(20),
+            failed_at: Some(20),
+        }
+    }
+
+    #[test]
+    fn tenant_json_has_identity_and_paths() {
+        let value = tenant_json(&tenant());
+        assert_eq!(value["id"], json!(30_000));
+        assert_eq!(value["username"], json!("shop"));
+        assert_eq!(value["database"], json!("r3panel_30000"));
+        assert_eq!(value["unix_user"], json!("r3panel_30000"));
+        assert_eq!(value["cron_timer"], json!("r3panel-cron@30000.timer"));
+    }
+
+    #[test]
+    fn domain_json_has_verification_fields() {
+        let value = domain_json(&domain());
+        assert_eq!(value["host"], json!("shop.example.com"));
+        assert_eq!(value["status"], json!("failing"));
+        assert_eq!(value["txt_name"], json!("_r3panel.shop.example.com"));
+        assert_eq!(
+            value["txt_value"],
+            json!(format!("r3panel-verify={}", "a".repeat(64)))
+        );
+        assert_eq!(value["failed_at"], json!(20));
+    }
+
+    #[test]
+    fn json_flag_is_detected() {
+        assert!(json_flag(&["list".to_string(), "--json".to_string()]));
+        assert!(!json_flag(&["list".to_string()]));
+    }
 }

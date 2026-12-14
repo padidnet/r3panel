@@ -274,3 +274,18 @@ the location behaviour means replacing that one file and reloading.
   keep the certificate's SAN list as narrow as the names you actually serve.
 - HTTP on `:80` can stay for ACME HTTP-01 on non-wildcard names, or redirect to
   HTTPS once the certificate is installed.
+
+## 8. Automation
+
+`tenant` and `domain` commands accept `--json`:
+
+```sh
+r3panel tenant add shop --json
+r3panel tenant list --json
+r3panel domain add 30000 shop.example.com --json
+r3panel domain list --json
+```
+
+Output is one JSON document per invocation; with `--json`, errors are emitted as
+`{"error": "..."}` on stderr and the exit status is non-zero. This is the
+supported interface until the web API lands.
