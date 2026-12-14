@@ -48,7 +48,7 @@ r3panel domain list
 
 Add `--json` to `init`, `doctor`, or any `tenant`/`domain` command for
 automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
-present.
+present. `doctor` exits non-zero if any check fails.
 
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the

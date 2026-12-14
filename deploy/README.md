@@ -290,7 +290,8 @@ r3panel domain list --json
 
 `doctor --json` returns `{"config": …, "ok": true|false, "checks": [...]}` with
 one entry per path, status `ok`, `missing` or `not_a_directory`, and the schema
-for the database.
+for the database. `doctor` exits non-zero when `ok` is false (the report is
+still printed), in both human and JSON modes.
 
 Output is one JSON document per invocation; with `--json`, errors are emitted as
 `{"error": "..."}` on stderr and the exit status is non-zero. This is the

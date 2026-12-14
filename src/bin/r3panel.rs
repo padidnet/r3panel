@@ -41,10 +41,23 @@ Options:
   --json                          machine-readable output (init, doctor, tenant, domain)
 ";
 
+/// Doctor found a failed check; the report has already been printed.
+#[derive(Debug)]
+struct ReportedFailure;
+
+impl std::fmt::Display for ReportedFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "one or more checks failed")
+    }
+}
+
+impl std::error::Error for ReportedFailure {}
+
 fn main() -> ExitCode {
     let json_mode = env::args().any(|argument| argument == "--json");
     match run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.downcast_ref::<ReportedFailure>().is_some() => ExitCode::FAILURE,
         Err(error) => {
             if json_mode {
                 eprintln!("{}", json!({ "error": error.to_string() }));
@@ -191,6 +204,7 @@ fn doctor(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         schema: None,
     });
 
+    let ok = checks.iter().all(|check| check.status == "ok");
     if json {
         print_json(doctor_json(config_path, &checks));
     } else {
@@ -222,7 +236,11 @@ fn doctor(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    Ok(())
+    if ok {
+        Ok(())
+    } else {
+        Err(Box::new(ReportedFailure))
+    }
 }
 
 fn init_json(config_path: &Path, config: &config::Config, schema: i64) -> Value {
@@ -626,6 +644,54 @@ mod tests {
         assert_eq!(mode(root.join("state")), 0o750);
         assert_eq!(mode(root.join("run")), 0o751);
         assert_eq!(mode(root.join("run/queue")), 0o700);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn doctor_fails_when_a_check_is_missing() {
+        let root = std::env::temp_dir().join(format!("r3panel-doctor-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("state")).unwrap();
+        fs::create_dir_all(root.join("run")).unwrap();
+        fs::create_dir_all(root.join("tenants")).unwrap();
+        let config_path = root.join("r3panel.conf");
+        fs::write(
+            &config_path,
+            format!(
+                "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+                root.join("state").display(),
+                root.join("tenants").display(),
+                root.join("run").display(),
+                root.join("missing/tenants.map").display()
+            ),
+        )
+        .unwrap();
+        let error = doctor(&config_path, true).unwrap_err();
+        assert!(error.downcast_ref::<ReportedFailure>().is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn doctor_succeeds_when_all_checks_pass() {
+        let root = std::env::temp_dir().join(format!("r3panel-doctor-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tenants")).unwrap();
+        let config_path = root.join("r3panel.conf");
+        fs::write(
+            &config_path,
+            format!(
+                "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+                root.join("state").display(),
+                root.join("tenants").display(),
+                root.join("run").display(),
+                root.join("map/tenants.map").display()
+            ),
+        )
+        .unwrap();
+        init(&config_path, true).unwrap();
+        fs::create_dir_all(root.join("map")).unwrap();
+        fs::write(root.join("map/tenants.map"), "").unwrap();
+        doctor(&config_path, true).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 
