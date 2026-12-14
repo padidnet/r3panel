@@ -443,7 +443,7 @@ fn write_pool(config: &config::Config, tenant: &store::Tenant) -> Result<(), Str
     if !directory.is_dir() {
         return Err(format!("pool directory {} is missing", directory.display()));
     }
-    trusted_pool_directory(directory, !cfg!(test))?;
+    trusted_directory(directory, !cfg!(test))?;
     let content = plan::pool_config(tenant, config);
     let temporary = path.with_extension("conf.tmp");
     fs::write(&temporary, content.as_bytes())
@@ -454,7 +454,7 @@ fn write_pool(config: &config::Config, tenant: &store::Tenant) -> Result<(), Str
     Ok(())
 }
 
-fn trusted_pool_directory(directory: &Path, strict: bool) -> Result<(), String> {
+fn trusted_directory(directory: &Path, strict: bool) -> Result<(), String> {
     if !strict {
         return Ok(());
     }
@@ -465,7 +465,7 @@ fn trusted_pool_directory(directory: &Path, strict: bool) -> Result<(), String> 
         || metadata.permissions().mode() & 0o022 != 0
     {
         return Err(format!(
-            "pool directory {} must be root-owned and not group/other writable",
+            "directory {} must be root-owned and not group/other writable",
             directory.display()
         ));
     }
@@ -598,6 +598,10 @@ fn sync_map(
     store: &store::Store,
     verified: &verified::Verified,
 ) -> Result<bool, String> {
+    trusted_directory(
+        config.nginx_map.parent().ok_or("map path has no parent")?,
+        !cfg!(test),
+    )?;
     let mut rows = Vec::new();
     for domain in store.domains().map_err(|error| error.to_string())? {
         if let Some(entry) = verified.get(&domain.host)? {
@@ -671,7 +675,7 @@ fn remove_pool(
 ) -> Result<(), String> {
     let pool = plan::pool_path(config, &tenant.php, tenant.id);
     if pool.exists() {
-        trusted_pool_directory(pool.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+        trusted_directory(pool.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
         fs::remove_file(&pool).map_err(|error| format!("{}: {error}", pool.display()))?;
         validate_and_reload_fpm(config, runner, tenant)?;
     }

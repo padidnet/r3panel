@@ -392,7 +392,7 @@ fn existing_user_must_match_the_tenant_identity() {
 }
 
 #[test]
-fn pool_directory_must_be_root_owned_and_not_group_writable() {
-    assert!(trusted_pool_directory(Path::new("/"), true).is_ok());
-    assert!(trusted_pool_directory(Path::new("/tmp"), true).is_err());
+fn directory_must_be_root_owned_and_not_group_writable() {
+    assert!(trusted_directory(Path::new("/"), true).is_ok());
+    assert!(trusted_directory(Path::new("/tmp"), true).is_err());
 }
