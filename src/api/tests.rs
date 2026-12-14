@@ -457,6 +457,22 @@ fn metrics_are_root_only_and_count_active_throttles() {
             .status,
         403
     );
+
+    let prometheus = app.handle(request("GET", "/v1/metrics/prometheus", None));
+    assert_eq!(prometheus.status, 200);
+    assert_eq!(
+        prometheus.content_type,
+        Some("text/plain; version=0.0.4; charset=utf-8")
+    );
+    for line in [
+        "r3panel_login_throttle_window_seconds 900",
+        "r3panel_login_throttle_limit{scope=\"username\"} 10",
+        "r3panel_login_throttle_tracked{scope=\"username\"} 2",
+        "r3panel_login_throttle_blocked{scope=\"username\"} 1",
+        "r3panel_login_throttle_failures{scope=\"ip\"} 30",
+    ] {
+        assert!(prometheus.body.contains(line), "missing {line}");
+    }
 }
 
 #[test]
@@ -471,6 +487,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/auth/me",
         "/v1/auth/password",
         "/v1/metrics",
+        "/v1/metrics/prometheus",
         "/v1/users",
         "/v1/users/{username}",
         "/v1/users/{username}/tenants/{tenant_id}",

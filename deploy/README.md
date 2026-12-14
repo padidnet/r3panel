@@ -392,7 +392,8 @@ Endpoints:
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/v1/openapi.json` | OpenAPI 3.0 document; no authentication |
-| `GET` | `/v1/metrics` | root; aggregate username/IP throttle counters |
+| `GET` | `/v1/metrics` | root; aggregate username/IP throttle counters (JSON) |
+| `GET` | `/v1/metrics/prometheus` | Prometheus 0.0.4 gauges; aggregate-only, unauthenticated |
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
@@ -420,6 +421,30 @@ Endpoints:
 {"window_seconds":900,
  "username":{"limit":10,"tracked":2,"blocked":1,"failures":11},
  "ip":{"limit":30,"tracked":4,"blocked":1,"failures":37}}
+```
+
+`GET /v1/metrics/prometheus` exports the same counters as Prometheus 0.0.4
+gauges, with a `scope="username|ip"` label:
+
+```text
+r3panel_login_throttle_window_seconds 900
+r3panel_login_throttle_limit{scope="username"} 10
+r3panel_login_throttle_tracked{scope="username"} 2
+r3panel_login_throttle_blocked{scope="username"} 1
+r3panel_login_throttle_failures{scope="ip"} 37
+```
+
+It is unauthenticated because it exposes only aggregate counts; restrict it at
+nginx with `allow`/`deny` or `auth_basic` if the panel host is not private.
+Prometheus scrape example:
+
+```yaml
+scrape_configs:
+  - job_name: r3panel
+    scheme: https
+    metrics_path: /v1/metrics/prometheus
+    static_configs:
+      - targets: ["panel.example.com"]
 ```
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per

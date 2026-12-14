@@ -133,6 +133,7 @@ impl App {
             ("GET", ["v1", "openapi.json"]) => Ok(Response {
                 status: 200,
                 body: OPENAPI.to_string(),
+                content_type: None,
                 set_cookie: None,
             }),
             ("POST", ["v1", "auth", "login"]) => self.login(request),
@@ -140,6 +141,7 @@ impl App {
             ("GET", ["v1", "auth", "me"]) => self.me(request),
             ("POST", ["v1", "auth", "password"]) => self.change_password(request),
             ("GET", ["v1", "metrics"]) => self.metrics(request),
+            ("GET", ["v1", "metrics", "prometheus"]) => self.metrics_prometheus(),
             ("GET", ["v1", "users"]) => self.list_users(request),
             ("POST", ["v1", "users"]) => self.create_user(request),
             ("GET", ["v1", "users", username]) => self.get_user(request, username),
@@ -333,6 +335,7 @@ impl App {
             return Ok(Response {
                 status: u16::try_from(status).map_err(ApiError::internal)?,
                 body,
+                content_type: None,
                 set_cookie: None,
             });
         }

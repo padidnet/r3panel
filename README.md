@@ -64,9 +64,10 @@ there is no TCP listener in the panel. Logins use argon2id, hashed 256-bit
 session tokens, a `__Host-` cookie and a per-session CSRF token. Login failures
 are throttled per username and source address (IPv6 /64) in SQLite across restarts. Tenant users see only their assigned
 tenants and can change their own password; `root` sees all, manages users and
-assignments, and can read aggregate throttle counters at `/v1/metrics`.
-Production cookies are `Secure`, so the API must be reached over HTTPS. The
-OpenAPI 3.0 document is served at `/v1/openapi.json`.
+assignments, and can read aggregate throttle counters at `/v1/metrics`; the
+same identity-free counters are exported as Prometheus gauges at
+`/v1/metrics/prometheus`. Production cookies are `Secure`, so the API must be
+reached over HTTPS. The OpenAPI 3.0 document is served at `/v1/openapi.json`.
 
 `init` creates the panel directories and database, normalizes the modes of
 existing state, runtime, queue and tenant-root directories, and sets the

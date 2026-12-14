@@ -847,6 +847,26 @@
           }
         }
       }
+    },
+    "/v1/metrics/prometheus": {
+      "get": {
+        "operationId": "metricsPrometheus",
+        "summary": "Prometheus throttle metrics",
+        "description": "Aggregate, identity-free throttle gauges. Unauthenticated by design; restrict at nginx if required.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus 0.0.4 text",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

@@ -36,13 +36,15 @@ impl Request {
     }
 }
 
-/// A JSON response.
+/// An HTTP response.
 #[derive(Debug, Clone)]
 pub struct Response {
     /// HTTP status.
     pub status: u16,
-    /// Serialized JSON body.
+    /// Serialized body.
     pub body: String,
+    /// Optional content type; JSON when absent.
+    pub content_type: Option<&'static str>,
     /// Optional `Set-Cookie`.
     pub set_cookie: Option<String>,
 }
@@ -53,6 +55,17 @@ impl Response {
         Self {
             status,
             body: body.to_string(),
+            content_type: None,
+            set_cookie: None,
+        }
+    }
+
+    /// A Prometheus 0.0.4 exposition response.
+    pub fn prometheus(body: String) -> Self {
+        Self {
+            status: 200,
+            body,
+            content_type: Some("text/plain; version=0.0.4; charset=utf-8"),
             set_cookie: None,
         }
     }
@@ -233,8 +246,11 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Write one response and close the connection.
 pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> io::Result<()> {
+    let content_type = response
+        .content_type
+        .unwrap_or("application/json; charset=utf-8");
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\n\
+        "HTTP/1.1 {} {}\r\nContent-Type: {content_type}\r\n\
          Content-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
         response.status,
@@ -313,6 +329,15 @@ mod tests {
             MAX_BODY + 1
         );
         assert!(matches!(parse(&raw), Err(HttpError::TooLarge)));
+    }
+
+    #[test]
+    fn writes_prometheus_content_type() {
+        let mut output = Vec::new();
+        write_response(&mut output, &Response::prometheus("x 1\n".to_string())).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"));
+        assert!(text.ends_with("x 1\n"));
     }
 
     #[test]
