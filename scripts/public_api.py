@@ -26,6 +26,8 @@ ITEM = re.compile(
 MODULE = re.compile(r"\bpub\s+mod\s+([A-Za-z_][A-Za-z0-9_]*)")
 USE = re.compile(r"(?m)^\s*pub\s+use\s+([^;]+);")
 FIELD = re.compile(r"(?m)^\s{4}pub\s+([A-Za-z_][A-Za-z0-9_]*)\s*:")
+PUBLIC_ENUM = re.compile(r"\bpub\s+enum\s+([A-Za-z_][A-Za-z0-9_]*)")
+PUBLIC_TRAIT = re.compile(r"\bpub\s+trait\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def strip_non_code(text: str) -> str:
@@ -43,6 +45,75 @@ def production_text(path: Path) -> str:
     return strip_non_code(text)
 
 
+def block_after(text: str, start: int) -> str:
+    opening = text.find("{", start)
+    if opening == -1:
+        return ""
+    depth = 0
+    for index in range(opening, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[opening + 1 : index]
+    return ""
+
+
+def top_level_segments(body: str) -> list[str]:
+    segments: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(body):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            segments.append(body[start:index])
+            start = index + 1
+    segments.append(body[start:])
+    return segments
+
+
+def enum_variants(body: str) -> list[str]:
+    variants: list[str] = []
+    for segment in top_level_segments(body):
+        segment = re.sub(r"^\s*(?:#!?\[[^\]]*\]\s*)*", "", segment)
+        match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", segment)
+        if match:
+            variants.append(match.group(1))
+    return variants
+
+
+def trait_methods(body: str) -> list[str]:
+    methods: list[str] = []
+    depth = 0
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "{":
+            depth += 1
+            index += 1
+            continue
+        if char == "}":
+            depth = max(0, depth - 1)
+            index += 1
+            continue
+        if depth == 0:
+            match = re.match(
+                r"\s*(?:(?:pub|async|unsafe|const|extern)\s+)*"
+                r"fn\s+([A-Za-z_][A-Za-z0-9_]*)",
+                body[index:],
+            )
+            if match:
+                methods.append(match.group(1))
+                index += match.end()
+                continue
+        index += 1
+    return methods
+
+
 def generate() -> list[str]:
     counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
     for path in sorted(SRC.rglob("*.rs")):
@@ -52,6 +123,14 @@ def generate() -> list[str]:
         name = path.relative_to(ROOT).as_posix()
         for kind, item in ITEM.findall(text):
             counts[(name, kind, item)] += 1
+        for match in PUBLIC_ENUM.finditer(text):
+            enum = match.group(1)
+            for variant in enum_variants(block_after(text, match.end())):
+                counts[(name, "variant", f"{enum}::{variant}")] += 1
+        for match in PUBLIC_TRAIT.finditer(text):
+            trait = match.group(1)
+            for method in trait_methods(block_after(text, match.end())):
+                counts[(name, "trait-fn", f"{trait}::{method}")] += 1
         for item in MODULE.findall(text):
             counts[(name, "mod", item)] += 1
         for item in FIELD.findall(text):

@@ -361,7 +361,8 @@ before applying a migration.
   enforces the direction (`api -> control -> store`, with `serve` above `api`).
 - Clippy denies warnings, cognitive-complexity findings, `todo!`,
   `unimplemented!` and `dbg!`.
-- The public library surface is snapshotted in `scripts/public-api.txt`.
+- The public library surface is snapshotted in `scripts/public-api.txt`,
+  including types, functions, fields, enum variants and trait methods.
   Intentional additions are made by running `scripts/public_api.py --write`
   and reviewing the diff; accidental exports fail CI.
 - Line counts are recorded during review, not used as a CI gate.
