@@ -55,12 +55,67 @@ fn json_flag_is_detected() {
 }
 
 #[test]
-fn init_json_has_paths_and_schema() {
+fn init_json_has_paths_schema_and_directory_modes() {
     let config = config::Config::default();
-    let value = init_json(Path::new("/etc/r3panel/r3panel.conf"), &config, 3);
+    let directories = vec![
+        DirectoryMode::new(
+            "state_dir",
+            Path::new("/var/lib/r3panel"),
+            0o750,
+            false,
+            true,
+        ),
+        DirectoryMode::new("queue", Path::new("/run/r3panel/queue"), 0o700, true, true),
+    ];
+    let value = init_json(
+        Path::new("/etc/r3panel/r3panel.conf"),
+        &config,
+        3,
+        &directories,
+    );
     assert_eq!(value["schema"], json!(3));
     assert_eq!(value["queue"], json!("/run/r3panel/queue"));
     assert_eq!(value["tenant_root"], json!("/srv/r3panel"));
+    assert_eq!(value["directories"][0]["name"], json!("state_dir"));
+    assert_eq!(value["directories"][0]["mode"], json!("0750"));
+    assert_eq!(value["directories"][0]["created"], json!(false));
+    assert_eq!(value["directories"][0]["normalized"], json!(true));
+    assert_eq!(value["directories"][1]["created"], json!(true));
+}
+
+#[test]
+fn normalize_directory_reports_changes() {
+    let root = std::env::temp_dir().join(format!("r3panel-mode-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+
+    assert!(normalize_directory(&root, 0o750).unwrap());
+    assert_eq!(
+        fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    assert!(!normalize_directory(&root, 0o750).unwrap());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn create_directory_reports_creation_and_normalization() {
+    let root = std::env::temp_dir().join(format!("r3panel-create-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let path = root.join("state");
+    let (created, _normalized) = create_directory(&path, 0o750).unwrap();
+    assert!(created);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    let (created, normalized) = create_directory(&path, 0o750).unwrap();
+    assert!(!created);
+    assert!(!normalized);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

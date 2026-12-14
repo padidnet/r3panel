@@ -291,8 +291,20 @@ r3panel domain add 30000 shop.example.com --json
 r3panel domain list --json
 ```
 
-`doctor --json` returns `{"config": …, "fix": true|false, "ok": true|false,
-"checks": [...]}` with one entry per path, status `ok`, `missing`,
+`init --json` includes a `directories` array describing the resulting panel
+directories:
+
+```json
+"directories": [
+  {"name":"state_dir","path":"/var/lib/r3panel","mode":"0750",
+   "created":false,"normalized":true}
+]
+```
+
+`created` is true when `init` made the directory; `normalized` is true when it
+changed the mode. `doctor --json` returns `{"config": …, "fix": true|false,
+"ok": true|false, "checks": [...]}` with one entry per path, status `ok`,
+`missing`,
 `not_a_directory`, `wrong_mode` or `error`, the schema for the database,
 `mode`/`expected_mode` in octal, and `fixed`/`error` fields describing what
 `--fix` did. `doctor` exits non-zero when `ok` is false (the report is still

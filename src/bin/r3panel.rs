@@ -119,27 +119,72 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
 
 /// Correct a directory's mode without requiring ownership when it already
 /// matches; this keeps `init` working on a root-owned tenant root at `0755`.
-fn normalize_directory(path: &Path, mode: u32) -> Result<(), Box<dyn Error>> {
+/// Returns true when the mode was changed.
+fn normalize_directory(path: &Path, mode: u32) -> Result<bool, Box<dyn Error>> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_dir() {
         return Err(format!("{} is not a directory", path.display()).into());
     }
-    if metadata.permissions().mode() & 0o777 != mode {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
-            format!("cannot set mode {mode:04o} on {}: {error}", path.display())
-        })?;
+    if metadata.permissions().mode() & 0o777 == mode {
+        return Ok(false);
     }
-    Ok(())
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("cannot set mode {mode:04o} on {}: {error}", path.display()))?;
+    Ok(true)
+}
+
+/// Create a panel directory if needed and normalize its mode.
+/// Returns `(created, normalized)`.
+fn create_directory(path: &Path, mode: u32) -> Result<(bool, bool), Box<dyn Error>> {
+    let existed = path.is_dir();
+    fs::create_dir_all(path)?;
+    let normalized = normalize_directory(path, mode)?;
+    Ok((!existed, normalized))
+}
+
+/// A directory prepared by `init`, as reported by `init --json`.
+struct DirectoryMode {
+    name: &'static str,
+    path: PathBuf,
+    mode: u32,
+    created: bool,
+    normalized: bool,
+}
+
+impl DirectoryMode {
+    fn new(name: &'static str, path: &Path, mode: u32, created: bool, normalized: bool) -> Self {
+        Self {
+            name,
+            path: path.to_path_buf(),
+            mode,
+            created,
+            normalized,
+        }
+    }
 }
 
 fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
-    fs::create_dir_all(&config.state_dir)?;
-    normalize_directory(&config.state_dir, 0o750)?;
+    let mut directories = Vec::new();
+
+    let (created, normalized) = create_directory(&config.state_dir, 0o750)?;
+    directories.push(DirectoryMode::new(
+        "state_dir",
+        &config.state_dir,
+        0o750,
+        created,
+        normalized,
+    ));
     // Tenants traverse the runtime root to reach their cron wrapper; each
     // tenant directory inside it stays 0750.
-    fs::create_dir_all(&config.run_dir)?;
-    normalize_directory(&config.run_dir, 0o751)?;
+    let (created, normalized) = create_directory(&config.run_dir, 0o751)?;
+    directories.push(DirectoryMode::new(
+        "run_dir",
+        &config.run_dir,
+        0o751,
+        created,
+        normalized,
+    ));
     if !config.tenant_root.is_dir() {
         return Err(format!(
             "tenant root {} must exist (see deploy/README.md)",
@@ -147,15 +192,25 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    normalize_directory(&config.tenant_root, 0o755)?;
+    let normalized = normalize_directory(&config.tenant_root, 0o755)?;
+    directories.push(DirectoryMode::new(
+        "tenant_root",
+        &config.tenant_root,
+        0o755,
+        false,
+        normalized,
+    ));
     let queue_dir = config.queue_dir();
-    fs::create_dir_all(&queue_dir)?;
-    normalize_directory(&queue_dir, 0o700)?;
+    let (created, normalized) = create_directory(&queue_dir, 0o700)?;
+    directories.push(DirectoryMode::new(
+        "queue", &queue_dir, 0o700, created, normalized,
+    ));
+
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
     let version = store.migrate()?;
     if json {
-        print_json(init_json(config_path, &config, version));
+        print_json(init_json(config_path, &config, version, &directories));
     } else {
         println!("initialised {}", config.state_dir.display());
         println!("database    {} (schema {version})", database.display());
@@ -392,7 +447,12 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
     }
 }
 
-fn init_json(config_path: &Path, config: &config::Config, schema: i64) -> Value {
+fn init_json(
+    config_path: &Path,
+    config: &config::Config,
+    schema: i64,
+    directories: &[DirectoryMode],
+) -> Value {
     json!({
         "config": config_path.display().to_string(),
         "state_dir": config.state_dir.display().to_string(),
@@ -401,6 +461,16 @@ fn init_json(config_path: &Path, config: &config::Config, schema: i64) -> Value 
         "tenant_root": config.tenant_root.display().to_string(),
         "run_dir": config.run_dir.display().to_string(),
         "queue": config.queue_dir().display().to_string(),
+        "directories": directories
+            .iter()
+            .map(|directory| json!({
+                "name": directory.name,
+                "path": directory.path.display().to_string(),
+                "mode": octal(directory.mode),
+                "created": directory.created,
+                "normalized": directory.normalized,
+            }))
+            .collect::<Vec<_>>(),
     })
 }
 

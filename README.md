@@ -51,7 +51,9 @@ automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
 present. `doctor` exits non-zero if any check fails.
 
 `init` creates the panel directories and database and normalizes the modes of
-existing state, runtime, queue and tenant-root directories. `doctor --fix`
+existing state, runtime, queue and tenant-root directories; `init --json`
+reports each directory's resulting octal `mode` plus `created`/`normalized`
+flags. `doctor --fix`
 creates missing panel-owned paths (state, runtime, queue) and the database with
 the current schema, and restores the same modes (`0750` state, `0751` runtime,
 `0700` queue, `0755` tenant root). It deliberately does not create the tenant
