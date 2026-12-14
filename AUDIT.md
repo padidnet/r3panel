@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.35`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.36`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -107,7 +107,7 @@ tenant trees, and nginx/kernel vulnerabilities.
 ## Verification commands
 
 ```sh
-./scripts/ci.sh                                   # fmt, tests, architecture, clippy, deps
+./scripts/ci.sh                                   # fmt, tests, architecture, public-api, clippy, deps
 systemd-analyze verify deploy/systemd/*           # unit syntax
 nginx -t -c /path/to/rehearsal/nginx.conf         # with deploy/nginx includes
 cd fuzz && cargo +nightly fuzz run domains -- -max_total_time=60

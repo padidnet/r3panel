@@ -361,6 +361,9 @@ before applying a migration.
   enforces the direction (`api -> control -> store`, with `serve` above `api`).
 - Clippy denies warnings, cognitive-complexity findings, `todo!`,
   `unimplemented!` and `dbg!`.
+- The public library surface is snapshotted in `scripts/public-api.txt`.
+  Intentional additions are made by running `scripts/public_api.py --write`
+  and reviewing the diff; accidental exports fail CI.
 - Line counts are recorded during review, not used as a CI gate.
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.

@@ -13,6 +13,9 @@ cargo test --all --locked
 echo "== architecture"
 python3 scripts/architecture.py
 
+echo "== public-api"
+python3 scripts/public_api.py --check
+
 echo "== clippy"
 cargo clippy --all-targets -- \
     -D warnings \
