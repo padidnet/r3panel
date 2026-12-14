@@ -19,6 +19,7 @@ use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
 use crate::{control, domains, store, tenants, token};
 
+mod adminer;
 mod domain_handlers;
 mod metrics;
 mod tenant_handlers;
@@ -141,6 +142,7 @@ impl App {
             ("POST", ["v1", "auth", "logout"]) => self.logout(request),
             ("GET", ["v1", "auth", "me"]) => self.me(request),
             ("POST", ["v1", "auth", "password"]) => self.change_password(request),
+            ("GET", ["v1", "adminer", "authorize"]) => self.adminer_authorize(request),
             ("GET", ["v1", "metrics"]) => self.metrics(request),
             ("GET", ["v1", "metrics", "prometheus"]) => self.metrics_prometheus(),
             ("GET", ["v1", "users"]) => self.list_users(request),

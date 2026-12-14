@@ -476,6 +476,76 @@ fn metrics_are_root_only_and_count_active_throttles() {
 }
 
 #[test]
+fn adminer_authorize_checks_session_and_tenant_assignment() {
+    let mut fixture = fixture("adminer");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let first = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "shop".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    let second = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "blog".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_001,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    app.store.grant_tenant("alice", first.id).unwrap();
+
+    let with_uri = |cookie: &str, uri: &str| {
+        let mut request = authed("GET", "/v1/adminer/authorize", cookie, "", None);
+        request
+            .headers
+            .push(("x-original-uri".to_string(), uri.to_string()));
+        request
+    };
+    let (root_cookie, _) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, _) = login(app, "alice", "correct horse battery");
+    assert_eq!(
+        app.handle(with_uri(&root_cookie, &format!("/adminer/{}/", first.id)))
+            .status,
+        204
+    );
+    assert_eq!(
+        app.handle(with_uri(&alice_cookie, &format!("/adminer/{}/", first.id)))
+            .status,
+        204
+    );
+    assert_eq!(
+        app.handle(with_uri(&alice_cookie, &format!("/adminer/{}/", second.id)))
+            .status,
+        403
+    );
+    assert_eq!(
+        app.handle(with_uri("", &format!("/adminer/{}/", first.id)))
+            .status,
+        401
+    );
+    assert_eq!(
+        app.handle(with_uri(&root_cookie, "/adminer/not-an-id/"))
+            .status,
+        404
+    );
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let spec: Value = serde_json::from_str(OPENAPI).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
@@ -486,6 +556,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/auth/logout",
         "/v1/auth/me",
         "/v1/auth/password",
+        "/v1/adminer/authorize",
         "/v1/metrics",
         "/v1/metrics/prometheus",
         "/v1/users",

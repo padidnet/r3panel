@@ -867,6 +867,40 @@
           }
         }
       }
+    },
+    "/v1/adminer/authorize": {
+      "get": {
+        "operationId": "adminerAuthorize",
+        "summary": "Internal Adminer auth_request",
+        "description": "Used by nginx auth_request for /adminer/<tenant-id>/. The original URI is supplied in X-Original-URI. Returns 204 when the session is valid and the tenant is assigned.",
+        "parameters": [
+          {
+            "name": "X-Original-URI",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {

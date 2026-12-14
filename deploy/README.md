@@ -39,6 +39,8 @@ install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
 install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer \
     deploy/systemd/r3panel-*.path /etc/systemd/system/
 install -m 0644 deploy/systemd/r3panel-cron.env /etc/r3panel/cron.env
+install -d -m 0755 /usr/share/r3panel
+install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
 systemctl daemon-reload
 ```
 
@@ -469,3 +471,35 @@ be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
 Schema version 6 adds persistent per-IP throttling; any command migrates an
 older database before use. The full OpenAPI document is served at
 `GET /v1/openapi.json` and stored as [`openapi.json`](../openapi.json).
+
+## 10. Adminer
+
+Adminer is provided root-owned and served through the tenant's own PHP-FPM
+pool, after the panel API authorizes the panel session and tenant assignment.
+
+```sh
+install -m 0644 deploy/nginx/r3panel-adminer.conf /etc/nginx/r3panel/adminer.conf
+```
+
+Inside the dedicated panel HTTPS server block, include both:
+
+```nginx
+location /v1/ {
+    include /etc/nginx/r3panel/api.conf;
+}
+include /etc/nginx/r3panel/adminer.conf;
+```
+
+Open `https://panel.example.com/adminer/<id>/` with:
+
+- server: `localhost`
+- username: `r3panel_<id>`
+- database: `r3panel_<id>`
+- password: blank
+
+MariaDB authenticates the PHP-FPM worker by its tenant uid over
+`unix_socket`; no database password is needed. Never include
+`adminer.conf` in the tenant site block.
+
+Adminer can load a custom `/usr/share/r3panel/adminer.css` beside
+`adminer.php`; review the theme's license before installing it.

@@ -10,6 +10,8 @@ use crate::names;
 use crate::quota::Quota;
 use crate::store::Tenant;
 
+const ADMINER_DIR: &str = "/usr/share/r3panel";
+
 /// SQL that converges the tenant database and account.
 pub fn database_sql(id: i64, charset: &str, collation: &str) -> String {
     let database = names::database(id);
@@ -70,7 +72,7 @@ pub fn pool_config(tenant: &Tenant, config: &Config) -> String {
          pm.max_spare_servers = 2\n\
          pm.max_requests = 500\n\
          chdir = {root}\n\
-         php_admin_value[open_basedir] = {root}:{root}/tmp:/usr/share/zoneinfo\n\
+         php_admin_value[open_basedir] = {root}:{root}/tmp:/usr/share/zoneinfo:{ADMINER_DIR}\n\
          php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl\n\
          php_admin_value[auto_prepend_file] =\n\
 {extension}         php_admin_value[upload_tmp_dir] = {root}/tmp\n\
@@ -207,6 +209,7 @@ mod tests {
         assert!(pool.contains("listen = /run/r3panel/30000/web.sock"));
         assert!(pool.contains("listen.group = r3panel-web"));
         assert!(pool.contains("php_admin_value[open_basedir] = /srv/r3panel/30000"));
+        assert!(pool.contains(":/usr/share/r3panel"));
     }
 
     #[test]
