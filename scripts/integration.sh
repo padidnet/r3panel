@@ -19,7 +19,6 @@ SHOP_PASSWORD='shop integration password 123'
 log() { echo "== $*"; }
 on_error() {
     echo "== integration failure diagnostics" >&2
-    cat /var/lib/r3panel-verified/dig.log >&2 2>/dev/null || true
     journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
     systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
     r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
@@ -106,17 +105,14 @@ cat > /usr/local/bin/r3panel-test-dig <<'DIG'
 #!/usr/bin/env python3
 import sqlite3, sys
 name = sys.argv[-1]
-host = name[8:] if name.startswith('_r3panel.') else name
+host = name[len('_r3panel.'):] if name.startswith('_r3panel.') else name
 try:
     con = sqlite3.connect('/var/lib/r3panel/state.db')
     row = con.execute('SELECT verify_token FROM domains WHERE host = ?', (host,)).fetchone()
-    with open('/var/lib/r3panel-verified/dig.log', 'a') as f:
-        f.write('%s -> %r\n' % (host, row))
     if row:
         print('"r3panel-verify=%s"' % row[0])
-except Exception as exc:
-    with open('/var/lib/r3panel-verified/dig.log', 'a') as f:
-        f.write('%s ERROR %s\n' % (host, exc))
+except Exception:
+    pass
 DIG
 chmod 0755 /usr/local/bin/r3panel-test-dig
 
@@ -195,7 +191,6 @@ api() {
 api POST "/v1/users/$SHOP_ID/domains" \
     '{"host":"'"$SITE_HOST"'","web_path":"sites/shop","php":"8.2"}' > /tmp/domain.json
 api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
-echo "stub answer: $(/usr/local/bin/r3panel-test-dig +short TXT "_r3panel.$SITE_HOST")"
 api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb"}' >/tmp/db.json
 api POST "/v1/users/$SHOP_ID/cron" \
     '{"schedule":"* * * * *","command":"echo cron-ok","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
