@@ -414,10 +414,11 @@ Endpoints:
 | `DELETE` | `/v1/domains/<host>` | unbind |
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
-username (ten failures) and per source IP (thirty failures) in fifteen-minute
-windows stored in SQLite, so they survive restarts. The source address is
-nginx's `X-Real-IP`, set from `$remote_addr` in the supplied API include; if the
-header is absent or not a valid IP, the API uses a shared `local` bucket.
+username (ten failures) and per source address (thirty failures) in
+fifteen-minute windows stored in SQLite, so they survive restarts. IPv4 clients
+are keyed per address and IPv6 clients by their /64 prefix. The source address
+is nginx's `X-Real-IP`, set from `$remote_addr` in the supplied API include; if
+the header is absent or not a valid IP, the API uses a shared `local` bucket.
 Sessions use a 12-hour idle and
 seven-day absolute limit, at most five per user. Self-service password change
 re-checks the current password and keeps only the calling session; an

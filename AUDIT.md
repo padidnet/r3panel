@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.30`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.31`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -45,7 +45,7 @@ without a test is a finding, not a note.
 | I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher; 30-day revalidation with 24-hour grace | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`, `stale_verification_is_refreshed`, `failed_revalidation_keeps_routing_within_grace`, `failed_revalidation_revokes_after_grace`; `txt::tests`; fuzz target `txt` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 | I16 | Panel state paths use fixed modes | `modes.rs` `normalize_directory`, `normalize_file`, `set_mode`; `r3panel.rs` `database_check`; `init` | `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode` |
-| I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `accounts::tests::password_change_can_keep_one_session`, `api::tests::login_sessions_and_csrf`, `api::tests::password_change_keeps_current_session_and_revokes_others`, `accounts::tests::login_throttle_is_persistent_and_expires`, `accounts::tests::ip_login_throttle_is_persistent_and_expires`, `api::tests::login_throttle_returns_429_and_is_cleared_by_success`, `api::tests::ip_login_throttle_is_enforced` |
+| I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `accounts::tests::password_change_can_keep_one_session`, `api::tests::login_sessions_and_csrf`, `api::tests::password_change_keeps_current_session_and_revokes_others`, `accounts::tests::login_throttle_is_persistent_and_expires`, `accounts::tests::ip_login_throttle_is_persistent_and_expires`, `api::tests::login_throttle_returns_429_and_is_cleared_by_success`, `api::tests::ip_login_throttle_is_enforced`, `api::tests::client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4` |
 | I18 | Non-root users see only assigned tenants | `api.rs` `authorize_tenant`; `accounts.rs` `can_access`, `tenant_ids` | `api::tests::tenant_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_tenant_scope` |
 | I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_tenant` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
 

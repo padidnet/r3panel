@@ -454,6 +454,30 @@ fn openapi_is_valid_and_covers_every_route() {
 }
 
 #[test]
+fn client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4() {
+    let mut request = request("POST", "/v1/auth/login", None);
+    let mut set_ip = |value: &str| {
+        request.headers.retain(|(name, _)| name != "x-real-ip");
+        request
+            .headers
+            .push(("x-real-ip".to_string(), value.to_string()));
+        client_ip(&request)
+    };
+    assert_eq!(set_ip("203.0.113.5"), "203.0.113.5");
+    assert_eq!(set_ip("::ffff:203.0.113.5"), "203.0.113.5");
+    assert_eq!(
+        set_ip("2001:db8:abcd:1234:aaaa::1"),
+        "2001:db8:abcd:1234::/64"
+    );
+    assert_eq!(
+        set_ip("2001:db8:abcd:1234:bbbb::2"),
+        "2001:db8:abcd:1234::/64"
+    );
+    assert_eq!(set_ip("2001:db8:abcd:1235::1"), "2001:db8:abcd:1235::/64");
+    assert_eq!(set_ip("not-an-ip"), "local");
+}
+
+#[test]
 fn ip_login_throttle_is_enforced() {
     let mut fixture = fixture("ip-throttle");
     user(&mut fixture.app, "admin", "correct horse battery", "root");

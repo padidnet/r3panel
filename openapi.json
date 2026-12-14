@@ -3,7 +3,7 @@
   "info": {
     "title": "r3panel operator API",
     "version": "1.0.0",
-    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`).",
+    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`; IPv6 is grouped by /64).",
     "license": {
       "name": "MIT OR Apache-2.0"
     }

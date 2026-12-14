@@ -5,7 +5,7 @@
 //! password plus a hashed session cookie; mutations require the session's CSRF
 //! token. Every tenant access passes one authorization check.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -651,11 +651,20 @@ fn cookie<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
 }
 
 fn client_ip(request: &Request) -> String {
-    request
+    match request
         .header("x-real-ip")
         .and_then(|value| value.parse::<IpAddr>().ok())
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|| "local".to_string())
+    {
+        Some(IpAddr::V4(ip)) => ip.to_string(),
+        Some(IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
+            Some(ipv4) => ipv4.to_string(),
+            None => {
+                let network = u128::from(ip) & (u128::MAX << 64);
+                format!("{}/64", Ipv6Addr::from(network))
+            }
+        },
+        None => "local".to_string(),
+    }
 }
 
 fn require_csrf(auth: &Auth, request: &Request) -> Result<(), ApiError> {

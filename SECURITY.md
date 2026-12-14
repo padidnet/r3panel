@@ -173,8 +173,9 @@ that tenant's database. That is the isolation boundary.
     Password change re-checks the current password and revokes other sessions.
 16. Tenant access is one assignment check; only the `root` role is global.
     Only root may create, update, disable or assign panel users. Login failure
-    windows live in SQLite, so a restart does not reset them; the source-IP
-    window trusts nginx's `X-Real-IP`, with the socket group as the boundary.
+    windows live in SQLite, so a restart does not reset them; the source-address
+    window groups IPv6 by /64 and trusts nginx's `X-Real-IP`, with the socket
+    group as the boundary.
 
 ## Risk register
 
@@ -196,7 +197,7 @@ that tenant's database. That is the isolation boundary.
 | Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
 | Tenant-run backups are lost or corrupt | medium | tenant sees the result; offsite copies are the tenant's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
-| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source IP persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
+| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
