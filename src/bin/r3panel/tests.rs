@@ -1,53 +1,5 @@
 use super::*;
 
-fn tenant() -> store::Tenant {
-    store::Tenant {
-        id: 30_000,
-        username: "shop".to_string(),
-        root: "/srv/r3panel/30000".to_string(),
-        php: "8.2".to_string(),
-        state: "running".to_string(),
-        quota_mb: 2048,
-        quota_inodes: 0,
-        deleted_at: None,
-    }
-}
-
-fn domain() -> store::Domain {
-    store::Domain {
-        host: "shop.example.com".to_string(),
-        tenant_id: 30_000,
-        token: "a".repeat(64),
-        status: "failing".to_string(),
-        verified_at: Some(10),
-        checked_at: Some(20),
-        failed_at: Some(20),
-    }
-}
-
-#[test]
-fn tenant_json_has_identity_and_paths() {
-    let value = tenant_json(&tenant());
-    assert_eq!(value["id"], json!(30_000));
-    assert_eq!(value["username"], json!("shop"));
-    assert_eq!(value["database"], json!("r3panel_30000"));
-    assert_eq!(value["unix_user"], json!("r3panel_30000"));
-    assert_eq!(value["cron_timer"], json!("r3panel-cron@30000.timer"));
-}
-
-#[test]
-fn domain_json_has_verification_fields() {
-    let value = domain_json(&domain());
-    assert_eq!(value["host"], json!("shop.example.com"));
-    assert_eq!(value["status"], json!("failing"));
-    assert_eq!(value["txt_name"], json!("_r3panel.shop.example.com"));
-    assert_eq!(
-        value["txt_value"],
-        json!(format!("r3panel-verify={}", "a".repeat(64)))
-    );
-    assert_eq!(value["failed_at"], json!(20));
-}
-
 #[test]
 fn json_flag_is_detected() {
     assert!(json_flag(&["list".to_string(), "--json".to_string()]));

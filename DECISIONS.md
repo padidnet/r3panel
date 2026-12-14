@@ -178,8 +178,9 @@ argon2id passwords; 256-bit session tokens stored hashed; `__Host-` cookie;
 12 h idle / 7 d absolute; rotation on login; at most five sessions. JSON over
 the unix socket at `/v1` with `{code, message}` errors and an idempotency key
 on provisioning. `r3panel serve` runs the API; the CLI works offline for
-break-glass. Rejected: JWT (revocation problems), localhost TCP, separate
-daemons per feature.
+break-glass. Implemented in `auth.rs`, `accounts.rs` and `api.rs`; sessions
+carry an idle and an absolute deadline, and login failures are throttled.
+Rejected: JWT (revocation problems), localhost TCP, separate daemons per feature.
 
 ## ADR-028 — No reserved usernames
 

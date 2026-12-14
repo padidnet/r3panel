@@ -95,13 +95,16 @@ only `r3panel-helper` regenerates the map from validated, derived targets.
 ```sh
 systemctl enable --now r3panel-queue.path
 systemctl enable --now r3panel-helper.timer
+systemctl enable --now r3panel.service
 ```
 
 `r3panel-helper.service` is triggered by the path unit and the timer; it is not
 enabled directly. `r3panel-cron@<id>.timer` instances are managed by the helper.
 
-The `r3panel.service` unit is not shipped yet: it will appear with the web API
-(`r3panel serve`). Until then the CLI is the only panel interface.
+`r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
+`r3panel:r3panel-web`, is restricted to `AF_UNIX`, and has no TCP or outbound
+network access. nginx is its only client. The unit and API are optional: the
+CLI remains a complete break-glass interface.
 
 ## 5. First tenant
 
@@ -289,6 +292,7 @@ r3panel tenant add shop --json
 r3panel tenant list --json
 r3panel domain add 30000 shop.example.com --json
 r3panel domain list --json
+r3panel user list --json
 ```
 
 `init --json` includes a `directories` array describing the resulting panel
@@ -323,5 +327,85 @@ missing, `--fix` still exits non-zero; install `deploy/nginx/empty.map` as
 described in section 3.
 
 Output is one JSON document per invocation; with `--json`, errors are emitted as
-`{"error": "..."}` on stderr and the exit status is non-zero. This is the
-supported interface until the web API lands.
+`{"error": "..."}` on stderr and the exit status is non-zero. The HTTP API in
+section 9 is the primary automation interface; the CLI remains for break-glass
+and bootstrap.
+
+## 9. Operator API and panel users
+
+Create the first root account. Passwords are read from stdin, never argv:
+
+```sh
+read -rsp 'password: ' PW
+printf '%s\n' "$PW" | r3panel user add admin --role root
+unset PW
+r3panel user add alice
+r3panel user grant alice 30000
+```
+
+The first root user is the API bootstrap. A normal user sees only assigned
+tenants; only root can create, rename or delete tenants and manage users.
+
+Expose the API from a **dedicated panel host** that terminates TLS. Do not add
+this location to the tenant site block:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name panel.example.com;
+    # ssl_certificate ...; ssl_certificate_key ...;
+
+    location /v1/ {
+        include /etc/nginx/r3panel/api.conf;
+    }
+}
+```
+
+Install `deploy/nginx/r3panel-api.conf` as `/etc/nginx/r3panel/api.conf`. The
+socket is `/run/r3panel/api.sock`, mode `0660`, owner `r3panel`, group
+`r3panel-web`. If `run_dir` is not `/run/r3panel`, adjust the path. The API has
+no TCP listener; keep it off tenant hosts.
+
+```sh
+curl -c cookies -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"…"}' \
+  https://panel.example.com/v1/auth/login
+# response: {"user":{...},"csrf":"…"}
+```
+
+Send the session cookie on every request and the CSRF token on mutations:
+
+```sh
+curl -b cookies \
+  -H 'Content-Type: application/json' \
+  -H 'X-CSRF-Token: …' \
+  -H 'Idempotency-Key: create-shop-1' \
+  -d '{"username":"shop","php":"8.2","quota_mb":2048}' \
+  https://panel.example.com/v1/tenants
+```
+
+Endpoints:
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
+| `POST` | `/v1/auth/logout` | CSRF required |
+| `GET` | `/v1/auth/me` | current user and CSRF token |
+| `GET` | `/v1/tenants` | scoped to assignments |
+| `POST` | `/v1/tenants` | root; `Idempotency-Key` required |
+| `GET` | `/v1/tenants/<id>` | scoped |
+| `PATCH` | `/v1/tenants/<id>` | root; `{username}` |
+| `POST` | `/v1/tenants/<id>/actions` | `{action:"start"}` or `{action:"stop"}`; delete needs `confirm:true` (root) |
+| `GET` | `/v1/domains` | scoped |
+| `POST` | `/v1/domains` | body `{tenant_id,host}` |
+| `GET` | `/v1/domains/<host>` | scoped |
+| `POST` | `/v1/domains/<host>/verify` | queue verification |
+| `DELETE` | `/v1/domains/<host>` | unbind |
+
+Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
+username (ten failures in fifteen minutes); sessions use a 12-hour idle and
+seven-day absolute limit, at most five per user. The cookie is
+`__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
+be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
+Schema version 4 adds session deadlines and idempotency; any command migrates
+an older database before use.

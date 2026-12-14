@@ -11,9 +11,10 @@ One tenant is three things:
 
 One user is a panel account with zero or more tenant assignments.
 
-The panel is a **control plane only**. It has no public listener and no
-capabilities; privileged work is a separate `r3panel-helper` binary started by
-systemd, never called by the server. HTTP, host routing, static files and FastCGI are delegated to
+The panel is a **control plane only**. It has no network listener and no
+capabilities; the operator API is JSON over a unix socket, proxied by nginx.
+Privileged work is a separate `r3panel-helper` binary started by systemd, never
+called by the server. HTTP, host routing, static files and FastCGI are delegated to
 [nginx][nginx]; sandboxing and scheduling to systemd; isolation between tenants
 to the kernel (uid, permissions, sockets, database grants). TLS is optional and
 operator-managed, not part of the core.
@@ -28,11 +29,16 @@ name. Every per-tenant object follows one naming contract, built only in
 ## Status
 
 Early. This repository contains the state model (SQLite + WAL), identity,
-quota and path rules, naming, and a small CLI:
+quota and path rules, naming, a CLI and a unix-socket JSON API:
 
 ```
 r3panel init
 r3panel doctor
+# bootstrap the API; passwords are read from stdin
+r3panel user add admin --role root
+r3panel user add alice
+r3panel user grant alice 30000
+r3panel serve                    # or enable r3panel.service
 r3panel tenant add shop --php 8.2 --quota-mb 2048
 r3panel tenant start 30000
 r3panel tenant stop 30000
@@ -46,9 +52,16 @@ r3panel domain verify shop.example.com
 r3panel domain list
 ```
 
-Add `--json` to `init`, `doctor`, or any `tenant`/`domain` command for
-automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
-present. `doctor` exits non-zero if any check fails.
+Add `--json` to `init`, `doctor`, any `tenant`/`domain` command, or `user`
+commands for automation; errors are emitted as `{"error": "..."}` on stderr when
+`--json` is present. `doctor` exits non-zero if any check fails.
+
+`r3panel serve` listens on `/run/r3panel/api.sock` (mode `0660`,
+`r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;
+there is no TCP listener in the panel. Logins use argon2id, hashed 256-bit
+session tokens, a `__Host-` cookie and a per-session CSRF token. Tenant users
+see only their assigned tenants; `root` sees all. Production cookies are
+`Secure`, so the API must be reached over HTTPS.
 
 `init` creates the panel directories and database, normalizes the modes of
 existing state, runtime, queue and tenant-root directories, and sets the
@@ -69,8 +82,8 @@ cannot route a host on its own.
 
 The nginx map generator and the static site block
 ([`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf)) are in
-place: a stopped tenant is a clean 503 via its readiness file. systemd unit
-installation and the web UI are the next milestones. See [DESIGN.md](DESIGN.md).
+place: a stopped tenant is a clean 503 via its readiness file. The web UI is
+the next milestone. See [DESIGN.md](DESIGN.md).
 
 ## Build
 

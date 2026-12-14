@@ -9,7 +9,10 @@
 use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
-use r3panel::{config, domains, names, queue, quota, store, tenants, token};
+use r3panel::{config, domains, names, present, queue, quota, store, tenants, token};
+#[path = "r3panel/users.rs"]
+mod users;
+
 use serde_json::{json, Value};
 
 use std::env;
@@ -28,6 +31,9 @@ Commands:
   doctor [--fix]                  check configuration, state and paths; --fix repairs
                                   panel-owned directories and the database
   version                         print the version
+  serve                           run the unix-socket JSON API
+  user add|password|list|disable|enable|grant|revoke ...
+                                  manage panel users; passwords are read from stdin
   tenant list                     list tenants
   tenant add <username> [--php V] [--quota-mb N]
                                   create a tenant and allocate its id
@@ -42,7 +48,7 @@ Commands:
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
-  --json                          machine-readable output (init, doctor, tenant, domain)
+  --json                          machine-readable output (init, doctor, tenant, domain, user)
   --fix                           with doctor: create missing panel-owned paths, repair
                                   their modes, and create the database
 ";
@@ -98,6 +104,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         ),
         "tenant" => tenant(&config_path, &rest[1..]),
         "domain" => domain(&config_path, &rest[1..]),
+        "user" => users::run(&config_path, &rest[1..]),
+        "serve" => r3panel::serve::serve(&config_path),
         other => Err(format!("unknown command `{other}` (try `r3panel help`)").into()),
     }
 }
@@ -516,7 +524,10 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("list") => {
             let tenants = store.tenants()?;
             if json_flag(args) {
-                print_json(json!(tenants.iter().map(tenant_json).collect::<Vec<_>>()));
+                print_json(json!(tenants
+                    .iter()
+                    .map(present::tenant)
+                    .collect::<Vec<_>>()));
             } else {
                 println!(
                     "{:>6} {:<16} {:<6} {:<9} quota",
@@ -614,7 +625,7 @@ fn add_tenant(
         .ok_or("tenant vanished after insert")?;
 
     if json {
-        print_json(tenant_json(&tenant));
+        print_json(present::tenant(&tenant));
     } else {
         println!(
             "tenant {} username={} state={}",
@@ -650,7 +661,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             queue::enqueue(&config.run_dir, id)?;
             let domain = store.domain(&host)?.ok_or("domain vanished after insert")?;
             if json_flag(args) {
-                print_json(domain_json(&domain));
+                print_json(present::domain(&domain));
             } else {
                 println!("domain {} -> tenant {} ({})", domain.host, id, domain.status);
                 if domain.status != "verified" {
@@ -693,7 +704,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("list") => {
             let domains = store.domains()?;
             if json_flag(args) {
-                print_json(json!(domains.iter().map(domain_json).collect::<Vec<_>>()));
+                print_json(json!(domains.iter().map(present::domain).collect::<Vec<_>>()));
             } else {
                 for domain in domains {
                     match domain.status.as_str() {
@@ -747,35 +758,6 @@ fn json_flag(args: &[String]) -> bool {
 
 fn print_json(value: Value) {
     println!("{value}");
-}
-
-fn tenant_json(tenant: &store::Tenant) -> Value {
-    json!({
-        "id": tenant.id,
-        "username": tenant.username,
-        "php": tenant.php,
-        "state": tenant.state,
-        "root": tenant.root,
-        "quota_mb": tenant.quota_mb,
-        "quota_inodes": tenant.quota_inodes,
-        "unix_user": names::unix_user(tenant.id),
-        "database": names::database(tenant.id),
-        "cron_timer": names::cron_timer(tenant.id),
-    })
-}
-
-fn domain_json(domain: &store::Domain) -> Value {
-    json!({
-        "host": domain.host,
-        "tenant_id": domain.tenant_id,
-        "status": domain.status,
-        "verify_token": domain.token,
-        "txt_name": domains::verification_name(&domain.host),
-        "txt_value": format!("r3panel-verify={}", domain.token),
-        "verified_at": domain.verified_at,
-        "checked_at": domain.checked_at,
-        "failed_at": domain.failed_at,
-    })
 }
 
 fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {

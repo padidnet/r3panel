@@ -8,10 +8,16 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
 
-/// Return `bytes` cryptographically random bytes as lowercase hex.
-pub fn random_hex(bytes: usize) -> io::Result<String> {
+/// Return `bytes` cryptographically random bytes.
+pub fn random_bytes(bytes: usize) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; bytes];
     File::open("/dev/urandom")?.read_exact(&mut buffer)?;
+    Ok(buffer)
+}
+
+/// Return `bytes` cryptographically random bytes as lowercase hex.
+pub fn random_hex(bytes: usize) -> io::Result<String> {
+    let buffer = random_bytes(bytes)?;
     let mut out = String::with_capacity(bytes * 2);
     for byte in buffer {
         let _ = write!(out, "{byte:02x}");

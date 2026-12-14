@@ -51,7 +51,7 @@ server blocks; an optional, operator-owned include adds `:443`.
 
 | Unit | Role |
 |---|---|
-| `r3panel.service` | unprivileged API and UI (only when the UI is enabled) |
+| `r3panel.service` | unprivileged JSON API on a unix socket; the future UI is served by nginx |
 | `r3panel-helper.service` | one-shot root run: drain the queue, purge expired tenants, reload nginx/php-fpm |
 | `r3panel-queue.path` | starts the helper when a request file appears |
 | `r3panel-helper.timer` | daily trigger: purge and queue backstop |
@@ -357,7 +357,7 @@ before applying a migration.
 ## Engineering rules
 
 - Flat modules: one responsibility each, no traits for indirection.
-- A module stays under 800 lines; the whole `src/` under 6000.
+- A module stays under 800 lines; the whole `src/` under 7500 (tests included).
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.
 - Fail closed: unknown config key, unknown state, invalid input are errors.
@@ -381,6 +381,6 @@ before applying a migration.
 1. **State and rules** — done: schema, identity, quotas, names, CLI.
 2. **Installer** — done: queue contract, reconcile, users, trees, pools, database accounts, quotas, delete/purge.
 3. **Generation** — map generator and static site done; systemd unit installation remains.
-4. **Control API + auth** — unix socket JSON, sessions, one authorization check.
+4. **Control API + auth** — done: unix socket JSON, argon2id users, hashed sessions, CSRF, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.
 6. **Migration** — import tenants from the existing panel.

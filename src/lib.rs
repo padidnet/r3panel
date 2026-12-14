@@ -1,29 +1,37 @@
 //! r3panel: a minimal, auditable multi-tenant control panel.
 //!
 //! The library is the whole program. The `r3panel` binary is a thin command
-//! line front end over these modules; there is no network listener.
+//! line front end over these modules. The only listener is a unix socket for
+//! the operator API; it never opens a TCP socket.
 //!
 //! Layering is deliberate and flat:
 //!
 //! - [`config`] parses the one configuration file.
-//! - [`store`] owns SQLite state.
+//! - [`store`] owns SQLite state; [`accounts`] owns users and sessions.
 //! - [`tenants`], [`quota`] and [`files`] hold the policy rules.
+//! - [`auth`], [`http`], [`api`] and [`serve`] implement the unix-socket API.
 //!
-//! Configuration generation for Caddy, php-fpm and systemd will live in
-//! sibling modules that follow the same rule: pure functions from validated
-//! values to text, no shell, no string concatenation of untrusted input.
+//! Configuration generation lives in [`plan`] and [`map`] as pure functions
+//! from validated values to text, with no shell and no string concatenation of
+//! untrusted input.
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
+pub mod api;
+pub mod auth;
 pub mod config;
 pub mod domains;
 pub mod files;
+pub mod http;
 pub mod map;
 pub mod modes;
 pub mod names;
 pub mod plan;
+pub mod present;
 pub mod queue;
 pub mod quota;
+pub mod serve;
 pub mod store;
 pub mod tenants;
 pub mod token;

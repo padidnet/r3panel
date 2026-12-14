@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-13 (`v0.1.0-rc.6`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.24`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -45,13 +45,16 @@ without a test is a finding, not a note.
 | I13 | Only DNS-verified hosts are routed | `r3panel-helper` `verify_domains`, `sync_map`, `verified.rs`; root-only store; `txt.rs` exact matcher; 30-day revalidation with 24-hour grace | helper tests `dns_verification_routes_a_host`, `unverified_or_forged_domains_are_not_routed`, `stale_verification_is_refreshed`, `failed_revalidation_keeps_routing_within_grace`, `failed_revalidation_revokes_after_grace`; `txt::tests`; fuzz target `txt` |
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 | I16 | Panel state paths use fixed modes | `modes.rs` `normalize_directory`, `normalize_file`, `set_mode`; `r3panel.rs` `database_check`; `init` | `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode` |
+| I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `api::tests::login_sessions_and_csrf` |
+| I18 | Non-root users see only assigned tenants | `api.rs` `authorize_tenant`; `accounts.rs` `can_access`, `tenant_ids` | `api::tests::tenant_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_tenant_scope` |
 
 ## Trust boundaries
 
 | Boundary | Untrusted input | Validation | Privilege on the other side |
 |---|---|---|---|
 | internet → nginx | HTTP request | `deploy/nginx/r3panel-site.conf`, map lookup, readiness file | nginx worker `r3panel-web` |
-| panel → SQLite | operator commands | CLI parsing, `tenants`/`domains` validators, SQL constraints | none |
+| nginx → panel API | HTTP JSON, cookie, CSRF header | `http.rs` bounds, `auth.rs`, `api.rs` assignment check | panel uid |
+| panel → SQLite | CLI and API commands | parsers, `tenants`/`domains` validators, SQL constraints | none |
 | panel → queue | file name/content | `queue::request_id`, owner-only dir, size cap | helper (root) |
 | panel → TLS/nginx config | none | panel has no access | — |
 | helper → OS | SQLite rows, queue names | `render_checked`, derived targets, fixed argv | root |

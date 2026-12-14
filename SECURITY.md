@@ -36,7 +36,11 @@ tenant code → MariaDB unix socket (identity = uid)
 ```
 
 The panel has **no TCP listener** and no outbound network:
-`RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` in its unit.
+`RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` in its unit. The
+operator API listens on `/run/r3panel/api.sock`, mode `0660`
+(`r3panel:r3panel-web`); nginx proxies `/v1/` from a dedicated TLS host. The
+session cookie is `__Host-r3panel` with `Secure`, `HttpOnly` and
+`SameSite=Strict`, so plain-HTTP deployments cannot authenticate.
 
 TLS is outside the core. If the operator enables it, certificates and the `:443`
 include are operator-owned files; the panel neither reads nor writes them.
@@ -164,6 +168,9 @@ that tenant's database. That is the isolation boundary.
 9. Hostnames are validated DNS names; they become map keys, never directives.
 11. Secrets never enter SQLite, logs or error messages.
 12. Every generated file is validated before a reload, with the previous one kept.
+13. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
+    the session cookie is `__Host-` and mutations require the CSRF token.
+14. Tenant access is one assignment check; only the `root` role is global.
 
 ## Risk register
 
@@ -185,7 +192,7 @@ that tenant's database. That is the isolation boundary.
 | Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
 | Tenant-run backups are lost or corrupt | medium | tenant sees the result; offsite copies are the tenant's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
-| Credential stuffing / session theft | medium | argon2id, rate limit, `HttpOnly; Secure; SameSite`, hashed tokens |
+| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
@@ -214,7 +221,7 @@ that tenant's database. That is the isolation boundary.
 3. `store.rs` — state transitions and constraints.
 4. `r3panel-helper` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
-6. `auth.rs` and the single authorization check (milestone 4).
+6. `auth.rs`, `accounts.rs`, `http.rs`, `api.rs` and the single authorization check.
 
 ## Reporting
 
