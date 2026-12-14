@@ -76,6 +76,7 @@ sshd_bin        = /usr/sbin/sshd
 sshd_service    = ssh
 mysql_bin       = /usr/bin/mariadb
 crontab_bin     = /usr/bin/crontab
+cron_timeout_bin = /usr/bin/timeout
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
@@ -117,13 +118,17 @@ only `r3panel-helper` regenerates the map from validated, derived targets.
 ```sh
 apt-get install -y cron          # Debian/Ubuntu reference package
 systemctl enable --now cron
+systemctl enable r3panel-helper-boot.service
 systemctl enable --now r3panel-queue.path
 systemctl enable --now r3panel-helper.timer
 systemctl enable --now r3panel.service
 ```
 
-`r3panel-helper.service` is triggered by the path unit and the timer; it is not
-enabled directly. Its sandbox deliberately allows writes to
+`r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
+at boot; it recreates `/run/r3panel/<id>` directories, the Dufs backend dir and
+each running user's `ready` file without reprovisioning databases/pools. The
+path unit and timer trigger `r3panel-helper.service` (`reconcile`) afterward; it
+is not enabled directly. Its sandbox deliberately allows writes to
 `/var/spool/cron/crontabs` (per-user crontabs) in addition to `/etc`, `/srv`,
 `/run` and the panel state directories. `r3panel-dufs@<id>.service` and
 `r3panel-files@<id>.socket` instances are managed by the helper. Dufs is
@@ -184,8 +189,12 @@ r3panel domain list
 
 Pointing A/CNAME first also works, but the host answers `421` until verification
 succeeds. TXT first avoids that window. The optional `--web-path` is relative to
-`/srv/r3panel/<user-id>` (default `public_html`); nginx serves that directory
-for the domain and rejects symlink escapes with `disable_symlinks on`.
+`/srv/r3panel/<user-id>` (default `public_html`); the helper creates that path
+safely with anchored no-follow operations, nginx serves it for the domain, and
+`disable_symlinks on` rejects symlink escapes. Each domain also carries a PHP
+version (`--php 8.2|8.5`, defaulting to the user's version); the helper keeps
+one FPM pool/socket per PHP version used by the user's domains. Change a
+domain with `r3panel domain update <user-id> <host> [--web-path PATH] [--php V]`.
 
 ### Examples
 
@@ -499,11 +508,12 @@ absolute limit, at most five per user. Passwords are argon2id; session tokens
 are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json`
 and stored as [`openapi.json`](../openapi.json).
 
-**Schema v9 is a breaking model change.** Earlier RC databases used separate
-`users` and `tenants` tables; because one old panel login could own several
-tenants there is no automatic merge. Upgrading an RC database recreates the
-schema empty; bootstrap the root user again and recreate hosting users/data.
-Forward migrations from older schemas still run to v9, and v9 is current.
+**Schema v9 was a breaking model change (current schema is v10).** Earlier RC
+databases used separate `users` and `tenants` tables; because one old panel login
+could own several tenants there is no automatic merge. Upgrading an RC database
+from v8 or older recreates the schema empty; bootstrap the root user again and
+recreate hosting users/data. Schema v10 adds per-domain PHP versions and cron
+job timeout/memory/log fields on top of v9.
 
 ## 10. Adminer
 
@@ -702,8 +712,12 @@ r3panel cron remove 30000 1
 Schedules use five fields (minute hour day-of-month month day-of-week; names
 such as `jan`/`mon`, ranges, lists and steps are accepted). Commands are
 arbitrary shell commands run as the owning Unix user, with newlines/control
-characters rejected and `%` escaped for crontab syntax. The helper writes the
-crontab on `running`, clears it on `stop`/`stopped`, and removes it on deletion;
-jobs are stored in SQLite and re-validated by the helper before writing. Long
-running polling daemons are not supported by this shared-hosting model; use
-cron/webhooks or an external worker.
+characters rejected. Each job has `timeout_seconds` (default 3600, 0 disables)
+and `memory_mb` (default 512, 0 disables; enforced with `ulimit -v`). The helper
+writes a root-owned wrapper in `/run/r3panel/<id>/cron/<job-id>`, invoked by the
+crontab through `/bin/sh`, with `timeout(1)` (`cron_timeout_bin`) and output
+appended to `/srv/r3panel/<id>/logs/cron/<job-id>.log` with start/exit timestamps.
+The helper writes the crontab on `running`, clears it on `stop`/`stopped`, and
+removes it on deletion; jobs are stored in SQLite and re-validated by the helper
+before writing. Long running polling daemons are not supported by this
+shared-hosting model; use cron/webhooks or an external worker.

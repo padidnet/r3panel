@@ -1,0 +1,278 @@
+#!/bin/bash
+# Real end-to-end integration test for r3panel.
+# Runs on an ephemeral Debian/Ubuntu VM with nginx, php8.2-fpm, MariaDB,
+# systemd, cron, sshd and root. Installs the deployed units/configuration
+# from this repository and exercises CLI/API + helper + web + files + Adminer.
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "integration.sh must run as root (use sudo)" >&2
+    exit 1
+fi
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+CONFIG=/etc/r3panel/r3panel.conf
+PANEL_HOST=panel.test
+SITE_HOST=shop.test
+SHOP_PASSWORD='shop integration password 123'
+
+log() { echo "== $*"; }
+wait_for() {
+    local desc="$1"
+    shift
+    for _ in $(seq 1 120); do
+        if "$@"; then return 0; fi
+        sleep 1
+    done
+    echo "timed out waiting for $desc" >&2
+    return 1
+}
+
+log "host setup"
+groupadd -f --system r3panel-web
+id r3panel >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent \
+    --shell /usr/sbin/nologin --gid r3panel-web r3panel
+usermod -aG r3panel-web www-data
+install -d -m 0750 /var/lib/r3panel
+chown r3panel:r3panel-web /var/lib/r3panel
+install -d -m 0751 /etc/r3panel
+install -d -m 0711 /etc/r3panel/authorized_keys
+install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated /srv/r3panel /usr/share/r3panel
+install -d -m 0700 /var/lib/r3panel-verified
+rm -f /etc/nginx/sites-enabled/default
+
+log "install binaries and deployment assets"
+install -m 0755 "$REPO/target/debug/r3panel" /usr/local/bin/r3panel
+install -m 0755 "$REPO/target/debug/r3panel-helper" /usr/local/libexec/r3panel-helper
+install -m 0644 "$REPO"/deploy/systemd/r3panel-*.service "$REPO"/deploy/systemd/r3panel-*.timer \
+    "$REPO"/deploy/systemd/r3panel-*.path "$REPO"/deploy/systemd/r3panel-*.socket /etc/systemd/system/
+install -m 0644 "$REPO/deploy/systemd/r3panel-files.env" /etc/r3panel/files.env
+install -m 0644 "$REPO/deploy/tmpfiles/r3panel.conf" /etc/tmpfiles.d/r3panel.conf
+install -m 0644 "$REPO/deploy/nginx/empty.map" /etc/nginx/r3panel/generated/tenants.map
+install -m 0644 "$REPO/deploy/nginx/r3panel-site.conf" /etc/nginx/r3panel/site.conf
+install -m 0644 "$REPO/deploy/nginx/r3panel-locations.conf" /etc/nginx/r3panel/locations.conf
+install -m 0644 "$REPO/deploy/nginx/r3panel-api.conf" /etc/nginx/r3panel/api.conf
+install -m 0644 "$REPO/deploy/nginx/r3panel-adminer.conf" /etc/nginx/r3panel/adminer.conf
+install -m 0644 "$REPO/deploy/nginx/r3panel-files.conf" /etc/nginx/r3panel/files.conf
+install -m 0644 "$REPO/deploy/adminer/index.php" /usr/share/r3panel/index.php
+"$REPO/deploy/adminer/fetch.sh" /usr/share/r3panel/adminer.php
+"$REPO/deploy/dufs/fetch.sh" /usr/bin/dufs
+
+MYSQL_BIN="$(command -v mariadb || command -v mysql)"
+cat > "$CONFIG" <<CONF
+state_dir       = /var/lib/r3panel
+user_root       = /srv/r3panel
+run_dir         = /run/r3panel
+nginx_map       = /etc/nginx/r3panel/generated/tenants.map
+id_base         = 30000
+php_pool_dir    = /etc/php/{version}/fpm/pool.d
+php_fpm_bin     = /usr/sbin/php-fpm{version}
+php_fpm_service = php{version}-fpm
+php_cli_bin     = /usr/bin/php{version}
+nginx_bin       = /usr/sbin/nginx
+nginx_service   = nginx
+authorized_keys_dir = /etc/r3panel/authorized_keys
+sshd_config     = /etc/ssh/r3panel-test.conf
+sshd_bin        = /usr/sbin/sshd
+sshd_service    = ssh
+mysql_bin       = $MYSQL_BIN
+crontab_bin     = /usr/bin/crontab
+cron_timeout_bin = /usr/bin/timeout
+db_charset      = utf8mb4
+db_collation    = utf8mb4_unicode_ci
+retention_days  = 1
+quota_backend   = none
+verified_db     = /var/lib/r3panel-verified/verified.db
+dns_txt_bin     = /usr/local/bin/r3panel-test-dig
+domain_verify_interval = 0
+domain_reverify_days = 30
+domain_reverify_grace_hours = 24
+CONF
+chown root:r3panel-web "$CONFIG"
+chmod 0640 "$CONFIG"
+
+# Test-only DNS TXT responder: answers from the panel's domains table.
+cat > /usr/local/bin/r3panel-test-dig <<'DIG'
+#!/usr/bin/env python3
+import sqlite3, sys
+name = sys.argv[-1]
+host = name[8:] if name.startswith('_r3panel.') else name
+try:
+    con = sqlite3.connect('/var/lib/r3panel/state.db')
+    row = con.execute('SELECT verify_token FROM domains WHERE host = ?', (host,)).fetchone()
+    if row:
+        print('"r3panel-verify=%s"' % row[0])
+except Exception:
+    pass
+DIG
+chmod 0755 /usr/local/bin/r3panel-test-dig
+
+# Include generated sshd Match include at the top and validate.
+install -m 0644 /dev/null /etc/ssh/r3panel-test.conf
+if ! grep -q '^Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config; then
+    sed -i '1i Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config
+fi
+
+cat > /etc/nginx/conf.d/r3panel.conf <<'NGINX'
+include /etc/nginx/r3panel/generated/*.map;
+include /etc/nginx/r3panel/site.conf;
+server {
+    listen 127.0.0.1:8080;
+    server_name panel.test;
+    client_max_body_size 64m;
+    location /v1/ {
+        include /etc/nginx/r3panel/api.conf;
+    }
+    include /etc/nginx/r3panel/adminer.conf;
+    include /etc/nginx/r3panel/files.conf;
+}
+NGINX
+
+systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
+# First-run init must be run as the unprivileged panel user so state.db is
+# owned by it (the helper runs as root and can still access the database).
+runuser -u r3panel -- r3panel --config "$CONFIG" init
+
+log "enable/start base services"
+systemctl daemon-reload
+systemctl enable --now cron mariadb
+systemctl enable --now php8.2-fpm
+systemctl enable --now ssh
+sshd -t
+systemctl enable r3panel-helper-boot.service
+systemctl enable --now r3panel.service
+systemctl enable --now r3panel-queue.path
+systemctl enable --now r3panel-helper.timer
+nginx -t
+systemctl enable nginx
+systemctl restart nginx
+
+wait_active() { systemctl is-active --quiet "$1"; }
+
+log "bootstrap root user and create hosting user via CLI"
+printf '%s\n' 'root integration password 123' | runuser -u r3panel -- \
+    r3panel --config "$CONFIG" user add admin --role root --json > /tmp/root.json
+ROOT_ID="$(python3 -c 'import json; print(json.load(open("/tmp/root.json"))["id"])')"
+printf '%s\n' "$SHOP_PASSWORD" | runuser -u r3panel -- \
+    r3panel --config "$CONFIG" user add shop --php 8.2 --quota-mb 0 --json > /tmp/shop.json
+SHOP_ID="$(python3 -c 'import json; print(json.load(open("/tmp/shop.json"))["id"])')"
+export SHOP_ID ROOT_ID
+wait_for "users running" bash -c '
+  r3panel --config /etc/r3panel/r3panel.conf user list --json |
+  python3 -c "import json,sys; d=json.load(sys.stdin); assert all(u[\"state\"] == \"running\" for u in d if u[\"id\"] in (int(\"$ROOT_ID\"), int(\"$SHOP_ID\")))"'
+
+log "API login and domain/database/cron setup"
+curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
+    -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \
+    http://127.0.0.1:8080/v1/auth/login
+COOKIE="$(grep -i '^set-cookie:' /tmp/login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
+CSRF="$(python3 -c 'import json; print(json.load(open("/tmp/body.json"))["csrf"])')"
+test -n "$COOKIE"
+api() {
+    local method="$1" path="$2" data="${3:-}"
+    if [ -n "$data" ]; then
+        curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
+            -H 'Content-Type: application/json' -X "$method" -d "$data" "http://127.0.0.1:8080$path"
+    else
+        curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
+            -X "$method" "http://127.0.0.1:8080$path"
+    fi
+}
+
+api POST "/v1/users/$SHOP_ID/domains" \
+    '{"host":"'"$SITE_HOST"'","web_path":"sites/shop","php":"8.2"}' > /tmp/domain.json
+api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
+api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb"}' >/tmp/db.json
+api POST "/v1/users/$SHOP_ID/cron" \
+    '{"schedule":"* * * * *","command":"echo cron-ok","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
+JOB_ID="$(python3 -c 'import json; print(json.load(open("/tmp/cron.json"))["id"])')"
+
+wait_for "domain verified and routed" bash -c '
+  r3panel --config /etc/r3panel/r3panel.conf domain list --json |
+  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(x[\"host\"] == \"'$SITE_HOST'\" and x[\"status\"] == \"verified\" for x in d)"'
+wait_for "nginx map includes site" grep -q "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map
+wait_for "database created by helper" bash -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shopdb' >/dev/null 2>&1"
+wait_for "crontab installed" bash -c "crontab -u r3panel_$SHOP_ID -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_ID/cron/$JOB_ID'"
+
+CUSTOM_WEB="/srv/r3panel/$SHOP_ID/sites/shop"
+test -d "$CUSTOM_WEB"
+cat > "$CUSTOM_WEB/index.php" <<PHP
+<?php
+\$m = new mysqli('localhost', 'r3panel_$SHOP_ID', '', 'shopdb');
+echo \$m->connect_error ? 'db-fail:' . \$m->connect_error : 'db-ok';
+PHP
+chown "r3panel_$SHOP_ID:r3panel_$SHOP_ID" "$CUSTOM_WEB/index.php"
+chmod 0644 "$CUSTOM_WEB/index.php"
+
+log "nginx -> php8.2-fpm -> MariaDB unix_socket site request"
+wait_for "site executes PHP and DB" bash -c '
+  body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
+  test "$body" = "db-ok"'
+echo "site response: $(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)"
+
+log "Dufs WebDAV upload as the user uid"
+wait_for "dufs socket active" test -S "/run/r3panel/$SHOP_ID/files.sock"
+wait_for "dufs service active" systemctl is-active --quiet "r3panel-dufs@$SHOP_ID.service"
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -X PUT \
+    --data-binary 'dufs-ok' -o /dev/null -w 'dufs PUT %{http_code}\n' \
+    "http://127.0.0.1:8080/files/$SHOP_ID/dufs.txt"
+test "$(cat "/srv/r3panel/$SHOP_ID/dufs.txt")" = "dufs-ok"
+test "$(stat -c %u "/srv/r3panel/$SHOP_ID/dufs.txt")" = "$SHOP_ID"
+test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
+    "http://127.0.0.1:8080/files/$SHOP_ID/dufs.txt")" = "dufs-ok"
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
+    "http://127.0.0.1:8080/files/$SHOP_ID/"
+
+log "Adminer wrapper auto-login against MariaDB"
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
+    "http://127.0.0.1:8080/adminer/$SHOP_ID/"
+grep -q "r3panel_adminer_autologin" /tmp/adminer.html
+grep -q "r3panel_$SHOP_ID" /tmp/adminer.html
+TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    -D /tmp/adminer-post.headers -o /dev/null -X POST \
+    --data-urlencode 'auth[driver]=server' --data-urlencode 'auth[server]=localhost' \
+    --data-urlencode "auth[username]=r3panel_$SHOP_ID" --data-urlencode 'auth[password]=' \
+    --data-urlencode 'auth[db]=' --data-urlencode "token=$TOKEN" \
+    "http://127.0.0.1:8080/adminer/$SHOP_ID/?username=r3panel_$SHOP_ID"
+grep -qi '^location:' /tmp/adminer-post.headers
+LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print $2}')"
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    "http://127.0.0.1:8080/adminer/$SHOP_ID/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
+grep -q 'shopdb' /tmp/adminer-db.html
+
+log "per-job cron wrapper, limits and log file"
+CRON_SCRIPT="/run/r3panel/$SHOP_ID/cron/$JOB_ID"
+test -f "$CRON_SCRIPT"
+grep -q 'ulimit -v 65536' "$CRON_SCRIPT"
+grep -q 'timeout.*5' "$CRON_SCRIPT"
+runuser -u "r3panel_$SHOP_ID" -- /bin/sh "$CRON_SCRIPT"
+LOG="/srv/r3panel/$SHOP_ID/logs/cron/$JOB_ID.log"
+wait_for "cron log output" grep -q 'cron-ok' "$LOG"
+grep -q 'start job' "$LOG"
+
+log "boot convergence restores runtime dirs/ready before php-fpm/nginx"
+systemctl stop nginx php8.2-fpm
+rm -rf "/run/r3panel/$SHOP_ID"
+systemctl start r3panel-helper-boot.service
+test -f "/run/r3panel/$SHOP_ID/ready"
+systemctl start php8.2-fpm nginx
+wait_for "site works after boot convergence" bash -c '
+  body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
+  test "$body" = "db-ok"'
+
+log "stop keeps file/DB access and clears crontab"
+api POST "/v1/users/$SHOP_ID/actions" '{"action":"stop"}' >/dev/null
+wait_for "user stopped" bash -c '
+  r3panel --config /etc/r3panel/r3panel.conf user list --json |
+  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"state\"] == \"stopped\" for u in d)"'
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "http://127.0.0.1:8080/files/$SHOP_ID/")" = "200"
+test -f "/run/r3panel/$SHOP_ID/files.sock"
+if crontab -u "r3panel_$SHOP_ID" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
+    echo "crontab still contains job after stop" >&2
+    exit 1
+fi
+$MYSQL_BIN --protocol=socket -uroot -e 'USE shopdb' >/dev/null
+
+log "integration checks passed"

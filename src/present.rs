@@ -28,6 +28,7 @@ pub fn domain(domain: &store::Domain) -> Value {
         "host": domain.host,
         "user_id": domain.user_id,
         "web_path": domain.web_path,
+        "php": domain.php,
         "status": domain.status,
         "verify_token": domain.token,
         "txt_name": domains::verification_name(&domain.host),
@@ -69,6 +70,9 @@ pub fn cron_job(job: &store::CronJob) -> Value {
         "schedule": job.schedule,
         "command": job.command,
         "enabled": job.enabled,
+        "timeout_seconds": job.timeout_seconds,
+        "memory_mb": job.memory_mb,
+        "log_file": format!("logs/cron/{}.log", job.id),
         "created_at": job.created_at,
         "updated_at": job.updated_at,
     })
@@ -110,6 +114,7 @@ mod tests {
             host: "shop.example.com".to_string(),
             user_id: 30_000,
             web_path: "sites/shop".to_string(),
+            php: "8.2".to_string(),
             token: "a".repeat(64),
             status: "failing".to_string(),
             verified_at: Some(10),
@@ -117,6 +122,7 @@ mod tests {
             failed_at: Some(20),
         });
         assert_eq!(value["web_path"], json!("sites/shop"));
+        assert_eq!(value["php"], json!("8.2"));
         assert_eq!(value["user_id"], json!(30_000));
         assert_eq!(value["txt_name"], json!("_r3panel.shop.example.com"));
         assert_eq!(value["failed_at"], json!(20));
@@ -147,10 +153,15 @@ mod tests {
             schedule: "*/5 * * * *".to_string(),
             command: "php cron.php".to_string(),
             enabled: true,
+            timeout_seconds: 3600,
+            memory_mb: 512,
             created_at: 1,
             updated_at: 2,
         });
         assert_eq!(job["schedule"], json!("*/5 * * * *"));
         assert_eq!(job["enabled"], json!(true));
+        assert_eq!(job["timeout_seconds"], json!(3600));
+        assert_eq!(job["memory_mb"], json!(512));
+        assert_eq!(job["log_file"], json!("logs/cron/5.log"));
     }
 }

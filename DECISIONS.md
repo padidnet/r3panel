@@ -394,3 +394,16 @@ tarball, verifies both tarball and extracted binary SHA-256, and installs it
 root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
 or a local cache/mirror; runtime services remain local. Rejected: vendoring the
 binary in Git (large opaque blob), unpinned latest download (supply-chain drift).
+
+## ADR-048 — Boot convergence, per-domain PHP, bounded cron, integration CI
+
+`r3panel-helper boot` runs as a systemd oneshot before php-fpm/nginx and
+recreates volatile `/run/r3panel/<id>` directories, Dufs backend dirs, readiness
+files, and per-job cron wrappers/crontabs for running users without reprovisioning
+databases/pools. Domains carry a PHP version; the helper maintains one FPM pool
+and socket per (user, PHP version) used by their domains. Custom web paths are
+created with anchored no-follow operations. Cron jobs run through root-owned
+per-job wrappers with `timeout(1)`, `ulimit -v`, and timestamped logs under the
+user's `logs/cron/<job>.log`. A real integration CI job runs nginx, php-fpm,
+MariaDB, systemd, cron, Dufs and Adminer on an ephemeral Ubuntu VM against the
+installed units and `scripts/integration.sh`.

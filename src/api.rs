@@ -195,6 +195,9 @@ impl App {
             ("GET", ["v1", "users", id, "domains", host]) => {
                 self.get_user_domain(request, id, host)
             }
+            ("PATCH", ["v1", "users", id, "domains", host]) => {
+                self.update_user_domain(request, id, host)
+            }
             ("POST", ["v1", "users", id, "domains", host, "verify"]) => {
                 self.verify_user_domain(request, id, host)
             }

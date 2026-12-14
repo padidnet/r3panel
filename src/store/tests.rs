@@ -38,8 +38,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 9);
-    assert_eq!(store.migrate().unwrap(), 9);
+    assert_eq!(store.schema_version().unwrap(), 10);
+    assert_eq!(store.migrate().unwrap(), 10);
 }
 
 #[test]
@@ -50,16 +50,22 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 9);
+    assert_eq!(store.migrate().unwrap(), 10);
     let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     assert!(store.user(user.id).unwrap().is_some());
 }
 
 #[test]
-fn v8_database_migrates_cleanly_to_v9() {
+fn v8_database_migrates_cleanly_to_v10() {
     let path = temp_db("migrate-v8");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -70,7 +76,7 @@ fn v8_database_migrates_cleanly_to_v9() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 9);
+    assert_eq!(store.migrate().unwrap(), 10);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -208,17 +214,36 @@ fn domains_bind_with_web_path_and_unbind() {
     let mut store = open("domains");
     let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     store
-        .add_domain("blog.example.com", user.id, "sites/blog", &"b".repeat(64))
+        .add_domain(
+            "blog.example.com",
+            user.id,
+            "sites/blog",
+            "8.2",
+            &"b".repeat(64),
+        )
         .unwrap();
     let domains = store.domains().unwrap();
     assert_eq!(domains.len(), 2);
     assert_eq!(domains[0].host, "blog.example.com");
     assert_eq!(domains[0].user_id, user.id);
     assert_eq!(domains[0].web_path, "sites/blog");
+    assert_eq!(domains[0].php, "8.2");
     assert_eq!(domains[0].status, "pending");
+    assert!(store
+        .update_domain("blog.example.com", user.id, "blog/public", "8.5")
+        .unwrap());
+    let updated = store.domain("blog.example.com").unwrap().unwrap();
+    assert_eq!(updated.web_path, "blog/public");
+    assert_eq!(updated.php, "8.5");
     assert_eq!(
         store.remove_domain("shop.example.com").unwrap(),
         Some(user.id)
@@ -232,14 +257,32 @@ fn domains_reject_duplicates_and_unknown_users() {
     let mut store = open("domains-errors");
     let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     assert!(matches!(
-        store.add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64)),
+        store.add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64)
+        ),
         Err(StoreError::DuplicateDomain(_))
     ));
     assert!(matches!(
-        store.add_domain("other.example.com", 99999, "public_html", &"c".repeat(64)),
+        store.add_domain(
+            "other.example.com",
+            99999,
+            "public_html",
+            "8.2",
+            &"c".repeat(64)
+        ),
         Err(StoreError::NotFound(_))
     ));
 }
@@ -249,13 +292,20 @@ fn removing_domains_for_user_cascades() {
     let mut store = open("domains-cascade");
     let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     store
         .add_domain(
             "www.shop.example.com",
             user.id,
             "public_html",
+            "8.2",
             &"b".repeat(64),
         )
         .unwrap();
@@ -268,7 +318,13 @@ fn failing_and_verified_states_are_recorded() {
     let mut store = open("verification-state");
     let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     store.mark_verified("shop.example.com", 10).unwrap();
     store.mark_failing("shop.example.com", 20).unwrap();
@@ -291,13 +347,19 @@ fn tokens_must_be_64_hex_characters() {
     let mut store = open("verify-token");
     let user = add(&mut store, "shop", 30_000);
     assert!(store
-        .add_domain("short.example", user.id, "public_html", "abc")
+        .add_domain("short.example", user.id, "public_html", "8.2", "abc")
         .is_err());
     assert!(store
-        .add_domain("upper.example", user.id, "public_html", &"A".repeat(64))
+        .add_domain(
+            "upper.example",
+            user.id,
+            "public_html",
+            "8.2",
+            &"A".repeat(64)
+        )
         .is_err());
     assert!(store
-        .add_domain("ok.example", user.id, "public_html", &"a".repeat(64))
+        .add_domain("ok.example", user.id, "public_html", "8.2", &"a".repeat(64))
         .is_ok());
 }
 
@@ -360,16 +422,27 @@ fn cron_jobs_are_scoped_and_updatable() {
     let mut store = open("cron");
     let user = add(&mut store, "shop", 30_000);
     let job = store
-        .add_cron_job(user.id, "*/5 * * * *", "php cron.php", true, 10)
+        .add_cron_job(user.id, "*/5 * * * *", "php cron.php", true, 60, 128, 10)
         .unwrap();
     assert_eq!(job.command, "php cron.php");
     let updated = store
-        .update_cron_job(user.id, job.id, "0 3 * * *", "php nightly.php", false, 20)
+        .update_cron_job(
+            user.id,
+            job.id,
+            "0 3 * * *",
+            "php nightly.php",
+            false,
+            120,
+            256,
+            20,
+        )
         .unwrap()
         .unwrap();
     assert_eq!(updated.schedule, "0 3 * * *");
     assert!(!updated.enabled);
     assert_eq!(updated.updated_at, 20);
+    assert_eq!(updated.timeout_seconds, 120);
+    assert_eq!(updated.memory_mb, 256);
     assert!(store.remove_cron_job(user.id, job.id).unwrap());
     assert!(!store.remove_cron_job(user.id, job.id).unwrap());
 }

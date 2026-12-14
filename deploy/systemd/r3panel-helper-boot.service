@@ -1,0 +1,34 @@
+[Unit]
+Description=r3panel boot runtime convergence
+Documentation=https://github.com/padidnet/r3panel
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=php8.2-fpm.service php8.5-fpm.service nginx.service
+ConditionPathExists=/etc/r3panel/r3panel.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/r3panel-helper boot
+
+# Runtime directories and readiness files live under /run and are recreated
+# before php-fpm/nginx start. The state database is opened read-only in intent
+# but remains writable for SQLite WAL bookkeeping.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=no
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/srv/r3panel /run/r3panel /var/lib/r3panel /var/spool/cron/crontabs
+
+[Install]
+WantedBy=multi-user.target

@@ -221,32 +221,41 @@ pub fn user_action(
 }
 
 /// Bind and queue a hostname to a user's web path.
+#[allow(clippy::too_many_arguments)]
 pub fn create_domain(
     store: &mut store::Store,
     config: &config::Config,
     user_id: i64,
     host: &str,
     web_path: Option<&str>,
+    php: Option<&str>,
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::Domain, ControlError> {
     hosting::validate_id(user_id)?;
-    if store.user(user_id)?.is_none() {
-        return Err(ControlError::MissingUser(user_id));
-    }
+    let owner = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
     let host = domains::normalize(host)?;
     let web_path = match web_path {
         Some(path) => domains::normalize_web_path(path)?,
         None => domains::DEFAULT_WEB_PATH.to_string(),
     };
+    let php = match php {
+        Some(version) => {
+            hosting::validate_php(version)?;
+            version.to_string()
+        }
+        None => owner.php,
+    };
     let token = token::random_hex(32)?;
-    match store.add_domain(&host, user_id, &web_path, &token) {
+    match store.add_domain(&host, user_id, &web_path, &php, &token) {
         Ok(()) => {}
         Err(store::StoreError::DuplicateDomain(_))
             if store.domain_owner(&host)? == Some(user_id)
                 && store
                     .domain(&host)?
-                    .is_some_and(|domain| domain.web_path == web_path) => {}
+                    .is_some_and(|domain| domain.web_path == web_path && domain.php == php) => {}
         Err(error) => return Err(error.into()),
     }
     queue::enqueue(&config.run_dir, user_id)?;
@@ -254,6 +263,44 @@ pub fn create_domain(
         .domain(&host)?
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
     audit(store, actor, user_id, "domain.add", &host, now)?;
+    Ok(domain)
+}
+
+/// Update a domain's web path and/or PHP version.
+#[allow(clippy::too_many_arguments)]
+pub fn update_domain(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    web_path: Option<&str>,
+    php: Option<&str>,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::Domain, ControlError> {
+    hosting::validate_id(user_id)?;
+    let host = domains::normalize(host)?;
+    let current = store
+        .domain(&host)?
+        .filter(|domain| domain.user_id == user_id)
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    let web_path = match web_path {
+        Some(path) => domains::normalize_web_path(path)?,
+        None => current.web_path,
+    };
+    let php = match php {
+        Some(version) => {
+            hosting::validate_php(version)?;
+            version.to_string()
+        }
+        None => current.php,
+    };
+    store.update_domain(&host, user_id, &web_path, &php)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    let domain = store
+        .domain(&host)?
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    audit(store, actor, user_id, "domain.update", &host, now)?;
     Ok(domain)
 }
 
@@ -406,6 +453,10 @@ pub struct CronJobFields<'a> {
     pub command: Option<&'a str>,
     /// Enabled flag, or `None` to keep/default true.
     pub enabled: Option<bool>,
+    /// Timeout seconds, or `None` to default/keep current.
+    pub timeout_seconds: Option<u32>,
+    /// Memory MiB, or `None` to default/keep current.
+    pub memory_mb: Option<u32>,
 }
 
 /// Add a validated cron job and queue the user's crontab rewrite.
@@ -424,7 +475,21 @@ pub fn add_cron_job(
     let schedule = cron::validate_schedule(fields.schedule.unwrap_or(""))?;
     let command = cron::validate_command(fields.command.unwrap_or(""))?;
     let enabled = fields.enabled.unwrap_or(true);
-    let job = store.add_cron_job(user_id, &schedule, &command, enabled, now)?;
+    let timeout_seconds = cron::validate_timeout(
+        fields
+            .timeout_seconds
+            .unwrap_or(cron::DEFAULT_TIMEOUT_SECONDS),
+    )?;
+    let memory_mb = cron::validate_memory(fields.memory_mb.unwrap_or(cron::DEFAULT_MEMORY_MB))?;
+    let job = store.add_cron_job(
+        user_id,
+        &schedule,
+        &command,
+        enabled,
+        timeout_seconds,
+        memory_mb,
+        now,
+    )?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(store, actor, user_id, "cron.add", &job.id.to_string(), now)?;
     Ok(job)
@@ -453,8 +518,20 @@ pub fn update_cron_job(
         None => current.command,
     };
     let enabled = fields.enabled.unwrap_or(current.enabled);
+    let timeout_seconds =
+        cron::validate_timeout(fields.timeout_seconds.unwrap_or(current.timeout_seconds))?;
+    let memory_mb = cron::validate_memory(fields.memory_mb.unwrap_or(current.memory_mb))?;
     let job = store
-        .update_cron_job(user_id, job_id, &schedule, &command, enabled, now)?
+        .update_cron_job(
+            user_id,
+            job_id,
+            &schedule,
+            &command,
+            enabled,
+            timeout_seconds,
+            memory_mb,
+            now,
+        )?
         .ok_or(ControlError::MissingCron(job_id))?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(

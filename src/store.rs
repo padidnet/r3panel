@@ -24,7 +24,8 @@ const SCHEMA_V6: &str = include_str!("../migrations/0006.sql");
 const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
 const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
 const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
+const SCHEMA_VERSION: i64 = 10;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub struct Domain {
     pub user_id: i64,
     /// Web root relative to the user's home, for example `public_html`.
     pub web_path: String,
+    /// PHP version used by this domain's FPM pool.
+    pub php: String,
     /// Public DNS TXT token.
     pub token: String,
     /// `pending`, `verified` or `failing`; advisory only, the map trusts root.
@@ -132,6 +135,10 @@ pub struct CronJob {
     pub command: String,
     /// Disabled jobs are retained in SQLite but not written to the crontab.
     pub enabled: bool,
+    /// Wall-clock timeout in seconds; zero disables the timeout.
+    pub timeout_seconds: u32,
+    /// Virtual-memory limit in MiB; zero disables the limit.
+    pub memory_mb: u32,
     /// When the job was created.
     pub created_at: i64,
     /// When the job was last changed.
@@ -219,6 +226,7 @@ impl Store {
         if version == 0 {
             // New databases start directly at the current consolidated schema.
             self.conn.execute_batch(SCHEMA_V9)?;
+            self.conn.execute_batch(SCHEMA_V10)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -251,6 +259,10 @@ impl Store {
         }
         if version == 8 {
             self.conn.execute_batch(SCHEMA_V9)?;
+            version = 9;
+        }
+        if version == 9 {
+            self.conn.execute_batch(SCHEMA_V10)?;
         }
         self.schema_version()
     }
@@ -432,15 +444,16 @@ impl Store {
         host: &str,
         user_id: i64,
         web_path: &str,
+        php: &str,
         token: &str,
     ) -> Result<(), StoreError> {
         if self.user(user_id)?.is_none() {
             return Err(StoreError::NotFound(user_id));
         }
         let inserted = self.conn.execute(
-            "INSERT INTO domains (host, user_id, web_path, verify_token)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![host, user_id, web_path, token],
+            "INSERT INTO domains (host, user_id, web_path, php, verify_token)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![host, user_id, web_path, php, token],
         );
         match inserted {
             Ok(_) => Ok(()),
@@ -492,7 +505,7 @@ impl Store {
     /// Every hostname binding, ordered by host.
     pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT host, user_id, web_path, verify_token, verify_status,
+            "SELECT host, user_id, web_path, php, verify_token, verify_status,
                     verified_at, checked_at, failed_at
                FROM domains ORDER BY host",
         )?;
@@ -509,13 +522,29 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT host, user_id, web_path, verify_token, verify_status,
+                "SELECT host, user_id, web_path, php, verify_token, verify_status,
                         verified_at, checked_at, failed_at
                    FROM domains WHERE host = ?1",
                 params![host],
                 row_to_domain,
             )
             .optional()?)
+    }
+
+    /// Update a domain's web path and PHP version.
+    pub fn update_domain(
+        &mut self,
+        host: &str,
+        user_id: i64,
+        web_path: &str,
+        php: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE domains SET web_path = ?1, php = ?2
+              WHERE host = ?3 AND user_id = ?4",
+            params![web_path, php, host, user_id],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Record a successful verification for display purposes.
@@ -732,7 +761,8 @@ impl Store {
     /// All cron jobs for a user, ordered by id.
     pub fn cron_jobs(&self, user_id: i64) -> Result<Vec<CronJob>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, user_id, schedule, command, enabled, created_at, updated_at
+            "SELECT id, user_id, schedule, command, enabled, timeout_seconds,
+                    memory_mb, created_at, updated_at
                FROM cron_jobs WHERE user_id = ?1 ORDER BY id",
         )?;
         let rows = statement.query_map(params![user_id], row_to_cron)?;
@@ -748,7 +778,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, user_id, schedule, command, enabled, created_at, updated_at
+                "SELECT id, user_id, schedule, command, enabled, timeout_seconds,
+                        memory_mb, created_at, updated_at
                    FROM cron_jobs WHERE user_id = ?1 AND id = ?2",
                 params![user_id, job_id],
                 row_to_cron,
@@ -756,6 +787,7 @@ impl Store {
             .optional()?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Add a validated cron job.
     pub fn add_cron_job(
         &mut self,
@@ -763,21 +795,34 @@ impl Store {
         schedule: &str,
         command: &str,
         enabled: bool,
+        timeout_seconds: u32,
+        memory_mb: u32,
         now: i64,
     ) -> Result<CronJob, StoreError> {
         if self.user(user_id)?.is_none() {
             return Err(StoreError::NotFound(user_id));
         }
         self.conn.execute(
-            "INSERT INTO cron_jobs (user_id, schedule, command, enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![user_id, schedule, command, enabled as i64, now],
+            "INSERT INTO cron_jobs
+                 (user_id, schedule, command, enabled, timeout_seconds, memory_mb,
+                  created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                user_id,
+                schedule,
+                command,
+                enabled as i64,
+                timeout_seconds as i64,
+                memory_mb as i64,
+                now
+            ],
         )?;
         let id = self.conn.last_insert_rowid();
         self.cron_job(user_id, id)?
             .ok_or(StoreError::NotFound(user_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// Update a user's cron job, returning the updated row.
     pub fn update_cron_job(
         &mut self,
@@ -786,13 +831,25 @@ impl Store {
         schedule: &str,
         command: &str,
         enabled: bool,
+        timeout_seconds: u32,
+        memory_mb: u32,
         now: i64,
     ) -> Result<Option<CronJob>, StoreError> {
         let changed = self.conn.execute(
             "UPDATE cron_jobs
-                SET schedule = ?1, command = ?2, enabled = ?3, updated_at = ?4
-              WHERE id = ?5 AND user_id = ?6",
-            params![schedule, command, enabled as i64, now, job_id, user_id],
+                SET schedule = ?1, command = ?2, enabled = ?3,
+                    timeout_seconds = ?4, memory_mb = ?5, updated_at = ?6
+              WHERE id = ?7 AND user_id = ?8",
+            params![
+                schedule,
+                command,
+                enabled as i64,
+                timeout_seconds as i64,
+                memory_mb as i64,
+                now,
+                job_id,
+                user_id
+            ],
         )?;
         if changed == 0 {
             return Ok(None);
@@ -831,11 +888,12 @@ fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
         host: row.get(0)?,
         user_id: row.get(1)?,
         web_path: row.get(2)?,
-        token: row.get(3)?,
-        status: row.get(4)?,
-        verified_at: row.get(5)?,
-        checked_at: row.get(6)?,
-        failed_at: row.get(7)?,
+        php: row.get(3)?,
+        token: row.get(4)?,
+        status: row.get(5)?,
+        verified_at: row.get(6)?,
+        checked_at: row.get(7)?,
+        failed_at: row.get(8)?,
     })
 }
 
@@ -867,8 +925,10 @@ fn row_to_cron(row: &Row<'_>) -> rusqlite::Result<CronJob> {
         schedule: row.get(2)?,
         command: row.get(3)?,
         enabled: row.get::<_, i64>(4)? != 0,
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
+        timeout_seconds: row.get::<_, i64>(5)? as u32,
+        memory_mb: row.get::<_, i64>(6)? as u32,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
     })
 }
 

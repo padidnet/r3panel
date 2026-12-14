@@ -12,14 +12,15 @@ fn fixture(name: &str) -> Fixture {
     fs::create_dir_all(root.join("state")).unwrap();
     fs::create_dir_all(root.join("run")).unwrap();
     fs::create_dir_all(root.join("homes")).unwrap();
-    fs::create_dir_all(root.join("pools")).unwrap();
+    fs::create_dir_all(root.join("pools/8.2")).unwrap();
+    fs::create_dir_all(root.join("pools/8.5")).unwrap();
     fs::create_dir_all(root.join("nginx")).unwrap();
     fs::create_dir_all(root.join("keys")).unwrap();
     let config = config::Config {
         state_dir: root.join("state"),
         run_dir: root.join("run"),
         user_root: root.join("homes"),
-        php_pool_dir: root.join("pools").display().to_string(),
+        php_pool_dir: root.join("pools/{version}").display().to_string(),
         nginx_map: root.join("nginx/tenants.map"),
         authorized_keys_dir: root.join("keys"),
         sshd_config: root.join("nginx/sshd.conf"),
@@ -105,7 +106,7 @@ fn starting_user_is_provisioned_and_marked_running() {
         .any(|line| line.contains("crontab -u r3panel_30000 -")));
     assert!(!runner.log.iter().any(|line| line.contains("r3panel-cron@")));
     assert!(queue::pending(&fixture.config.run_dir).unwrap().is_empty());
-    assert!(fixture.root.join("pools/r3panel_30000.conf").exists());
+    assert!(fixture.root.join("pools/8.2/r3panel_30000.conf").exists());
     assert!(names::ready(&fixture.config.run_dir, user.id).exists());
     assert!(names::home(&fixture.config.user_root, user.id)
         .join("public_html")
@@ -142,12 +143,12 @@ fn provision_syncs_keys_databases_and_crontab() {
     fixture.store.add_user_database(user.id, "shop", 1).unwrap();
     fixture
         .store
-        .add_cron_job(user.id, "*/5 * * * *", "php cron.php", true, 1)
+        .add_cron_job(user.id, "*/5 * * * *", "php cron.php", true, 60, 128, 1)
         .unwrap();
     // A disabled job must not be written into the crontab.
     fixture
         .store
-        .add_cron_job(user.id, "0 3 * * *", "php nightly.php", false, 1)
+        .add_cron_job(user.id, "0 3 * * *", "php nightly.php", false, 60, 128, 1)
         .unwrap();
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, user.id)).unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
@@ -172,8 +173,21 @@ fn provision_syncs_keys_databases_and_crontab() {
         .iter()
         .find(|line| line.starts_with("crontab -u r3panel_30000 -"))
         .unwrap();
-    assert!(crontab_line.contains("*/5 * * * * php cron.php"));
-    assert!(crontab_line.contains("date") || !crontab_line.contains("nightly.php"));
+    let wrapper = names::run_dir(&fixture.config.run_dir, user.id).join("cron/1");
+    assert!(crontab_line.contains("*/5 * * * * /bin/sh"));
+    assert!(crontab_line.contains(&wrapper.display().to_string()));
+    assert!(!crontab_line.contains("nightly.php"));
+    let script = fs::read_to_string(wrapper).unwrap();
+    assert!(script.contains("ulimit -v 131072"));
+    assert!(script.contains("timeout"));
+    assert!(script.contains("php cron.php"));
+    assert!(script.contains(&format!(
+        "{}/logs/cron/1.log",
+        names::home(&fixture.config.user_root, user.id).display()
+    )));
+    assert!(names::home(&fixture.config.user_root, user.id)
+        .join("logs/cron")
+        .is_dir());
 }
 
 #[test]
@@ -182,7 +196,7 @@ fn invalid_stored_cron_job_fails_provisioning() {
     let user = add(&mut fixture, hosting::State::Starting);
     fixture
         .store
-        .add_cron_job(user.id, "bogus schedule", "echo x", true, 1)
+        .add_cron_job(user.id, "bogus schedule", "echo x", true, 60, 128, 1)
         .unwrap();
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, user.id)).unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
@@ -231,7 +245,7 @@ fn stopped_user_keeps_file_services_and_clears_crontab() {
         .unwrap();
     fixture
         .store
-        .add_cron_job(user.id, "* * * * *", "echo x", true, 1)
+        .add_cron_job(user.id, "* * * * *", "echo x", true, 60, 128, 1)
         .unwrap();
     let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, user.id);
     fs::write(&key_file, format!("{public_key}\n")).unwrap();
@@ -331,7 +345,7 @@ fn dns_verification_routes_a_host_to_its_web_path() {
     let token = "a".repeat(64);
     fixture
         .store
-        .add_domain("shop.example.com", user.id, "sites/shop", &token)
+        .add_domain("shop.example.com", user.id, "sites/shop", "8.2", &token)
         .unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();
@@ -353,7 +367,13 @@ fn unverified_or_forged_domains_are_not_routed() {
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, user.id)).unwrap();
     fixture
         .store
-        .add_domain("fake.example.com", user.id, "public_html", &"b".repeat(64))
+        .add_domain(
+            "fake.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"b".repeat(64),
+        )
         .unwrap();
     fixture.store.mark_verified("fake.example.com", 1).unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
@@ -434,7 +454,7 @@ fn stale_verification_is_refreshed() {
     let token = "c".repeat(64);
     fixture
         .store
-        .add_domain("shop.example.com", user.id, "public_html", &token)
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
         .unwrap();
     fixture.store.mark_verified("shop.example.com", 0).unwrap();
     seed_verified(&fixture, &user, "shop.example.com", &token, 0);
@@ -463,7 +483,7 @@ fn failed_revalidation_keeps_routing_within_grace() {
     let token = "d".repeat(64);
     fixture
         .store
-        .add_domain("shop.example.com", user.id, "public_html", &token)
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
         .unwrap();
     fixture.store.mark_verified("shop.example.com", 0).unwrap();
     seed_verified(&fixture, &user, "shop.example.com", &token, 0);
@@ -499,7 +519,7 @@ fn failed_revalidation_revokes_after_grace() {
     let token = "e".repeat(64);
     fixture
         .store
-        .add_domain("shop.example.com", user.id, "public_html", &token)
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
         .unwrap();
     fixture.store.mark_verified("shop.example.com", 0).unwrap();
     seed_verified(&fixture, &user, "shop.example.com", &token, 0);
@@ -637,4 +657,107 @@ fn existing_user_must_match_the_hosting_identity() {
 fn directory_must_be_root_owned_and_not_group_writable() {
     assert!(trusted_directory(Path::new("/"), true).is_ok());
     assert!(trusted_directory(Path::new("/tmp"), true).is_err());
+}
+
+#[test]
+fn boot_recreates_runtime_dirs_and_ready_without_full_provision() {
+    let mut fx = fixture("boot");
+    let user = add(&mut fx, hosting::State::Running);
+    fs::create_dir_all(names::home(&fx.config.user_root, user.id)).unwrap();
+    let mut runner = Runner::mock();
+    boot(&fx.config, &fx.store, &mut runner).unwrap();
+    assert!(names::run_dir(&fx.config.run_dir, user.id).is_dir());
+    assert!(names::files_backend_dir(&fx.config.run_dir, user.id).is_dir());
+    assert!(names::ready(&fx.config.run_dir, user.id).exists());
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("crontab -u r3panel_30000 -")));
+}
+
+#[test]
+fn boot_skips_stopped_users() {
+    let mut fx = fixture("boot-stopped");
+    let stopped = add(&mut fx, hosting::State::Stopped);
+    fs::create_dir_all(names::run_dir(&fx.config.run_dir, stopped.id)).unwrap();
+    let mut runner = Runner::mock();
+    boot(&fx.config, &fx.store, &mut runner).unwrap();
+    assert!(!names::ready(&fx.config.run_dir, stopped.id).exists());
+}
+
+#[test]
+fn custom_web_path_directories_are_created_and_symlinks_rejected() {
+    let mut fixture = fixture("web-paths");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fixture
+        .store
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "sites/blog/public",
+            "8.2",
+            &"a".repeat(64),
+        )
+        .unwrap();
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, user.id)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let home = names::home(&fixture.config.user_root, user.id);
+    assert!(home.join("sites/blog/public").is_dir());
+    assert!(home.join("logs/cron").is_dir());
+
+    // A symlinked path component is refused rather than followed.
+    let target = fixture.root.join("outside");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("keep"), b"untouched").unwrap();
+    std::os::unix::fs::symlink(&target, home.join("evil")).unwrap();
+    fixture
+        .store
+        .add_domain(
+            "evil.example.com",
+            user.id,
+            "evil/sub",
+            "8.2",
+            &"b".repeat(64),
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert_eq!(fixture.store.user(user.id).unwrap().unwrap().state, "error");
+    assert!(!target.join("sub").exists());
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"untouched");
+}
+
+#[test]
+fn per_domain_php_versions_get_separate_pools_and_map_sockets() {
+    let mut fixture = fixture("domain-php");
+    let user = add(&mut fixture, hosting::State::Starting);
+    let token = "f".repeat(64);
+    fixture
+        .store
+        .add_domain("a.example.com", user.id, "public_html", "8.2", &token)
+        .unwrap();
+    fixture
+        .store
+        .add_domain("b.example.com", user.id, "php85", "8.5", &token)
+        .unwrap();
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, user.id)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.mock_output = Some(("dig".to_string(), format!("\"r3panel-verify={token}\"")));
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert!(fixture.root.join("pools/8.2/r3panel_30000.conf").exists());
+    assert!(fixture.root.join("pools/8.5/r3panel_30000.conf").exists());
+    let pool85 = fs::read_to_string(fixture.root.join("pools/8.5/r3panel_30000.conf")).unwrap();
+    assert!(pool85.contains(&format!(
+        "listen = {}/30000/web-8.5.sock",
+        fixture.config.run_dir.display()
+    )));
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("a.example.com unix:/"));
+    assert!(map.contains("web.sock;"));
+    assert!(map.contains("b.example.com unix:/"));
+    assert!(map.contains("web-8.5.sock;"));
 }

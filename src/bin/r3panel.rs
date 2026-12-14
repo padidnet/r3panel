@@ -34,8 +34,10 @@ Commands:
   serve                           run the unix-socket JSON API
   user add|password|list|disable|enable|start|stop|delete|rename ...
                                   manage hosting users; passwords are read from stdin
-  domain add <user-id> <host> [--web-path PATH]
+  domain add <user-id> <host> [--web-path PATH] [--php V]
                                   bind a hostname to a user's relative web path
+  domain update <user-id> <host> [--web-path PATH] [--php V]
+                                  change a domain's web path or PHP version
   domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
@@ -528,6 +530,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let id = parse_id(args.get(1).ok_or("domain add needs a user id")?)?;
             let host = args.get(2).ok_or("domain add needs a host")?;
             let mut web_path = None;
+            let mut php = None;
             let mut index = 3;
             while index < args.len() {
                 match args[index].as_str() {
@@ -535,6 +538,14 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                         web_path = Some(
                             args.get(index + 1)
                                 .ok_or("--web-path needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    "--php" => {
+                        php = Some(
+                            args.get(index + 1)
+                                .ok_or("--php needs a value")?
                                 .as_str(),
                         );
                         index += 2;
@@ -548,6 +559,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 id,
                 host,
                 web_path,
+                php,
                 None,
                 now()?,
             )?;
@@ -555,8 +567,8 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::domain(&domain));
             } else {
                 println!(
-                    "domain {} -> user {} web_path={} ({})",
-                    domain.host, id, domain.web_path, domain.status
+                    "domain {} -> user {} web_path={} php={} ({})",
+                    domain.host, id, domain.web_path, domain.php, domain.status
                 );
                 if domain.status != "verified" {
                     println!(
@@ -566,6 +578,53 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     );
                     println!("  then: r3panel domain verify {}", domain.host);
                 }
+            }
+            Ok(())
+        }
+        Some("update") => {
+            let id = parse_id(args.get(1).ok_or("domain update needs a user id")?)?;
+            let host = args.get(2).ok_or("domain update needs a host")?;
+            let mut web_path = None;
+            let mut php = None;
+            let mut index = 3;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--web-path" => {
+                        web_path = Some(
+                            args.get(index + 1)
+                                .ok_or("--web-path needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    "--php" => {
+                        php = Some(
+                            args.get(index + 1)
+                                .ok_or("--php needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown option `{other}`").into()),
+                }
+            }
+            let domain = control::update_domain(
+                &mut store,
+                &config,
+                id,
+                host,
+                web_path,
+                php,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::domain(&domain));
+            } else {
+                println!(
+                    "domain {} user={} web_path={} php={}",
+                    domain.host, domain.user_id, domain.web_path, domain.php
+                );
             }
             Ok(())
         }
@@ -598,23 +657,23 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 for domain in domains {
                     match domain.status.as_str() {
                         "verified" => println!(
-                            "{} user={} web_path={} verified",
-                            domain.host, domain.user_id, domain.web_path
+                            "{} user={} web_path={} php={} verified",
+                            domain.host, domain.user_id, domain.web_path, domain.php
                         ),
                         "failing" => println!(
-                            "{} user={} web_path={} failing (routing continues during grace)",
-                            domain.host, domain.user_id, domain.web_path
+                            "{} user={} web_path={} php={} failing (routing continues during grace)",
+                            domain.host, domain.user_id, domain.web_path, domain.php
                         ),
                         _ => println!(
-                            "{} user={} web_path={} pending token={}",
-                            domain.host, domain.user_id, domain.web_path, domain.token
+                            "{} user={} web_path={} php={} pending token={}",
+                            domain.host, domain.user_id, domain.web_path, domain.php, domain.token
                         ),
                     }
                 }
             }
             Ok(())
         }
-        _ => Err("usage: domain add <user-id> <host> [--web-path PATH] | domain verify <host> | domain remove <host> | domain list".into()),
+        _ => Err("usage: domain add <user-id> <host> [--web-path PATH] [--php V] | domain update <user-id> <host> [--web-path PATH] [--php V] | domain verify <host> | domain remove <host> | domain list".into()),
     }
 }
 
@@ -775,8 +834,14 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             } else {
                 for job in jobs {
                     println!(
-                        "{} {} enabled={} schedule='{}' command={}",
-                        job.id, job.user_id, job.enabled, job.schedule, job.command
+                        "{} {} enabled={} timeout={}s memory={}MiB schedule='{}' command={}",
+                        job.id,
+                        job.user_id,
+                        job.enabled,
+                        job.timeout_seconds,
+                        job.memory_mb,
+                        job.schedule,
+                        job.command
                     );
                 }
             }
@@ -784,8 +849,32 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("add") => {
             let id = parse_id(args.get(1).ok_or("cron add needs a user id")?)?;
-            let schedule = args.get(2).ok_or("cron add needs a quoted schedule")?;
-            let parts: Vec<&str> = args.iter().skip(3).map(|arg| arg.as_str()).collect();
+            let mut index = 2;
+            let mut timeout_seconds = None;
+            let mut memory_mb = None;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--timeout" => {
+                        timeout_seconds = Some(
+                            args.get(index + 1)
+                                .ok_or("--timeout needs seconds")?
+                                .parse()?,
+                        );
+                        index += 2;
+                    }
+                    "--memory-mb" => {
+                        memory_mb = Some(
+                            args.get(index + 1)
+                                .ok_or("--memory-mb needs MiB")?
+                                .parse()?,
+                        );
+                        index += 2;
+                    }
+                    _ => break,
+                }
+            }
+            let schedule = args.get(index).ok_or("cron add needs a quoted schedule")?;
+            let parts: Vec<&str> = args.iter().skip(index + 1).map(|arg| arg.as_str()).collect();
             if parts.is_empty() {
                 return Err("cron add needs a command".into());
             }
@@ -798,6 +887,8 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     schedule: Some(schedule),
                     command: Some(&command),
                     enabled: Some(true),
+                    timeout_seconds,
+                    memory_mb,
                 },
                 None,
                 now()?,
@@ -806,8 +897,14 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::cron_job(&job));
             } else {
                 println!(
-                    "cron {} user={} enabled={} schedule='{}' command={}",
-                    job.id, job.user_id, job.enabled, job.schedule, job.command
+                    "cron {} user={} enabled={} timeout={}s memory={}MiB schedule='{}' command={}",
+                    job.id,
+                    job.user_id,
+                    job.enabled,
+                    job.timeout_seconds,
+                    job.memory_mb,
+                    job.schedule,
+                    job.command
                 );
             }
             Ok(())
@@ -849,6 +946,8 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     schedule: None,
                     command: None,
                     enabled: Some(action == "enable"),
+                    timeout_seconds: None,
+                    memory_mb: None,
                 },
                 None,
                 now()?,
@@ -860,7 +959,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: cron list <user-id> | cron add <user-id> '<schedule>' <command...> | cron remove <user-id> <job-id> | cron enable|disable <user-id> <job-id>".into()),
+        _ => Err("usage: cron list <user-id> | cron add <user-id> [--timeout S] [--memory-mb N] '<schedule>' <command...> | cron remove <user-id> <job-id> | cron enable|disable <user-id> <job-id>".into()),
     }
 }
 

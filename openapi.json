@@ -8,7 +8,7 @@
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 9,
+  "x-r3panel-schema-version": 10,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -1147,6 +1147,66 @@
             "$ref": "#/components/responses/NotFound"
           }
         }
+      },
+      "patch": {
+        "operationId": "updateUserDomain",
+        "summary": "Update a domain's web path or PHP version",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "web_path": {
+                    "type": "string"
+                  },
+                  "php": {
+                    "type": "string",
+                    "enum": [
+                      "8.2",
+                      "8.5"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
       }
     },
     "/v1/users/{user_id}/domains/{host}/verify": {
@@ -1603,6 +1663,7 @@
           "host",
           "user_id",
           "web_path",
+          "php",
           "status",
           "verify_token",
           "txt_name",
@@ -1617,6 +1678,13 @@
           },
           "web_path": {
             "type": "string"
+          },
+          "php": {
+            "type": "string",
+            "enum": [
+              "8.2",
+              "8.5"
+            ]
           },
           "status": {
             "type": "string",
@@ -1662,6 +1730,14 @@
           "web_path": {
             "type": "string",
             "default": "public_html"
+          },
+          "php": {
+            "type": "string",
+            "enum": [
+              "8.2",
+              "8.5"
+            ],
+            "description": "Domain PHP version; defaults to the user default PHP."
           }
         }
       },
@@ -1780,7 +1856,10 @@
           "command",
           "enabled",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "timeout_seconds",
+          "memory_mb",
+          "log_file"
         ],
         "properties": {
           "id": {
@@ -1803,6 +1882,17 @@
           },
           "updated_at": {
             "type": "integer"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memory_mb": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "log_file": {
+            "type": "string"
           }
         }
       },
@@ -1822,6 +1912,14 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memory_mb": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -1837,6 +1935,14 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "memory_mb": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },

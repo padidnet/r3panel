@@ -34,6 +34,21 @@ pub fn socket(run: &Path, id: i64) -> PathBuf {
     run_dir(run, id).join("web.sock")
 }
 
+/// Sockets for a PHP version: `web.sock` for the user's default PHP, else
+/// `web-<version>.sock`.
+pub fn php_socket(run: &Path, id: i64, php: &str) -> PathBuf {
+    run_dir(run, id).join(format!("web-{php}.sock"))
+}
+
+/// Socket selected for a domain's PHP version relative to the user default.
+pub fn domain_socket(run: &Path, id: i64, domain_php: &str, user_php: &str) -> PathBuf {
+    if domain_php == user_php {
+        socket(run, id)
+    } else {
+        php_socket(run, id, domain_php)
+    }
+}
+
 /// Public file-access socket: `<run>/<id>/files.sock`.
 pub fn files_socket(run: &Path, id: i64) -> PathBuf {
     run_dir(run, id).join("files.sock")
@@ -102,6 +117,18 @@ mod tests {
         assert_eq!(
             files_socket(Path::new("/run/r3panel"), 30000),
             PathBuf::from("/run/r3panel/30000/files.sock")
+        );
+        assert_eq!(
+            php_socket(Path::new("/run/r3panel"), 30000, "8.5"),
+            PathBuf::from("/run/r3panel/30000/web-8.5.sock")
+        );
+        assert_eq!(
+            domain_socket(Path::new("/run/r3panel"), 30000, "8.2", "8.2"),
+            PathBuf::from("/run/r3panel/30000/web.sock")
+        );
+        assert_eq!(
+            domain_socket(Path::new("/run/r3panel"), 30000, "8.5", "8.2"),
+            PathBuf::from("/run/r3panel/30000/web-8.5.sock")
         );
         assert_eq!(
             files_backend_socket(Path::new("/run/r3panel"), 30000),

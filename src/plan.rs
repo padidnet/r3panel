@@ -109,13 +109,13 @@ fn sshd_path(path: &Path) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// php-fpm pool configuration for a user.
-pub fn pool_config(tenant: &User, config: &Config) -> String {
-    let user = names::unix_user(tenant.id);
-    let socket = names::socket(&config.run_dir, tenant.id)
+/// php-fpm pool configuration for one PHP version of a user.
+pub fn pool_config(account: &User, php: &str, config: &Config) -> String {
+    let user = names::unix_user(account.id);
+    let socket = names::domain_socket(&config.run_dir, account.id, php, &account.php)
         .display()
         .to_string();
-    let root = names::home(&config.user_root, tenant.id)
+    let root = names::home(&config.user_root, account.id)
         .display()
         .to_string();
     let extension = if config.php_extension_dir.is_empty() {
@@ -261,13 +261,13 @@ mod tests {
 
     #[test]
     fn pool_locks_security_sensitive_php_directives() {
-        let pool = pool_config(&tenant(30_000), &config());
+        let pool = pool_config(&tenant(30_000), "8.2", &config());
         assert!(pool.contains("php_admin_value[disable_functions] = exec,"));
         assert!(pool.contains("php_admin_value[auto_prepend_file] =\n"));
         assert!(!pool.contains("php_admin_value[extension_dir]"));
         let mut with_ext = config();
         with_ext.php_extension_dir = "/usr/lib/php/20220829".to_string();
-        let pool = pool_config(&tenant(30_000), &with_ext);
+        let pool = pool_config(&tenant(30_000), "8.2", &with_ext);
         assert!(pool.contains("php_admin_value[extension_dir] = /usr/lib/php/20220829"));
     }
 
@@ -275,7 +275,7 @@ mod tests {
     fn pool_config_ignores_a_tampered_user_root() {
         let mut tenant = tenant(30_000);
         tenant.root = "/etc".to_string();
-        let pool = pool_config(&tenant, &config());
+        let pool = pool_config(&tenant, "8.2", &config());
         assert!(pool.contains("chdir = /srv/r3panel/30000"));
         assert!(pool.contains("open_basedir] = /srv/r3panel/30000:"));
         assert!(!pool.contains("chdir = /etc"));
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn pool_config_points_at_the_tenant_socket_and_root() {
-        let pool = pool_config(&tenant(30000), &config());
+        let pool = pool_config(&tenant(30000), "8.2", &config());
         assert!(pool.contains("user = r3panel_30000"));
         assert!(pool.contains("listen = /run/r3panel/30000/web.sock"));
         assert!(pool.contains("listen.group = r3panel-web"));
@@ -355,5 +355,12 @@ mod tests {
         bad.user_root = PathBuf::from("/srv/r3panel");
         bad.authorized_keys_dir = PathBuf::from("/etc/%u");
         assert!(sshd_config(&[30_000], &bad).is_err());
+    }
+
+    #[test]
+    fn pool_config_uses_version_specific_socket_for_other_php() {
+        let pool = pool_config(&tenant(30000), "8.5", &config());
+        assert!(pool.contains("listen = /run/r3panel/30000/web-8.5.sock"));
+        assert!(pool.contains("user = r3panel_30000"));
     }
 }

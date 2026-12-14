@@ -87,12 +87,15 @@ per-user crontab, root-owned SSH authorized keys, sshd Match configuration, and
 always-on Dufs/socket units. Users get SFTP over OpenSSH `internal-sftp` (full
 home, parent chroot), a Dufs web file manager/WebDAV endpoint (session cookie
 or Basic credentials checked by the panel API), custom-named databases, and
-real crontabs through the standard cron daemon. Stopping a user disables web
-and cron but leaves SFTP, Dufs and databases available. Domains bind a host to
-`user_id + web_path`, are routed only after DNS TXT verification in a root-only
-proof store, and map to `/srv/r3panel/<id>/<web_path>`. Adminer is served
-root-owned through the user's PHP-FPM pool with a passwordless wrapper that
-pins the login to `r3panel_<id>`.
+real crontabs through the standard cron daemon with per-job timeout/memory
+limits and output logs. Stopping a user disables web and cron but leaves SFTP,
+Dufs and databases available. Domains bind a host to `user_id + web_path + php`,
+are routed only after DNS TXT verification in a root-only proof store, and map
+to `/srv/r3panel/<id>/<web_path>` with per-PHP-version FPM pools. Custom web
+paths are created by the helper safely. `r3panel-helper boot` restores volatile
+runtime directories, readiness and cron wrappers before php-fpm/nginx start.
+Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
+wrapper that pins the login to `r3panel_<id>`.
 
 The nginx map generator and the static site block
 ([`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf)) are in

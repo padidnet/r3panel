@@ -61,6 +61,7 @@ src/auth.rs	fn	verify_password	1
 src/config.rs	const	DEFAULT_PATH	1
 src/config.rs	enum	ConfigError	1
 src/config.rs	field	authorized_keys_dir	1
+src/config.rs	field	cron_timeout_bin	1
 src/config.rs	field	crontab_bin	1
 src/config.rs	field	db_charset	1
 src/config.rs	field	db_collation	1
@@ -99,7 +100,9 @@ src/control.rs	enum	ControlError	1
 src/control.rs	enum	UserAction	1
 src/control.rs	field	command	1
 src/control.rs	field	enabled	1
+src/control.rs	field	memory_mb	1
 src/control.rs	field	schedule	1
+src/control.rs	field	timeout_seconds	1
 src/control.rs	fn	add_cron_job	1
 src/control.rs	fn	add_user_database	1
 src/control.rs	fn	add_user_key	1
@@ -111,6 +114,7 @@ src/control.rs	fn	remove_cron_job	1
 src/control.rs	fn	remove_user_key	1
 src/control.rs	fn	rename_user	1
 src/control.rs	fn	update_cron_job	1
+src/control.rs	fn	update_domain	1
 src/control.rs	fn	user_action	1
 src/control.rs	fn	verify_domain	1
 src/control.rs	struct	CronJobFields	1
@@ -131,16 +135,25 @@ src/control.rs	variant	ControlError::Store	1
 src/control.rs	variant	UserAction::Delete	1
 src/control.rs	variant	UserAction::Start	1
 src/control.rs	variant	UserAction::Stop	1
+src/cron.rs	const	DEFAULT_MEMORY_MB	1
+src/cron.rs	const	DEFAULT_TIMEOUT_SECONDS	1
 src/cron.rs	const	MAX_COMMAND	1
+src/cron.rs	const	MAX_MEMORY_MB	1
 src/cron.rs	const	MAX_SCHEDULE	1
+src/cron.rs	const	MAX_TIMEOUT_SECONDS	1
 src/cron.rs	enum	CronError	1
 src/cron.rs	fn	crontab_command	1
 src/cron.rs	fn	render_crontab	1
+src/cron.rs	fn	render_job_script	1
+src/cron.rs	fn	shell_quote	1
 src/cron.rs	fn	validate_command	1
+src/cron.rs	fn	validate_memory	1
 src/cron.rs	fn	validate_schedule	1
+src/cron.rs	fn	validate_timeout	1
 src/cron.rs	variant	CronError::Control	1
 src/cron.rs	variant	CronError::Empty	1
 src/cron.rs	variant	CronError::FieldCount	1
+src/cron.rs	variant	CronError::Limit	1
 src/cron.rs	variant	CronError::Schedule	1
 src/cron.rs	variant	CronError::TooLong	1
 src/databases.rs	const	MAX_NAME	1
@@ -266,6 +279,7 @@ src/map.rs	fn	render_checked	1
 src/map.rs	fn	write	1
 src/map.rs	variant	MapError::Host	1
 src/map.rs	variant	MapError::Id	1
+src/map.rs	variant	MapError::Socket	1
 src/map.rs	variant	MapError::WebPath	1
 src/modes.rs	const	DATABASE_MODE	1
 src/modes.rs	field	created	1
@@ -284,6 +298,7 @@ src/names.rs	const	WEB_GROUP	1
 src/names.rs	fn	authorized_keys_file	1
 src/names.rs	fn	database	1
 src/names.rs	fn	database_user	1
+src/names.rs	fn	domain_socket	1
 src/names.rs	fn	dufs_service	1
 src/names.rs	fn	files_backend_dir	1
 src/names.rs	fn	files_backend_socket	1
@@ -291,6 +306,7 @@ src/names.rs	fn	files_proxy_service	1
 src/names.rs	fn	files_socket	1
 src/names.rs	fn	files_socket_unit	1
 src/names.rs	fn	home	1
+src/names.rs	fn	php_socket	1
 src/names.rs	fn	ready	1
 src/names.rs	fn	run_dir	1
 src/names.rs	fn	socket	1

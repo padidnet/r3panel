@@ -306,6 +306,7 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn domains_follow_user_scope_and_web_path() {
     let mut fixture = fixture("domains");
     add_user(&mut fixture.app, "admin", "correct horse battery", "root");
@@ -327,6 +328,7 @@ fn domains_follow_user_scope_and_web_path() {
     let domain = value(&added);
     assert_eq!(domain["host"], json!("shop.example.com"));
     assert_eq!(domain["web_path"], json!("sites/shop/public"));
+    assert_eq!(domain["php"], json!("8.2"));
     assert_eq!(domain["user_id"], json!(alice.id));
 
     let default_path = app.handle(authed(
@@ -338,6 +340,48 @@ fn domains_follow_user_scope_and_web_path() {
     ));
     assert_eq!(default_path.status, 201);
     assert_eq!(value(&default_path)["web_path"], json!("public_html"));
+    assert_eq!(value(&default_path)["php"], json!("8.2"));
+    let php_domain = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/domains", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"host":"php85.example.com","web_path":"sites/php85","php":"8.5"}"#),
+    ));
+    assert_eq!(php_domain.status, 201, "{}", php_domain.body);
+    assert_eq!(value(&php_domain)["php"], json!("8.5"));
+    let updated_domain = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"php":"8.2","web_path":"sites/moved"}"#),
+    ));
+    assert_eq!(updated_domain.status, 200, "{}", updated_domain.body);
+    assert_eq!(value(&updated_domain)["php"], json!("8.2"));
+    assert_eq!(value(&updated_domain)["web_path"], json!("sites/moved"));
+    assert_eq!(
+        app.handle(authed(
+            "PATCH",
+            &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"php":"9.9"}"#),
+        ))
+        .status,
+        400
+    );
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            None,
+        ))
+        .status,
+        200
+    );
 
     let bad_path = app.handle(authed(
         "POST",
@@ -617,6 +661,12 @@ fn keys_databases_and_cron_are_managed_per_user() {
     let job_value = value(&job);
     let job_id = job_value["id"].as_i64().unwrap();
     assert_eq!(job_value["schedule"], json!("*/5 * * * *"));
+    assert_eq!(job_value["timeout_seconds"], json!(3600));
+    assert_eq!(job_value["memory_mb"], json!(512));
+    assert_eq!(
+        job_value["log_file"],
+        json!(format!("logs/cron/{job_id}.log"))
+    );
     for body in [
         r#"{"schedule":"bad","command":"echo x"}"#,
         r#"{"schedule":"* * * * *","command":"echo a\necho b"}"#,
@@ -649,11 +699,24 @@ fn keys_databases_and_cron_are_managed_per_user() {
         &format!("/v1/users/{}/cron/{job_id}", alice.id),
         &alice_cookie,
         &alice_csrf,
-        Some(r#"{"enabled":false,"schedule":"0 3 * * *"}"#),
+        Some(r#"{"enabled":false,"schedule":"0 3 * * *","timeout_seconds":120,"memory_mb":256}"#),
     ));
     assert_eq!(updated.status, 200, "{}", updated.body);
     assert_eq!(value(&updated)["enabled"], json!(false));
     assert_eq!(value(&updated)["schedule"], json!("0 3 * * *"));
+    assert_eq!(value(&updated)["timeout_seconds"], json!(120));
+    assert_eq!(value(&updated)["memory_mb"], json!(256));
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/cron", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"schedule":"* * * * *","command":"echo x","memory_mb":99999999}"#),
+        ))
+        .status,
+        400
+    );
     let removed_job = app.handle(authed(
         "DELETE",
         &format!("/v1/users/{}/cron/{job_id}", alice.id),

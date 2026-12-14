@@ -361,7 +361,16 @@ impl App {
         require_csrf(&auth, request)?;
         self.user_target(&auth, id)?;
         let body = object(request)?;
-        only(&body, &["schedule", "command", "enabled"])?;
+        only(
+            &body,
+            &[
+                "schedule",
+                "command",
+                "enabled",
+                "timeout_seconds",
+                "memory_mb",
+            ],
+        )?;
         let schedule = field_str(&body, "schedule")?;
         let command = field_str(&body, "command")?;
         let enabled = match body.get("enabled") {
@@ -370,6 +379,8 @@ impl App {
                 .ok_or_else(|| ApiError::bad("`enabled` must be a boolean"))?,
             None => true,
         };
+        let timeout_seconds = optional_u32(&body, "timeout_seconds")?;
+        let memory_mb = optional_u32(&body, "memory_mb")?;
         let job = control::add_cron_job(
             &mut self.store,
             &self.config,
@@ -378,6 +389,8 @@ impl App {
                 schedule: Some(schedule),
                 command: Some(command),
                 enabled: Some(enabled),
+                timeout_seconds,
+                memory_mb,
             },
             Some(auth.user.id),
             now(),
@@ -398,10 +411,19 @@ impl App {
         self.user_target(&auth, id)?;
         let job_id = parse_positive_id(job_id)?;
         let body = object(request)?;
-        only(&body, &["schedule", "command", "enabled"])?;
+        only(
+            &body,
+            &[
+                "schedule",
+                "command",
+                "enabled",
+                "timeout_seconds",
+                "memory_mb",
+            ],
+        )?;
         if body.is_empty() {
             return Err(ApiError::bad(
-                "provide at least one of `schedule`, `command` or `enabled`",
+                "provide at least one of `schedule`, `command`, `enabled`, `timeout_seconds` or `memory_mb`",
             ));
         }
         let schedule = match body.get("schedule") {
@@ -420,6 +442,8 @@ impl App {
             ),
             None => None,
         };
+        let timeout_seconds = optional_u32(&body, "timeout_seconds")?;
+        let memory_mb = optional_u32(&body, "memory_mb")?;
         let job = control::update_cron_job(
             &mut self.store,
             &self.config,
@@ -429,6 +453,8 @@ impl App {
                 schedule,
                 command,
                 enabled,
+                timeout_seconds,
+                memory_mb,
             },
             Some(auth.user.id),
             now(),
@@ -505,10 +531,14 @@ impl App {
         require_csrf(&auth, request)?;
         self.user_target(&auth, id)?;
         let body = object(request)?;
-        only(&body, &["host", "web_path"])?;
+        only(&body, &["host", "web_path", "php"])?;
         let host = field_str(&body, "host")?;
         let web_path = match body.get("web_path") {
             Some(value) => Some(field_str_value(value, "web_path")?),
+            None => None,
+        };
+        let php = match body.get("php") {
+            Some(value) => Some(field_str_value(value, "php")?),
             None => None,
         };
         let domain = control::create_domain(
@@ -517,11 +547,49 @@ impl App {
             id,
             host,
             web_path,
+            php,
             Some(auth.user.id),
             now(),
         )
         .map_err(map_control)?;
         Ok(super::Response::json(201, present::domain(&domain)))
+    }
+
+    pub(super) fn update_user_domain(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        host: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        let domain = self.owned_domain(&auth, id, host)?;
+        let body = object(request)?;
+        only(&body, &["web_path", "php"])?;
+        if body.is_empty() {
+            return Err(ApiError::bad("provide `web_path` or `php`"));
+        }
+        let web_path = match body.get("web_path") {
+            Some(value) => Some(field_str_value(value, "web_path")?),
+            None => None,
+        };
+        let php = match body.get("php") {
+            Some(value) => Some(field_str_value(value, "php")?),
+            None => None,
+        };
+        let domain = control::update_domain(
+            &mut self.store,
+            &self.config,
+            id,
+            &domain.host,
+            web_path,
+            php,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(200, present::domain(&domain)))
     }
 
     pub(super) fn verify_user_domain(
@@ -595,4 +663,21 @@ fn parse_positive_id(value: &str) -> Result<i64, ApiError> {
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(ApiError::not_found)
+}
+
+fn optional_u32(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Result<Option<u32>, ApiError> {
+    match object.get(name) {
+        Some(value) => {
+            let number = value
+                .as_u64()
+                .ok_or_else(|| ApiError::bad(format!("`{name}` must be a non-negative integer")))?;
+            u32::try_from(number)
+                .map(Some)
+                .map_err(|_| ApiError::bad(format!("`{name}` is too large")))
+        }
+        None => Ok(None),
+    }
 }

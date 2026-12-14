@@ -32,8 +32,9 @@ const USAGE: &str = "\
 r3panel-helper <command>
 
 Commands:
-  reconcile   converge tenants named in the queue, then purge expired ones
-  purge       remove tenants whose retention period expired
+  boot        recreate per-user runtime directories/readiness before nginx/fpm
+  reconcile   converge users named in the queue, then purge expired ones
+  purge       remove users whose retention period expired
   version     print the version
 
 Options:
@@ -87,6 +88,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let mut runner = Runner::root(&config.mysql_bin, &config.crontab_bin);
 
     match command.as_str() {
+        "boot" => boot(&config, &store, &mut runner),
         "reconcile" => reconcile(&config, &mut store, &mut runner),
         "purge" => purge(&config, &mut store, &mut runner),
         other => Err(format!("unknown command `{other}`")),
@@ -251,6 +253,28 @@ impl Runner {
     }
 }
 
+/// Recreate volatile per-user runtime state after boot (before php-fpm/nginx).
+fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> Result<(), String> {
+    let web_gid = if runner.is_mock() {
+        None
+    } else {
+        Some(runner.group_gid(names::WEB_GROUP)?)
+    };
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state != "running" {
+            continue;
+        }
+        derived_root(config, &user)?;
+        ensure_run_dir(config, &user, web_gid)?;
+        let home = Dir::open(&names::home(&config.user_root, user.id))?;
+        ensure_web_dirs(config, store, &user, &home, web_gid)?;
+        write_ready(config, &user)?;
+        // /run is volatile: recreate per-job cron wrappers and the crontab.
+        write_crontab(config, runner, store, &user)?;
+    }
+    Ok(())
+}
+
 /// Drain the queue, converge every requested tenant, then purge expired ones.
 fn reconcile(
     config: &config::Config,
@@ -297,11 +321,21 @@ fn converge(
         }
         "stopping" | "stopped" => {
             remove_ready(config, user)?;
-            remove_pool(config, runner, user)?;
+            remove_all_pools(config, runner, user.id)?;
+            let web_gid = if runner.is_mock() {
+                None
+            } else {
+                Some(runner.group_gid(names::WEB_GROUP)?)
+            };
+            let home_path = names::home(&config.user_root, user.id);
+            if home_path.is_dir() {
+                let home = Dir::open(&home_path)?;
+                ensure_web_dirs(config, store, user, &home, web_gid)?;
+            }
             write_authorized_keys(config, runner, store, user)?;
             runner.sql(&plan::database_account_sql(user.id))?;
             sync_databases(config, store, runner, user)?;
-            clear_crontab(runner, user.id)?;
+            clear_crontab(config, runner, user.id)?;
             if user.state == "stopping" {
                 let now = now();
                 audit(store, Some(user.id), "helper.stop", "", now)?;
@@ -358,13 +392,13 @@ fn provision(
     };
     remove_ready(config, user)?;
     ensure_user(runner, user, root)?;
-    ensure_tree(config, user, web_gid)?;
+    let home = ensure_tree(config, user, web_gid)?;
+    ensure_web_dirs(config, store, user, &home, web_gid)?;
     ensure_run_dir(config, user, web_gid)?;
     ensure_quota(config, runner, user, root)?;
     runner.sql(&plan::database_account_sql(user.id))?;
     sync_databases(config, store, runner, user)?;
-    write_pool(config, user)?;
-    validate_and_reload_fpm(config, runner, user)?;
+    sync_pools(config, store, runner, user)?;
     write_authorized_keys(config, runner, store, user)?;
     write_ready(config, user)?;
     write_crontab(config, runner, store, user)?;
@@ -470,7 +504,7 @@ fn ensure_tree(
     config: &config::Config,
     user: &store::User,
     web_gid: Option<u32>,
-) -> Result<(), String> {
+) -> Result<Dir, String> {
     let anchor = Dir::open(&config.user_root)?;
     let home_owner = web_gid.map(|gid| (user.id as u32, gid));
     let home_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
@@ -478,6 +512,52 @@ fn ensure_tree(
     let own_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
     home.ensure_child("tmp", 0o700, own_owner)?;
     home.ensure_child("public_html", home_mode, home_owner)?;
+    let logs = home.ensure_child("logs", 0o700, own_owner)?;
+    logs.ensure_child("cron", 0o700, own_owner)?;
+    Ok(home)
+}
+
+fn ensure_web_dirs(
+    _config: &config::Config,
+    store: &store::Store,
+    user: &store::User,
+    home: &Dir,
+    web_gid: Option<u32>,
+) -> Result<(), String> {
+    let owner = web_gid.map(|gid| (user.id as u32, gid));
+    let mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
+    for domain in store
+        .domains()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|domain| domain.user_id == user.id)
+    {
+        let path = domains::normalize_web_path(&domain.web_path)
+            .map_err(|error| format!("domain {}: {error}", domain.host))?;
+        ensure_relative_dir(home, &path, mode, owner)
+            .map_err(|error| format!("domain {} web_path {path}: {error}", domain.host))?;
+    }
+    Ok(())
+}
+
+fn ensure_relative_dir(
+    home: &Dir,
+    path: &str,
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> Result<(), String> {
+    let components: Vec<&str> = path.split('/').collect();
+    if components.is_empty() || components.iter().any(|part| part.is_empty()) {
+        return Err("empty path component".to_string());
+    }
+    let mut current: Option<Dir> = None;
+    for component in components {
+        let child = match current.as_ref() {
+            Some(parent) => parent.ensure_child(component, mode, owner)?,
+            None => home.ensure_child(component, mode, owner)?,
+        };
+        current = Some(child);
+    }
     Ok(())
 }
 
@@ -524,20 +604,69 @@ fn ensure_quota(
     Ok(())
 }
 
-fn write_pool(config: &config::Config, user: &store::User) -> Result<(), String> {
-    let path = plan::pool_path(config, &user.php, user.id);
+fn write_pool(config: &config::Config, user: &store::User, php: &str) -> Result<bool, String> {
+    let path = plan::pool_path(config, php, user.id);
+    let content = plan::pool_config(user, php, config);
+    if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+        return Ok(false);
+    }
     let directory = path.parent().ok_or("pool path has no parent")?;
     if !directory.is_dir() {
         return Err(format!("pool directory {} is missing", directory.display()));
     }
     trusted_directory(directory, !cfg!(test))?;
-    let content = plan::pool_config(user, config);
     let temporary = path.with_extension("conf.tmp");
     fs::write(&temporary, content.as_bytes())
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(true)
+}
+
+fn sync_pools(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<(), String> {
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    let mut changed = Vec::new();
+    for php in hosting::PHP_VERSIONS {
+        let wanted = php == user.php
+            || domains
+                .iter()
+                .any(|domain| domain.user_id == user.id && domain.php == php);
+        let path = plan::pool_path(config, php, user.id);
+        if wanted {
+            if write_pool(config, user, php)? {
+                changed.push(php);
+            }
+        } else if path.exists() {
+            trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            changed.push(php);
+        }
+    }
+    for php in changed {
+        validate_and_reload_fpm(config, runner, php)?;
+    }
+    Ok(())
+}
+
+fn remove_all_pools(
+    config: &config::Config,
+    runner: &mut Runner,
+    user_id: i64,
+) -> Result<(), String> {
+    for php in hosting::PHP_VERSIONS {
+        let path = plan::pool_path(config, php, user_id);
+        if path.exists() {
+            trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            validate_and_reload_fpm(config, runner, php)?;
+        }
+    }
     Ok(())
 }
 
@@ -562,10 +691,10 @@ fn trusted_directory(directory: &Path, strict: bool) -> Result<(), String> {
 fn validate_and_reload_fpm(
     config: &config::Config,
     runner: &mut Runner,
-    user: &store::User,
+    php: &str,
 ) -> Result<(), String> {
-    let binary = config.php_fpm_bin.replace("{version}", &user.php);
-    let service = config.php_fpm_service.replace("{version}", &user.php);
+    let binary = config.php_fpm_bin.replace("{version}", php);
+    let service = config.php_fpm_service.replace("{version}", php);
     runner.exec(&binary, &["-t".into()])?;
     runner.exec("systemctl", &["reload".into(), service])
 }
@@ -730,11 +859,27 @@ fn sync_map(
         config.nginx_map.parent().ok_or("map path has no parent")?,
         !cfg!(test),
     )?;
+    let users: std::collections::HashMap<i64, store::User> = store
+        .users()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|user| (user.id, user))
+        .collect();
     let mut rows = Vec::new();
     for domain in store.domains().map_err(|error| error.to_string())? {
         if let Some(entry) = verified.get(&domain.host)? {
             if entry.tenant_id == domain.user_id && entry.token == domain.token {
-                rows.push((domain.host, domain.user_id, domain.web_path.clone()));
+                let Some(owner) = users.get(&domain.user_id) else {
+                    continue;
+                };
+                let socket =
+                    names::domain_socket(&config.run_dir, domain.user_id, &domain.php, &owner.php);
+                rows.push((
+                    domain.host,
+                    domain.user_id,
+                    domain.web_path.clone(),
+                    socket.display().to_string(),
+                ));
             }
         }
     }
@@ -772,7 +917,11 @@ fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
     run.remove_tree(&id.to_string())
 }
 
-fn clear_crontab(runner: &mut Runner, user_id: i64) -> Result<(), String> {
+fn clear_crontab(config: &config::Config, runner: &mut Runner, user_id: i64) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_in_child(&user_id.to_string(), "cron")
+        .map(|_| ())
+        .ok();
     let content = cron::render_crontab(&[]);
     runner.crontab(&names::unix_user(user_id), &content)
 }
@@ -783,7 +932,19 @@ fn write_crontab(
     store: &store::Store,
     user: &store::User,
 ) -> Result<(), String> {
-    let _ = config;
+    let home = Dir::open(&names::home(&config.user_root, user.id))?;
+    let own_owner = if runner.is_mock() {
+        None
+    } else {
+        Some((user.id as u32, user.id as u32))
+    };
+    let logs = home.ensure_child("logs", 0o700, own_owner)?;
+    let _log_dir = logs.ensure_child("cron", 0o700, own_owner)?;
+    let run = Dir::open(&config.run_dir)?;
+    let dir = run.child(&user.id.to_string())?;
+    dir.remove_tree("cron")?;
+    let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    let cron_dir = dir.ensure_child("cron", 0o711, root_owner)?;
     let mut lines = Vec::new();
     for job in store
         .cron_jobs(user.id)
@@ -796,7 +957,30 @@ fn write_crontab(
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
         let command = cron::validate_command(&job.command)
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
-        lines.push((schedule, command));
+        let timeout = cron::validate_timeout(job.timeout_seconds)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        let memory = cron::validate_memory(job.memory_mb)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        let log_path = names::home(&config.user_root, user.id)
+            .join("logs/cron")
+            .join(format!("{}.log", job.id))
+            .display()
+            .to_string();
+        let script = cron::render_job_script(
+            job.id,
+            &command,
+            &log_path,
+            &config.cron_timeout_bin,
+            timeout,
+            memory,
+        );
+        cron_dir.write(&job.id.to_string(), script.as_bytes(), 0o644, root_owner)?;
+        let wrapper = names::run_dir(&config.run_dir, user.id)
+            .join("cron")
+            .join(job.id.to_string())
+            .display()
+            .to_string();
+        lines.push((schedule, format!("/bin/sh {}", cron::shell_quote(&wrapper))));
     }
     let content = cron::render_crontab(&lines);
     runner.crontab(&names::unix_user(user.id), &content)
@@ -957,20 +1141,6 @@ fn disable_files(runner: &mut Runner, id: i64) {
     );
 }
 
-fn remove_pool(
-    config: &config::Config,
-    runner: &mut Runner,
-    user: &store::User,
-) -> Result<(), String> {
-    let pool = plan::pool_path(config, &user.php, user.id);
-    if pool.exists() {
-        trusted_directory(pool.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
-        fs::remove_file(&pool).map_err(|error| format!("{}: {error}", pool.display()))?;
-        validate_and_reload_fpm(config, runner, user)?;
-    }
-    Ok(())
-}
-
 fn delete(
     config: &config::Config,
     store: &mut store::Store,
@@ -982,7 +1152,7 @@ fn delete(
     disable_files(runner, user.id);
     remove_authorized_keys(config, user.id)?;
 
-    remove_pool(config, runner, user)?;
+    remove_all_pools(config, runner, user.id)?;
 
     let database_rows = store
         .user_databases(user.id)
