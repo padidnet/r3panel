@@ -189,7 +189,7 @@ that tenant's database. That is the isolation boundary.
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
-| Root helper follows panel/tenant symlinks | critical | derived tenant roots; no-follow `openat2` writes; non-writable `0510` runtime dirs; tampered-root/symlink regression tests |
+| Root helper follows panel/tenant symlinks | critical | derived tenant roots; no-follow `openat2` writes/removals; non-writable `0510` runtime dirs; tampered-root/symlink regression tests |
 | Cross-tenant hostname binding by a compromised panel | medium | DNS TXT proof checked by the helper, stored root-only; panel status cannot route |
 | DNS spoofing of the verification record | low | standard DNS trust; verification is one-shot until periodic re-checks land |
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |

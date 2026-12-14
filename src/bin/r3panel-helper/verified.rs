@@ -45,13 +45,21 @@ impl Verified {
         // Tests run as the developer user; production runs as root and must
         // never trust a panel-writable directory.
         if !cfg!(test) {
-            let metadata =
-                fs::metadata(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-            if metadata.uid() != 0 || metadata.permissions().mode() & 0o077 != 0 {
+            let metadata = fs::symlink_metadata(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?;
+            if !metadata.file_type().is_dir()
+                || metadata.uid() != 0
+                || metadata.permissions().mode() & 0o077 != 0
+            {
                 return Err(format!(
                     "{} must be root-owned with mode 0700",
                     parent.display()
                 ));
+            }
+        }
+        if let Ok(metadata) = fs::symlink_metadata(path) {
+            if !metadata.file_type().is_file() {
+                return Err(format!("{} must be a regular file", path.display()));
             }
         }
         let conn =
@@ -191,6 +199,17 @@ mod tests {
             std::env::temp_dir().join(format!("r3panel-verified-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir.join("verified.db")
+    }
+
+    #[test]
+    fn store_rejects_symlink_database() {
+        let path = temp("symlink");
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        let real = parent.join("real.db");
+        fs::write(&real, b"").unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert!(Verified::open(&path).is_err());
     }
 
     #[test]

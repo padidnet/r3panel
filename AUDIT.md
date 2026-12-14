@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.42`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.43`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -134,7 +134,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-013 | 2026-12-13 | A verified host kept routing forever after its DNS record changed | medium | 30-day re-validation with a 24-hour grace; sustained failure revokes | revalidation tests; rehearsal `rr.test` |
 | F-014 | 2026-12-13 | Wildcard map keys were ignored because nginx needs `hostnames;` | medium | generated maps include `hostnames;`; exact-over-wildcard and apex behaviour verified | `map::tests::wildcard_and_idn_rows_render`; rehearsal `*.wild.test` |
 | F-015 | 2026-12-14 | Root helper trusted `tenants.root` from panel-writable SQLite | critical | helper derives root from `tenant_root/id`; mismatch rejected | `tampered_tenant_root_is_rejected_without_touching_it` |
-| F-016 | 2026-12-14 | Root helper followed symlinks in panel/tenant-writable runtime and tree paths | critical | anchored `openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS`; `0510` runtime dirs | `symlinked_run_directory_is_rejected`, `ready_and_cron_symlinks_are_rejected`, `symlinked_tenant_tmp_is_rejected` |
+| F-016 | 2026-12-14 | Root helper followed symlinks in panel/tenant-writable runtime and tree paths, including removal | critical | anchored `openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS`; anchored recursive removal; `0510` runtime dirs | `symlinked_run_directory_is_rejected`, `ready_and_cron_symlinks_are_rejected`, `symlinked_tenant_tmp_is_rejected`, `remove_tree_does_not_follow_nested_or_top_level_symlinks` |
 | F-017 | 2026-12-14 | Existing Unix account could have the wrong uid/gid | high | `ensure_user` parses `getent passwd` and fails on mismatch | `existing_user_must_match_the_tenant_identity` |
 | F-018 | 2026-12-14 | Pool directory could be panel-writable | medium | root-owned, non-group/other-writable pool directory check plus symlink-safe anchor writes | `pool_directory_must_be_root_owned_and_not_group_writable` |
 

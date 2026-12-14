@@ -1,7 +1,8 @@
 # Deployment
 
-r3panel expects a host with systemd, nginx, php-fpm, MariaDB and filesystem
-project quotas. Debian 12/13 are the reference platforms.
+r3panel expects a Linux 5.6+ host (`openat2` for the helper's no-follow path
+operations), systemd, nginx, php-fpm, MariaDB and filesystem project quotas.
+Debian 12/13 are the reference platforms.
 
 ## 1. Host prerequisites
 

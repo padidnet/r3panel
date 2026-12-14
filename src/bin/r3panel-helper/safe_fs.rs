@@ -10,7 +10,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{
-    fchmod, fchown, mkdirat, open, openat2, unlinkat, AtFlags, Gid, Mode, OFlags, ResolveFlags, Uid,
+    fchmod, fchown, mkdirat, open, openat2, unlinkat, AtFlags, FileType, Gid, Mode, OFlags, RawDir,
+    ResolveFlags, Uid, CWD,
 };
 use rustix::io::Errno;
 
@@ -104,6 +105,64 @@ impl Dir {
             Err(error) => Err(format!("{child}: {error}")),
         }
     }
+
+    /// Remove a child directory recursively without following symlinks.
+    ///
+    /// A missing child is success. A child symlink or regular file is unlinked
+    /// without being dereferenced.
+    pub fn remove_tree(&self, name: &str) -> Result<(), String> {
+        match openat2(&self.fd, name, OPEN_DIR, Mode::empty(), RESOLVE) {
+            Ok(fd) => {
+                let child = Dir { fd };
+                child.remove_contents()?;
+                unlinkat(&self.fd, name, AtFlags::REMOVEDIR)
+                    .map_err(|error| format!("{name}: {error}"))
+            }
+            Err(Errno::NOENT) => Ok(()),
+            Err(Errno::LOOP) | Err(Errno::NOTDIR) => self.remove_file(name),
+            Err(error) => Err(format!("{name}: {error}")),
+        }
+    }
+
+    fn remove_contents(&self) -> Result<(), String> {
+        let mut buffer = vec![std::mem::MaybeUninit::uninit(); 8192];
+        let mut entries = RawDir::new(&self.fd, buffer.as_mut_slice());
+        while let Some(entry) = entries.next() {
+            let entry = entry.map_err(|error| format!("readdir: {error}"))?;
+            let name = entry.file_name();
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            match entry.file_type() {
+                FileType::Directory | FileType::Unknown => {
+                    match openat2(&self.fd, name, OPEN_DIR, Mode::empty(), RESOLVE) {
+                        Ok(fd) => {
+                            let child = Dir { fd };
+                            child.remove_contents()?;
+                            unlinkat(&self.fd, name, AtFlags::REMOVEDIR)
+                                .map_err(|error| format!("{name:?}: {error}"))?;
+                        }
+                        Err(_) => {
+                            unlinkat(&self.fd, name, AtFlags::empty())
+                                .map_err(|error| format!("{name:?}: {error}"))?;
+                        }
+                    }
+                }
+                _ => {
+                    unlinkat(&self.fd, name, AtFlags::empty())
+                        .map_err(|error| format!("{name:?}: {error}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fail early on kernels without `openat2` (Linux < 5.6).
+pub fn require_supported() -> Result<(), String> {
+    openat2(CWD, ".", OPEN_DIR, Mode::empty(), RESOLVE)
+        .map(|_| ())
+        .map_err(|error| format!("helper requires Linux 5.6+ (openat2): {error}"))
 }
 
 fn apply<Fd: AsFd>(fd: Fd, mode: u32, owner: Option<(u32, u32)>) -> Result<(), String> {
@@ -148,6 +207,32 @@ mod tests {
         symlink(root.join("nested"), root.join("nested-link")).unwrap();
         assert!(anchor.remove_in_child("nested-link", "ready").is_err());
         assert_eq!(std::fs::read(&ready).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn remove_tree_does_not_follow_nested_or_top_level_symlinks() {
+        let root = temp("remove-tree");
+        let anchor = Dir::open(&root).unwrap();
+        let tree = anchor.ensure_child("30000", 0o750, None).unwrap();
+        tree.ensure_child("nested", 0o750, None).unwrap();
+        tree.write("nested/file", b"x", 0o600, None).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        symlink(&outside, root.join("30000/nested-link")).unwrap();
+        anchor.remove_tree("30000").unwrap();
+        assert!(!root.join("30000").exists());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+
+        symlink(&outside, root.join("top-link")).unwrap();
+        anchor.remove_tree("top-link").unwrap();
+        assert!(!root.join("top-link").exists());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn openat2_is_available() {
+        require_supported().unwrap();
     }
 
     #[test]

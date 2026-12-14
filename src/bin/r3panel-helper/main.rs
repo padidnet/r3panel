@@ -77,6 +77,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
 
+    safe_fs::require_supported()?;
     let config = config::Config::load(&config_path).map_err(|error| error.to_string())?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database).map_err(|error| error.to_string())?;
@@ -640,11 +641,8 @@ fn remove_ready(config: &config::Config, tenant: &store::Tenant) -> Result<(), S
 }
 
 fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
-    let path = names::run_dir(&config.run_dir, id);
-    if path.exists() {
-        fs::remove_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
-    Ok(())
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_tree(&id.to_string())
 }
 
 fn write_cron_wrapper(
