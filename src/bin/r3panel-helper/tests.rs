@@ -33,6 +33,18 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
+fn audit_actions(fixture: &Fixture) -> Vec<(String, Option<i64>)> {
+    let connection = rusqlite::Connection::open(fixture.config.state_dir.join("state.db")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT action, user_id FROM audit ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+}
+
 fn add(fixture: &mut Fixture, state: tenants::State) -> store::Tenant {
     let tenant = fixture
         .store
@@ -74,6 +86,9 @@ fn starting_tenant_is_provisioned_and_marked_running() {
     assert!(names::run_dir(&fixture.config.run_dir, tenant.id)
         .join("cron")
         .exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, user)| action == "helper.provision" && user.is_none()));
 }
 
 #[test]
@@ -97,6 +112,9 @@ fn deleting_moves_the_tree_and_marks_deleted() {
         .join(".trash")
         .join(tenant.id.to_string())
         .exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "helper.delete"));
 }
 
 #[test]
@@ -118,6 +136,9 @@ fn dns_verification_routes_a_host() {
     assert_eq!(domain.status, "verified");
     let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
     assert!(map.contains("shop.example.com"));
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "domain.verified"));
 }
 
 #[test]
@@ -160,6 +181,9 @@ fn purge_removes_expired_rows_and_trash() {
     purge(&fixture.config, &mut fixture.store, &mut runner).unwrap();
     assert!(fixture.store.tenant(tenant.id).unwrap().is_none());
     assert!(!trash.exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "helper.purge"));
 }
 
 #[test]
@@ -182,6 +206,9 @@ fn stopping_removes_the_pool_and_disables_the_timer() {
     assert!(!pool.exists());
     assert!(!names::ready(&fixture.config.run_dir, tenant.id).exists());
     assert!(runner.log.iter().any(|line| line.contains("disable --now")));
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "helper.stop"));
 }
 
 fn seed_verified(fixture: &Fixture, tenant: &store::Tenant, host: &str, token: &str, at: i64) {
@@ -281,6 +308,15 @@ fn failed_revalidation_revokes_after_grace() {
             .status,
         "pending"
     );
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "domain.revoked"));
+}
+
+#[test]
+fn shell_quote_escapes_single_quotes_and_spaces() {
+    assert_eq!(shell_quote("/srv/a b"), "'/srv/a b'");
+    assert_eq!(shell_quote("a'b"), "'a'\\''b'");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.43`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.44`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -49,6 +49,7 @@ without a test is a finding, not a note.
 | I18 | Non-root users see only assigned tenants | `api.rs` `authorize_tenant`; `accounts.rs` `can_access`, `tenant_ids` | `api::tests::tenant_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_tenant_scope` |
 | I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_tenant` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
 | I20 | Throttle counters are aggregate-only; JSON is root-only | `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
+| I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_tenant_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_and_disables_the_timer`, `purge_removes_expired_rows_and_trash`; API audit paths |
 
 ## Trust boundaries
 

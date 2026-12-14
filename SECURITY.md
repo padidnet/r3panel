@@ -127,7 +127,8 @@ Residual risks, accepted for now:
 The panel cannot author a php-fpm pool (a root master would trust it), cannot
 modify unit templates, and cannot write outside its own state directory. It
 writes tenant intent to SQLite; only the root helper writes the nginx `map`
-include. Panel state uses fixed modes (`0750` state, `0751` runtime, `0700`
+include. State-changing API and helper actions record audit rows; helper rows
+use a NULL actor because they run as the system/root helper. Panel state uses fixed modes (`0750` state, `0751` runtime, `0700`
 queue, `0600` database), enforced by `init` and `doctor --fix`.
 
 ## Database identity

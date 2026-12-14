@@ -254,8 +254,10 @@ fn converge(
             remove_ready(config, tenant)?;
             remove_pool(config, runner, tenant)?;
             if tenant.state == "stopping" {
+                let now = now();
+                audit(store, Some(tenant.id), "helper.stop", "", now)?;
                 store
-                    .set_state(tenant.id, tenants::State::Stopped, now())
+                    .set_state(tenant.id, tenants::State::Stopped, now)
                     .map_err(|error| error.to_string())?;
             }
             Ok(true)
@@ -279,6 +281,18 @@ fn derived_root(config: &config::Config, tenant: &store::Tenant) -> Result<PathB
         ));
     }
     Ok(root)
+}
+
+fn audit(
+    store: &mut store::Store,
+    tenant_id: Option<i64>,
+    action: &str,
+    detail: &str,
+    now: i64,
+) -> Result<(), String> {
+    store
+        .audit(None, tenant_id, action, detail, now)
+        .map_err(|error| error.to_string())
 }
 
 fn provision(
@@ -315,8 +329,10 @@ fn provision(
             names::cron_timer(tenant.id),
         ],
     )?;
+    let now = now();
+    audit(store, Some(tenant.id), "helper.provision", "", now)?;
     store
-        .set_state(tenant.id, tenants::State::Running, now())
+        .set_state(tenant.id, tenants::State::Running, now)
         .map_err(|error| error.to_string())
 }
 
@@ -539,6 +555,15 @@ fn verify_domains(
                     }
                 }
                 if txt_record_matches(config, runner, &domain) {
+                    if domain.status != "verified" {
+                        audit(
+                            store,
+                            Some(domain.tenant_id),
+                            "domain.verified",
+                            &domain.host,
+                            now,
+                        )?;
+                    }
                     verified.upsert_success(&domain.host, domain.tenant_id, &domain.token, now)?;
                     store
                         .mark_verified(&domain.host, now)
@@ -547,6 +572,13 @@ fn verify_domains(
                     let failed_at = verified.mark_failure(&domain.host, now)?;
                     let elapsed = now.saturating_sub(failed_at);
                     if elapsed >= grace_secs {
+                        audit(
+                            store,
+                            Some(domain.tenant_id),
+                            "domain.revoked",
+                            &domain.host,
+                            now,
+                        )?;
                         verified.remove(&domain.host)?;
                         store
                             .mark_checked(&domain.host, now)
@@ -556,6 +588,15 @@ fn verify_domains(
                             domain.host
                         );
                     } else {
+                        if domain.status != "failing" {
+                            audit(
+                                store,
+                                Some(domain.tenant_id),
+                                "domain.failing",
+                                &domain.host,
+                                now,
+                            )?;
+                        }
                         store
                             .mark_failing(&domain.host, now)
                             .map_err(|error| error.to_string())?;
@@ -568,6 +609,13 @@ fn verify_domains(
                 }
                 continue;
             }
+            audit(
+                store,
+                Some(domain.tenant_id),
+                "domain.revoked",
+                &domain.host,
+                now,
+            )?;
             verified.remove(&domain.host)?;
         }
 
@@ -577,6 +625,15 @@ fn verify_domains(
             }
         }
         if txt_record_matches(config, runner, &domain) {
+            if domain.status != "verified" {
+                audit(
+                    store,
+                    Some(domain.tenant_id),
+                    "domain.verified",
+                    &domain.host,
+                    now,
+                )?;
+            }
             verified.upsert_success(&domain.host, domain.tenant_id, &domain.token, now)?;
             store
                 .mark_verified(&domain.host, now)
@@ -645,6 +702,10 @@ fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
     run.remove_tree(&id.to_string())
 }
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn write_cron_wrapper(
     config: &config::Config,
     runner: &mut Runner,
@@ -653,10 +714,10 @@ fn write_cron_wrapper(
 ) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
     let dir = run.child(&tenant.id.to_string())?;
-    let php = config.php_cli_bin.replace("{version}", &tenant.php);
+    let cron = shell_quote(&format!("{}/cron.php", root.display()));
+    let php = shell_quote(&config.php_cli_bin.replace("{version}", &tenant.php));
     let script = format!(
-        "#!/bin/sh\nset -eu\n[ -f \"{root}/cron.php\" ] || exit 0\nexec {php} \"{root}/cron.php\"\n",
-        root = root.display()
+        "#!/bin/sh\nset -eu\ncron={cron}\n[ -f \"$cron\" ] || exit 0\nexec {php} \"$cron\"\n"
     );
     let owner = if runner.is_mock() {
         None
@@ -714,8 +775,10 @@ fn delete(
 
     runner.sql(&plan::database_drop_sql(tenant.id))?;
     remove_run_dir(config, tenant.id)?;
+    let now = now();
+    audit(store, Some(tenant.id), "helper.delete", "", now)?;
     store
-        .set_state(tenant.id, tenants::State::Deleted, now())
+        .set_state(tenant.id, tenants::State::Deleted, now)
         .map_err(|error| error.to_string())
 }
 
@@ -753,6 +816,8 @@ fn purge(
         {
             runner.exec("groupdel", std::slice::from_ref(&user))?;
         }
+        let now = now();
+        audit(store, Some(tenant.id), "helper.purge", "", now)?;
         store.remove(tenant.id).map_err(|error| error.to_string())?;
     }
     Ok(())
