@@ -121,8 +121,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or hosting packages, no plugin system, no multi-server orchestration,
-no Git-based deployment in v1, no public file CRUD API. Schema v9 is a breaking
-hosting-user model change from earlier RC databases.
+no Git-based deployment in v1, no public file CRUD API. Schema v9 was a breaking
+hosting-user model change from earlier RC databases; schema v10 adds per-domain
+PHP versions and cron job limits/logs. CI includes a real integration job running
+nginx, php-fpm, MariaDB, systemd, cron, Dufs and Adminer against the installed units.
 
 ## License
 
