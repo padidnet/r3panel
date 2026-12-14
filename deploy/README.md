@@ -345,9 +345,9 @@ printf '%s\n' "$NEW_PASSWORD" | r3panel user password alice
 ```
 
 The first root user is the API bootstrap. A normal user sees only assigned
-tenants. Tenant create, rename and delete are root-only through the API; panel
-accounts themselves are managed by the `r3panel user` CLI as `r3panel` on the
-host (root shell access).
+tenants. Tenant create, rename and delete are root-only through the API. Panel
+accounts can be managed both by the `r3panel user` CLI as `r3panel` on the host
+and by the root-only `/v1/users` endpoints.
 
 Expose the API from a **dedicated panel host** that terminates TLS. Do not add
 this location to the tenant site block:
@@ -394,6 +394,13 @@ Endpoints:
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
+| `POST` | `/v1/auth/password` | `{current_password,new_password}`; keeps this session, revokes the rest |
+| `GET` | `/v1/users` | root; list panel accounts |
+| `POST` | `/v1/users` | root; `{username,password,role?}` |
+| `GET` | `/v1/users/<username>` | root; account and tenant ids |
+| `PATCH` | `/v1/users/<username>` | root; exactly one of `password`, `role`, `disabled` |
+| `PUT` | `/v1/users/<username>/tenants/<id>` | root; assign tenant |
+| `DELETE` | `/v1/users/<username>/tenants/<id>` | root; revoke tenant |
 | `GET` | `/v1/tenants` | scoped to assignments |
 | `POST` | `/v1/tenants` | root; `Idempotency-Key` required |
 | `GET` | `/v1/tenants/<id>` | scoped |
@@ -407,8 +414,9 @@ Endpoints:
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures in fifteen minutes); sessions use a 12-hour idle and
-seven-day absolute limit, at most five per user; changing a password revokes
-that user's sessions. The cookie is
+seven-day absolute limit, at most five per user. Self-service password change
+re-checks the current password and keeps only the calling session; an
+administrator password reset revokes all of that user's sessions. The cookie is
 `__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
 be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
 Schema version 4 adds session deadlines and idempotency; any command migrates

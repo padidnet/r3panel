@@ -49,6 +49,8 @@ pub enum AccountError {
     UnknownTenant(i64),
     /// Refusing to disable the last enabled root.
     LastRoot,
+    /// The requested role is not `root` or `user`.
+    InvalidRole,
 }
 
 impl fmt::Display for AccountError {
@@ -59,6 +61,7 @@ impl fmt::Display for AccountError {
             Self::UnknownUser(name) => write!(f, "accounts: user `{name}` does not exist"),
             Self::UnknownTenant(id) => write!(f, "accounts: tenant {id} does not exist"),
             Self::LastRoot => write!(f, "accounts: refusing to disable the last root user"),
+            Self::InvalidRole => write!(f, "accounts: role must be `root` or `user`"),
         }
     }
 }
@@ -160,6 +163,31 @@ impl Store {
         )?;
         self.conn
             .execute("DELETE FROM sessions WHERE user_id = ?1", params![user.id])?;
+        Ok(())
+    }
+
+    /// Change a user's role, refusing to demote the last enabled root.
+    pub fn set_role(&mut self, username: &str, role: &str) -> Result<(), AccountError> {
+        if role != "root" && role != "user" {
+            return Err(AccountError::InvalidRole);
+        }
+        let Some((user, _)) = self.user_by_name(username)? else {
+            return Err(AccountError::UnknownUser(username.to_string()));
+        };
+        if user.role == "root" && role != "root" && !user.disabled {
+            let roots: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'root' AND disabled = 0",
+                [],
+                |row| row.get(0),
+            )?;
+            if roots <= 1 {
+                return Err(AccountError::LastRoot);
+            }
+        }
+        self.conn.execute(
+            "UPDATE users SET role = ?2 WHERE id = ?1",
+            params![user.id, role],
+        )?;
         Ok(())
     }
 
@@ -288,6 +316,28 @@ impl Store {
             params![user_id],
         )?;
         Ok(())
+    }
+
+    /// Replace a password while keeping one session (the caller's) alive.
+    /// Returns the number of other sessions revoked.
+    pub fn set_password_keep_session(
+        &mut self,
+        username: &str,
+        hash: &str,
+        keep: &[u8],
+    ) -> Result<usize, AccountError> {
+        let Some((user, _)) = self.user_by_name(username)? else {
+            return Err(AccountError::UnknownUser(username.to_string()));
+        };
+        self.conn.execute(
+            "UPDATE users SET password_hash = ?2 WHERE id = ?1",
+            params![user.id, hash],
+        )?;
+        let revoked = self.conn.execute(
+            "DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2",
+            params![user.id, keep],
+        )?;
+        Ok(revoked)
     }
 
     /// Look up a session by token hash.

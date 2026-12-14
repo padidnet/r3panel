@@ -59,6 +59,41 @@ fn the_last_root_cannot_be_disabled() {
 }
 
 #[test]
+fn role_changes_respect_the_last_root() {
+    let mut store = open("roles");
+    root(&mut store, "admin");
+    assert!(matches!(
+        store.set_role("admin", "user"),
+        Err(AccountError::LastRoot)
+    ));
+    assert!(matches!(
+        store.set_role("admin", "admin"),
+        Err(AccountError::InvalidRole)
+    ));
+    root(&mut store, "backup");
+    store.set_role("admin", "user").unwrap();
+    assert_eq!(store.user_by_name("admin").unwrap().unwrap().0.role, "user");
+}
+
+#[test]
+fn password_change_can_keep_one_session() {
+    let mut store = open("password-keep");
+    let user = store.create_user("alice", "old", "user", 1).unwrap();
+    for token in [[1; 32], [2; 32]] {
+        store
+            .create_session(user.id, &token, &[9; 32], 1, 100, 1000)
+            .unwrap();
+    }
+    let revoked = store
+        .set_password_keep_session("alice", "new", &[2; 32])
+        .unwrap();
+    assert_eq!(revoked, 1);
+    assert!(store.session(&[1; 32]).unwrap().is_none());
+    assert!(store.session(&[2; 32]).unwrap().is_some());
+    assert_eq!(store.user_by_name("alice").unwrap().unwrap().1, "new");
+}
+
+#[test]
 fn tenant_assignments_are_scoped() {
     let mut store = open("grants");
     let user = store.create_user("alice", "x", "user", 1).unwrap();

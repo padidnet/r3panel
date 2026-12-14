@@ -62,8 +62,9 @@ commands for automation; errors are emitted as `{"error": "..."}` on stderr when
 `r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;
 there is no TCP listener in the panel. Logins use argon2id, hashed 256-bit
 session tokens, a `__Host-` cookie and a per-session CSRF token. Tenant users
-see only their assigned tenants; `root` sees all. Production cookies are
-`Secure`, so the API must be reached over HTTPS.
+see only their assigned tenants and can change their own password; `root` sees
+all and manages users and assignments. Production cookies are `Secure`, so the
+API must be reached over HTTPS.
 
 `init` creates the panel directories and database, normalizes the modes of
 existing state, runtime, queue and tenant-root directories, and sets the

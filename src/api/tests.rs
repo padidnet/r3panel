@@ -257,6 +257,170 @@ fn domains_follow_tenant_scope() {
 }
 
 #[test]
+fn password_change_keeps_current_session_and_revokes_others() {
+    let mut fixture = fixture("password");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    let (first_cookie, first_csrf) = login(app, "admin", "correct horse battery");
+    let (second_cookie, _) = login(app, "admin", "correct horse battery");
+
+    let wrong = app.handle(authed(
+        "POST",
+        "/v1/auth/password",
+        &first_cookie,
+        &first_csrf,
+        Some(r#"{"current_password":"wrong","new_password":"new correct horse battery"}"#),
+    ));
+    assert_eq!(wrong.status, 400);
+    assert_eq!(value(&wrong)["code"], json!("invalid_password"));
+
+    let changed = app.handle(authed(
+        "POST",
+        "/v1/auth/password",
+        &first_cookie,
+        &first_csrf,
+        Some(
+            r#"{"current_password":"correct horse battery",
+                "new_password":"new correct horse battery"}"#,
+        ),
+    ));
+    assert_eq!(changed.status, 200, "{}", changed.body);
+    assert_eq!(value(&changed)["sessions_revoked"], json!(1));
+
+    assert_eq!(
+        app.handle(authed("GET", "/v1/auth/me", &first_cookie, "", None))
+            .status,
+        200
+    );
+    assert_eq!(
+        app.handle(authed("GET", "/v1/auth/me", &second_cookie, "", None))
+            .status,
+        401
+    );
+    assert_eq!(
+        app.handle(request(
+            "POST",
+            "/v1/auth/login",
+            Some(r#"{"username":"admin","password":"correct horse battery"}"#),
+        ))
+        .status,
+        401
+    );
+    login(app, "admin", "new correct horse battery");
+}
+
+#[test]
+fn root_manages_users_and_assignments() {
+    let mut fixture = fixture("users");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let tenant = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "shop".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+
+    let created = app.handle(authed(
+        "POST",
+        "/v1/users",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"username":"bob","password":"bob correct horse battery"}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(value(&created)["role"], json!("user"));
+
+    let duplicate = app.handle(authed(
+        "POST",
+        "/v1/users",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"username":"bob","password":"bob correct horse battery"}"#),
+    ));
+    assert_eq!(duplicate.status, 409);
+
+    let list = app.handle(authed("GET", "/v1/users", &root_cookie, "", None));
+    assert_eq!(value(&list).as_array().unwrap().len(), 3);
+
+    let granted = app.handle(authed(
+        "PUT",
+        &format!("/v1/users/bob/tenants/{}", tenant.id),
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(granted.status, 200, "{}", granted.body);
+    let bob = app.handle(authed("GET", "/v1/users/bob", &root_cookie, "", None));
+    assert_eq!(value(&bob)["tenants"], json!([tenant.id]));
+
+    let revoked = app.handle(authed(
+        "DELETE",
+        &format!("/v1/users/bob/tenants/{}", tenant.id),
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(revoked.status, 200);
+    let bob = app.handle(authed("GET", "/v1/users/bob", &root_cookie, "", None));
+    assert_eq!(value(&bob)["tenants"], json!([]));
+
+    let disabled = app.handle(authed(
+        "PATCH",
+        "/v1/users/bob",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"disabled":true}"#),
+    ));
+    assert_eq!(disabled.status, 200);
+    assert_eq!(
+        app.handle(request(
+            "POST",
+            "/v1/auth/login",
+            Some(r#"{"username":"bob","password":"bob correct horse battery"}"#),
+        ))
+        .status,
+        401
+    );
+
+    let last_root = app.handle(authed(
+        "PATCH",
+        "/v1/users/admin",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"role":"user"}"#),
+    ));
+    assert_eq!(last_root.status, 409);
+
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    assert_eq!(
+        app.handle(authed("GET", "/v1/users", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!("/v1/users/bob/tenants/{}", tenant.id),
+            &alice_cookie,
+            &alice_csrf,
+            None,
+        ))
+        .status,
+        403
+    );
+}
+
+#[test]
 fn login_limiter_has_a_bounded_window() {
     let mut limiter = LoginLimiter::default();
     for _ in 0..LOGIN_ATTEMPTS {

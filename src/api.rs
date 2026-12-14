@@ -19,6 +19,8 @@ use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
 use crate::{domains, queue, quota, store, tenants, token};
 
+mod users;
+
 const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
 const LOGIN_WINDOW: i64 = 15 * 60;
@@ -156,6 +158,17 @@ impl App {
             ("POST", ["v1", "auth", "login"]) => self.login(request),
             ("POST", ["v1", "auth", "logout"]) => self.logout(request),
             ("GET", ["v1", "auth", "me"]) => self.me(request),
+            ("POST", ["v1", "auth", "password"]) => self.change_password(request),
+            ("GET", ["v1", "users"]) => self.list_users(request),
+            ("POST", ["v1", "users"]) => self.create_user(request),
+            ("GET", ["v1", "users", username]) => self.get_user(request, username),
+            ("PATCH", ["v1", "users", username]) => self.update_user(request, username),
+            ("PUT", ["v1", "users", username, "tenants", id]) => {
+                self.grant_tenant(request, username, id)
+            }
+            ("DELETE", ["v1", "users", username, "tenants", id]) => {
+                self.revoke_tenant(request, username, id)
+            }
             ("GET", ["v1", "tenants"]) => self.list_tenants(request),
             ("POST", ["v1", "tenants"]) => self.create_tenant(request),
             ("GET", ["v1", "tenants", id]) => self.get_tenant(request, id),

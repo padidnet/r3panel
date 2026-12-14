@@ -170,7 +170,9 @@ that tenant's database. That is the isolation boundary.
 14. Every generated file is validated before a reload, with the previous one kept.
 15. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
     the session cookie is `__Host-` and mutations require the CSRF token.
+    Password change re-checks the current password and revokes other sessions.
 16. Tenant access is one assignment check; only the `root` role is global.
+    Only root may create, update, disable or assign panel users.
 
 ## Risk register
 
@@ -192,7 +194,7 @@ that tenant's database. That is the isolation boundary.
 | Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
 | Tenant-run backups are lost or corrupt | medium | tenant sees the result; offsite copies are the tenant's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
-| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute |
+| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
