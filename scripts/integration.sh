@@ -21,12 +21,6 @@ log() { echo "== $*"; }
 curl() { command curl -k "$@"; }
 on_error() {
     echo "== integration failure diagnostics (line ${BASH_LINENO[0]:-?})" >&2
-    echo "--- adminer body" >&2
-    head -80 /tmp/adminer.html >&2 2>/dev/null || true
-    echo "--- nginx error" >&2
-    tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
-    echo "--- php fpm log" >&2
-    tail -40 /var/log/php8.2-fpm.log >&2 2>/dev/null || true
     journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
     systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
     r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
@@ -290,12 +284,9 @@ api POST "/v1/users/$SHOP_ID/actions" '{"action":"stop"}' >/dev/null
 wait_for "user stopped" bash -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
   python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"state\"] == \"stopped\" for u in d)"'
-echo "stop site status: $(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)"
-echo "stop dufs status: $(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_ID/")"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_ID/")" = "200"
-test -f "/run/r3panel/$SHOP_ID/files.sock"
-echo "stop crontab:"; crontab -u "r3panel_$SHOP_ID" -l 2>/dev/null || true
+test -S "/run/r3panel/$SHOP_ID/files.sock"
 if crontab -u "r3panel_$SHOP_ID" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
     echo "crontab still contains job after stop" >&2
     exit 1
