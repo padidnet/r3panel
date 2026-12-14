@@ -82,6 +82,7 @@ src/config.rs	field	nginx_bin	1
 src/config.rs	field	nginx_map	1
 src/config.rs	field	nginx_service	1
 src/config.rs	field	php_cli_bin	1
+src/config.rs	field	php_extension_dir	1
 src/config.rs	field	php_fpm_bin	1
 src/config.rs	field	php_fpm_service	1
 src/config.rs	field	php_pool_dir	1

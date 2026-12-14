@@ -103,7 +103,7 @@ Isolation layers, each enforced by something we do not write:
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner tenant, group `r3panel-web`, `0660` |
 | database | one database, one account, grants scoped to it |
-| scheduler | static systemd unit with `User=`, `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
+| scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
 | panel data | `tenant_id` on every row, one authorization check |
 
 ## Identity
@@ -296,7 +296,7 @@ The split is *static logic* versus *panel data*:
 | `/etc/nginx/r3panel/generated/tenants.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
 | `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per tenant, from a template |
-| `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3_%i` |
+| `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3panel_%i`, paths via `/etc/r3panel/cron.env` |
 
 A `map` file cannot execute anything and cannot add directives. The panel writes
 it atomically; a root-owned path unit runs `nginx -t` and reloads.

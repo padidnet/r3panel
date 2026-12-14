@@ -25,6 +25,8 @@ pub struct Config {
     pub id_base: i64,
     /// php-fpm pool directory; `{version}` is replaced.
     pub php_pool_dir: String,
+    /// Optional locked PHP `extension_dir`; empty leaves the host default.
+    pub php_extension_dir: String,
     /// php-fpm binary; `{version}` is replaced.
     pub php_fpm_bin: String,
     /// PHP CLI binary; `{version}` is replaced.
@@ -66,6 +68,7 @@ impl Default for Config {
             nginx_map: PathBuf::from("/etc/nginx/r3panel/generated/tenants.map"),
             id_base: 30_000,
             php_pool_dir: "/etc/php/{version}/fpm/pool.d".to_string(),
+            php_extension_dir: String::new(),
             php_fpm_bin: "php-fpm{version}".to_string(),
             php_cli_bin: "/usr/bin/php{version}".to_string(),
             php_fpm_service: "php{version}-fpm".to_string(),
@@ -149,6 +152,13 @@ impl Config {
                 "nginx_map" => config.nginx_map = absolute(key, value)?,
                 "php_pool_dir" => {
                     config.php_pool_dir = absolute(key, value)?.to_string_lossy().into_owned()
+                }
+                "php_extension_dir" => {
+                    config.php_extension_dir = if value.is_empty() {
+                        String::new()
+                    } else {
+                        absolute(key, value)?.to_string_lossy().into_owned()
+                    };
                 }
                 "php_fpm_bin" => config.php_fpm_bin = word(key, value)?,
                 "php_cli_bin" => {
@@ -301,6 +311,24 @@ mod tests {
         assert_eq!(config.domain_reverify_grace_hours, 12);
         assert!(Config::parse("domain_reverify_days = 366\n").is_err());
         assert!(Config::parse("domain_reverify_grace_hours = 169\n").is_err());
+    }
+
+    #[test]
+    fn php_extension_dir_is_optional_and_absolute() {
+        assert_eq!(
+            Config::parse("php_extension_dir =\n")
+                .unwrap()
+                .php_extension_dir,
+            ""
+        );
+        assert_eq!(
+            Config::parse("php_extension_dir = /usr/lib/php/20220829\n")
+                .unwrap()
+                .php_extension_dir,
+            "/usr/lib/php/20220829"
+        );
+        assert!(Config::parse("php_extension_dir = /usr/lib/php/relative\n").is_ok());
+        assert!(Config::parse("php_extension_dir = relative\n").is_err());
     }
 
     #[test]

@@ -47,6 +47,14 @@ pub fn pool_config(tenant: &Tenant, config: &Config) -> String {
     let root = names::tree(&config.tenant_root, tenant.id)
         .display()
         .to_string();
+    let extension = if config.php_extension_dir.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "         php_admin_value[extension_dir] = {}\n",
+            config.php_extension_dir
+        )
+    };
     format!(
         "[{user}]\n\
          user = {user}\n\
@@ -63,7 +71,9 @@ pub fn pool_config(tenant: &Tenant, config: &Config) -> String {
          pm.max_requests = 500\n\
          chdir = {root}\n\
          php_admin_value[open_basedir] = {root}:{root}/tmp:/usr/share/zoneinfo\n\
-         php_admin_value[upload_tmp_dir] = {root}/tmp\n\
+         php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl\n\
+         php_admin_value[auto_prepend_file] =\n\
+{extension}         php_admin_value[upload_tmp_dir] = {root}/tmp\n\
          php_admin_value[session.save_path] = {root}/tmp\n\
          php_value[memory_limit] = 256M\n\
          php_value[upload_max_filesize] = 64M\n\
@@ -166,6 +176,18 @@ mod tests {
         let sql = database_drop_sql(30000);
         assert!(sql.contains("DROP DATABASE IF EXISTS"));
         assert!(sql.contains("DROP USER IF EXISTS"));
+    }
+
+    #[test]
+    fn pool_locks_security_sensitive_php_directives() {
+        let pool = pool_config(&tenant(30_000), &config());
+        assert!(pool.contains("php_admin_value[disable_functions] = exec,"));
+        assert!(pool.contains("php_admin_value[auto_prepend_file] =\n"));
+        assert!(!pool.contains("php_admin_value[extension_dir]"));
+        let mut with_ext = config();
+        with_ext.php_extension_dir = "/usr/lib/php/20220829".to_string();
+        let pool = pool_config(&tenant(30_000), &with_ext);
+        assert!(pool.contains("php_admin_value[extension_dir] = /usr/lib/php/20220829"));
     }
 
     #[test]

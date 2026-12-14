@@ -36,7 +36,9 @@ mounted `noexec`.
 ```sh
 install -m 0755 r3panel /usr/local/bin/r3panel
 install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
-install -m 0644 deploy/systemd/r3panel-*.* /etc/systemd/system/
+install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer \
+    deploy/systemd/r3panel-*.path /etc/systemd/system/
+install -m 0644 deploy/systemd/r3panel-cron.env /etc/r3panel/cron.env
 systemctl daemon-reload
 ```
 
@@ -50,6 +52,9 @@ nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
 
 php_pool_dir    = /etc/php/{version}/fpm/pool.d
+# optional; locks extension_dir for every pool if set (for example
+# /usr/lib/php/20220829 on Debian 12)
+php_extension_dir =
 php_fpm_bin     = /usr/sbin/php-fpm{version}
 php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
