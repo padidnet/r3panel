@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 SNAPSHOT = ROOT / "scripts" / "public-api.txt"
+FIXTURE = ROOT / "scripts" / "fixtures" / "public_api_sample.rs"
 
 ITEM = re.compile(
     r"\bpub\s+(?:(?:const|async|unsafe)\s+)*"
@@ -131,42 +132,87 @@ def trait_items(body: str) -> list[tuple[str, str]]:
     return items
 
 
+def declarations(name: str, text: str) -> collections.Counter[tuple[str, str, str]]:
+    counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    for kind, item in ITEM.findall(text):
+        counts[(name, kind, item)] += 1
+    for match in PUBLIC_ENUM.finditer(text):
+        enum = match.group(1)
+        for variant in enum_variants(block_after(text, match.end())):
+            counts[(name, "variant", f"{enum}::{variant}")] += 1
+    for match in PUBLIC_TRAIT.finditer(text):
+        trait = match.group(1)
+        for kind, item in trait_items(block_after(text, match.end())):
+            counts[(name, kind, f"{trait}::{item}")] += 1
+    for item in MODULE.findall(text):
+        counts[(name, "mod", item)] += 1
+    for item in FIELD.findall(text):
+        counts[(name, "field", item)] += 1
+    for item in USE.findall(text):
+        counts[(name, "use", " ".join(item.split()))] += 1
+    return counts
+
+
 def generate() -> list[str]:
     counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
     for path in sorted(SRC.rglob("*.rs")):
         if "tests" in path.parts or path.parent.name == "bin":
             continue
-        text = production_text(path)
-        name = path.relative_to(ROOT).as_posix()
-        for kind, item in ITEM.findall(text):
-            counts[(name, kind, item)] += 1
-        for match in PUBLIC_ENUM.finditer(text):
-            enum = match.group(1)
-            for variant in enum_variants(block_after(text, match.end())):
-                counts[(name, "variant", f"{enum}::{variant}")] += 1
-        for match in PUBLIC_TRAIT.finditer(text):
-            trait = match.group(1)
-            for kind, item in trait_items(block_after(text, match.end())):
-                counts[(name, kind, f"{trait}::{item}")] += 1
-        for item in MODULE.findall(text):
-            counts[(name, "mod", item)] += 1
-        for item in FIELD.findall(text):
-            counts[(name, "field", item)] += 1
-        for item in USE.findall(text):
-            counts[(name, "use", " ".join(item.split()))] += 1
+        counts.update(declarations(path.relative_to(ROOT).as_posix(), production_text(path)))
     return [
         f"{path}\t{kind}\t{item}\t{count}"
         for (path, kind, item), count in sorted(counts.items())
     ]
 
 
+def self_test() -> int:
+    if not FIXTURE.is_file():
+        print(f"missing fixture {FIXTURE.relative_to(ROOT)}", file=sys.stderr)
+        return 1
+    counts = declarations("fixture.rs", strip_non_code(FIXTURE.read_text()))
+    expected = {
+        ("fixture.rs", "trait", "SampleTrait"): 1,
+        ("fixture.rs", "enum", "SampleEnum"): 1,
+        ("fixture.rs", "variant", "SampleEnum::Unit"): 1,
+        ("fixture.rs", "variant", "SampleEnum::Tuple"): 1,
+        ("fixture.rs", "variant", "SampleEnum::Struct"): 1,
+        ("fixture.rs", "variant", "SampleEnum::Discriminant"): 1,
+        ("fixture.rs", "trait-type", "SampleTrait::Item"): 1,
+        ("fixture.rs", "trait-type", "SampleTrait::Output"): 1,
+        ("fixture.rs", "trait-const", "SampleTrait::MAX"): 1,
+        ("fixture.rs", "trait-const", "SampleTrait::DEFAULT"): 1,
+        ("fixture.rs", "trait-fn", "SampleTrait::required"): 1,
+        ("fixture.rs", "trait-fn", "SampleTrait::later"): 1,
+        ("fixture.rs", "trait-fn", "SampleTrait::danger"): 1,
+        ("fixture.rs", "trait-fn", "SampleTrait::value"): 1,
+        ("fixture.rs", "trait-fn", "SampleTrait::provided"): 1,
+    }
+    for key, count in expected.items():
+        if counts.get(key) != count:
+            print(f"self-test: missing or wrong count for {key}: {counts.get(key)}", file=sys.stderr)
+            return 1
+    for key in [
+        ("fixture.rs", "trait-type", "SampleTrait::Hidden"),
+        ("fixture.rs", "trait-const", "SampleTrait::HIDDEN"),
+        ("fixture.rs", "trait-fn", "SampleTrait::nested"),
+    ]:
+        if key in counts:
+            print(f"self-test: nested item leaked: {key}", file=sys.stderr)
+            return 1
+    print("public-api: self-test ok")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true", help="rewrite the snapshot")
     parser.add_argument("--check", action="store_true", help="check the snapshot")
+    parser.add_argument("--self-test", action="store_true", help="test the parser on the fixture")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
     if not (args.write or args.check):
-        parser.error("choose --write or --check")
+        parser.error("choose --write, --check or --self-test")
 
     current = "\n".join(generate()) + "\n"
     if args.write:

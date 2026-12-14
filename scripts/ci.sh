@@ -14,6 +14,7 @@ echo "== architecture"
 python3 -B scripts/architecture.py
 
 echo "== public-api"
+python3 -B scripts/public_api.py --self-test
 python3 -B scripts/public_api.py --check
 
 echo "== clippy"
