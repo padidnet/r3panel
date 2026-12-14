@@ -4,6 +4,7 @@ Documentation=https://github.com/padidnet/r3panel
 
 [Path]
 PathChanged=/run/r3panel/queue
+PathExistsGlob=/run/r3panel/queue/*.req
 Unit=r3panel-helper.service
 
 [Install]
