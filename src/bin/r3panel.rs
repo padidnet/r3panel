@@ -40,7 +40,8 @@ Commands:
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
   --json                          machine-readable output (init, doctor, tenant, domain)
-  --fix                           with doctor: create missing panel-owned paths and the database
+  --fix                           with doctor: create missing panel-owned paths, repair
+                                  their modes, and create the database
 ";
 
 /// Doctor found a failed check; the report has already been printed.
@@ -153,7 +154,10 @@ struct Check {
     path: String,
     status: &'static str,
     schema: Option<i64>,
+    mode: Option<u32>,
+    expected_mode: Option<u32>,
     fixed: bool,
+    created: bool,
     error: Option<String>,
 }
 
@@ -175,21 +179,46 @@ fn ensure_database(path: &Path) -> Result<i64, String> {
     store.migrate().map_err(|error| error.to_string())
 }
 
-fn directory_check(name: &'static str, path: &Path, mode: u32, fix: bool) -> Check {
-    let mut status = match fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => "ok",
-        Ok(_) => "not_a_directory",
-        Err(_) => "missing",
+fn octal(mode: u32) -> String {
+    format!("{mode:04o}")
+}
+
+fn directory_check(
+    name: &'static str,
+    path: &Path,
+    expected_mode: u32,
+    fix: bool,
+    create: bool,
+) -> Check {
+    let (mut status, mut mode) = match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => ("ok", Some(meta.permissions().mode() & 0o777)),
+        Ok(_) => ("not_a_directory", None),
+        Err(_) => ("missing", None),
     };
+    if status == "ok" && mode != Some(expected_mode) {
+        status = "wrong_mode";
+    }
     let mut fixed = false;
+    let mut created = false;
     let mut error = None;
-    if fix && status == "missing" {
-        match ensure_directory(path, mode) {
-            Ok(created) => {
-                fixed = created;
+    if fix && status == "missing" && create {
+        match ensure_directory(path, expected_mode) {
+            Ok(did_create) => {
+                created = did_create;
+                fixed = did_create;
                 status = "ok";
+                mode = Some(expected_mode);
             }
             Err(message) => error = Some(message),
+        }
+    } else if fix && status == "wrong_mode" {
+        match fs::set_permissions(path, fs::Permissions::from_mode(expected_mode)) {
+            Ok(()) => {
+                fixed = true;
+                status = "ok";
+                mode = Some(expected_mode);
+            }
+            Err(failure) => error = Some(failure.to_string()),
         }
     }
     Check {
@@ -197,7 +226,10 @@ fn directory_check(name: &'static str, path: &Path, mode: u32, fix: bool) -> Che
         path: path.display().to_string(),
         status,
         schema: None,
+        mode,
+        expected_mode: Some(expected_mode),
         fixed,
+        created,
         error,
     }
 }
@@ -206,6 +238,7 @@ fn database_check(path: &Path, fix: bool) -> Check {
     let mut status = "missing";
     let mut schema = None;
     let mut fixed = false;
+    let mut created = false;
     let mut error = None;
     if path.exists() {
         match ensure_database(path) {
@@ -224,6 +257,7 @@ fn database_check(path: &Path, fix: bool) -> Check {
                 schema = Some(version);
                 status = "ok";
                 fixed = true;
+                created = true;
             }
             Err(message) => error = Some(message),
         }
@@ -233,7 +267,10 @@ fn database_check(path: &Path, fix: bool) -> Check {
         path: path.display().to_string(),
         status,
         schema,
+        mode: None,
+        expected_mode: None,
         fixed,
+        created,
         error,
     }
 }
@@ -242,13 +279,14 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
     let checks = vec![
-        directory_check("state_dir", &config.state_dir, 0o750, fix),
-        directory_check("run_dir", &config.run_dir, 0o751, fix),
+        directory_check("state_dir", &config.state_dir, 0o750, fix, true),
+        directory_check("run_dir", &config.run_dir, 0o751, fix, true),
         // The tenant root is an operator-provided mount point; init refuses to
         // create it, and --fix must not mask a missing or unmounted filesystem.
-        directory_check("tenant_root", &config.tenant_root, 0o755, false),
+        // Its mode is still repaired when it exists.
+        directory_check("tenant_root", &config.tenant_root, 0o755, fix, false),
         database_check(&database, fix),
-        directory_check("queue", &config.queue_dir(), 0o700, fix),
+        directory_check("queue", &config.queue_dir(), 0o700, fix, true),
         Check {
             name: "nginx_map",
             path: config.nginx_map.display().to_string(),
@@ -258,7 +296,10 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                 "missing"
             },
             schema: None,
+            mode: None,
+            expected_mode: None,
             fixed: false,
+            created: false,
             error: None,
         },
     ];
@@ -284,7 +325,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                     "database      {} schema {}{}",
                     check.path,
                     check.schema.unwrap_or(0),
-                    if check.fixed { " (created)" } else { "" }
+                    if check.created { " (created)" } else { "" }
                 ),
                 ("database", "error") => {
                     println!("database      {} error{suffix}", check.path)
@@ -301,13 +342,25 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                     "nginx map     {} missing (warning; install deploy/nginx/empty.map)",
                     check.path
                 ),
-                (_, "ok") if check.fixed => {
+                (_, "ok") if check.created => {
                     println!("{label:<13} {} created", check.path)
+                }
+                (_, "ok") if check.fixed => {
+                    println!("{label:<13} {} mode repaired", check.path)
                 }
                 (_, "ok") => println!("{label:<13} {} ok", check.path),
                 (_, "not_a_directory") => {
                     println!("{label:<13} {} not a directory", check.path)
                 }
+                (_, "wrong_mode") => println!(
+                    "{label:<13} {} mode {} (expected {}){suffix}",
+                    check.path,
+                    check.mode.map(octal).unwrap_or_else(|| "?".to_string()),
+                    check
+                        .expected_mode
+                        .map(octal)
+                        .unwrap_or_else(|| "?".to_string())
+                ),
                 ("tenant_root", "missing") => println!(
                     "tenant root   {} missing (create it; see deploy/README.md)",
                     check.path
@@ -348,6 +401,8 @@ fn doctor_json(config_path: &Path, checks: &[Check], fix: bool) -> Value {
                 "path": check.path,
                 "status": check.status,
                 "schema": check.schema,
+                "mode": check.mode.map(octal),
+                "expected_mode": check.expected_mode.map(octal),
                 "fixed": check.fixed,
                 "error": check.error,
             }))

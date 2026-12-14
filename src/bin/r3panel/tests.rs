@@ -68,6 +68,7 @@ fn init_sets_safe_directory_modes() {
     let root = std::env::temp_dir().join(format!("r3panel-init-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o755)).unwrap();
     let config_path = root.join("r3panel.conf");
     fs::write(
         &config_path,
@@ -94,8 +95,12 @@ fn doctor_fails_when_a_check_is_missing() {
     let root = std::env::temp_dir().join(format!("r3panel-doctor-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("state")).unwrap();
-    fs::create_dir_all(root.join("run")).unwrap();
+    fs::create_dir_all(root.join("run/queue")).unwrap();
     fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::set_permissions(root.join("state"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o751)).unwrap();
+    fs::set_permissions(root.join("run/queue"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o755)).unwrap();
     let config_path = root.join("r3panel.conf");
     fs::write(
         &config_path,
@@ -118,6 +123,7 @@ fn doctor_succeeds_when_all_checks_pass() {
     let root = std::env::temp_dir().join(format!("r3panel-doctor-ok-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o755)).unwrap();
     let config_path = root.join("r3panel.conf");
     fs::write(
         &config_path,
@@ -142,6 +148,7 @@ fn doctor_fix_creates_panel_paths_and_database_but_not_the_map() {
     let root = std::env::temp_dir().join(format!("r3panel-doctor-fix-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o755)).unwrap();
     let config_path = root.join("r3panel.conf");
     fs::write(
         &config_path,
@@ -200,14 +207,55 @@ fn doctor_fix_does_not_create_the_operator_tenant_root() {
 }
 
 #[test]
+fn doctor_fix_repairs_directory_modes() {
+    let root = std::env::temp_dir().join(format!("r3panel-doctor-modes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("state")).unwrap();
+    fs::create_dir_all(root.join("run/queue")).unwrap();
+    fs::create_dir_all(root.join("tenants")).unwrap();
+    fs::create_dir_all(root.join("map")).unwrap();
+    fs::write(root.join("map/tenants.map"), "").unwrap();
+    fs::set_permissions(root.join("state"), fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(root.join("run/queue"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(root.join("tenants"), fs::Permissions::from_mode(0o700)).unwrap();
+    let config_path = root.join("r3panel.conf");
+    fs::write(
+        &config_path,
+        format!(
+            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            root.join("state").display(),
+            root.join("tenants").display(),
+            root.join("run").display(),
+            root.join("map/tenants.map").display()
+        ),
+    )
+    .unwrap();
+
+    let error = doctor(&config_path, true, false).unwrap_err();
+    assert!(error.downcast_ref::<ReportedFailure>().is_some());
+
+    doctor(&config_path, true, true).unwrap();
+    let mode = |path: std::path::PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(root.join("state")), 0o750);
+    assert_eq!(mode(root.join("run")), 0o751);
+    assert_eq!(mode(root.join("run/queue")), 0o700);
+    assert_eq!(mode(root.join("tenants")), 0o755);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn doctor_json_reports_checks_and_overall_status() {
     let checks = vec![
         Check {
             name: "state_dir",
             path: "/var/lib/r3panel".to_string(),
-            status: "ok",
+            status: "wrong_mode",
             schema: None,
+            mode: Some(0o775),
+            expected_mode: Some(0o750),
             fixed: false,
+            created: false,
             error: None,
         },
         Check {
@@ -215,7 +263,10 @@ fn doctor_json_reports_checks_and_overall_status() {
             path: "/var/lib/r3panel/state.db".to_string(),
             status: "ok",
             schema: Some(3),
+            mode: None,
+            expected_mode: None,
             fixed: true,
+            created: true,
             error: None,
         },
         Check {
@@ -223,13 +274,18 @@ fn doctor_json_reports_checks_and_overall_status() {
             path: "/etc/nginx/r3panel/generated/tenants.map".to_string(),
             status: "missing",
             schema: None,
+            mode: None,
+            expected_mode: None,
             fixed: false,
+            created: false,
             error: None,
         },
     ];
     let value = doctor_json(Path::new("/etc/r3panel/r3panel.conf"), &checks, true);
     assert_eq!(value["ok"], json!(false));
     assert_eq!(value["fix"], json!(true));
+    assert_eq!(value["checks"][0]["mode"], json!("0775"));
+    assert_eq!(value["checks"][0]["expected_mode"], json!("0750"));
     assert_eq!(value["checks"][1]["schema"], json!(3));
     assert_eq!(value["checks"][1]["fixed"], json!(true));
     assert_eq!(value["checks"][2]["status"], json!("missing"));
