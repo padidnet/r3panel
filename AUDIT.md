@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.47`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.48`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -29,13 +29,13 @@ without a test is a finding, not a note.
 
 | ID | Invariant | Enforced in | Test / evidence |
 |---|---|---|---|
-| I1 | Unknown host, tenant, state or session fails closed | `config.rs` `Config::parse`; `tenants.rs` `State::parse`; `r3panel-helper` `converge`; `deploy/nginx/r3panel-site.conf` (421/503) | `config::tests::unknown_keys_fail_closed`, `tenants::tests::state_round_trip`; rehearsal: unknown host → 421 |
-| I2 | No caller-supplied absolute path; roots derive from the id | `files.rs` `validate_relative`; `names.rs`; `store.rs` `add_tenant`; helper `derived_root` | `files::tests::rejects_traversal`; `names::tests`; `tampered_tenant_root_is_rejected_without_touching_it` |
-| I3 | No shell; every process launch is fixed argv | `r3panel-helper` `Runner::exec`, `output`, `sql` | grep for `sh -c`/`Command::new`; only `/bin/sh` executes the tenant cron wrapper by design |
-| I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; `deploy/nginx` | grep `map::` outside helper is empty; `map::write` only called from the helper; `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_creates_panel_paths_and_database_but_not_the_map`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode`, `doctor_fix_does_not_create_the_operator_tenant_root` |
-| I5 | Installer validates every argument | `tenants.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `tenants::tests`, `domains::tests` (wildcard, IDN, traversal), fuzz targets `domains`, `queue_name` |
-| I6 | One database account per tenant, scoped grant | `plan.rs` `database_sql` | `plan::tests::sql_uses_the_uid_account_and_scoped_grant`; never `ON *.*` |
-| I7 | Usernames never become paths/units/databases | `names.rs` takes `i64`; no `Tenant.username` use in generators | `names::tests`; grep for `username` in `names.rs`/`plan.rs` |
+| I1 | Unknown host, user, state or session fails closed | `config.rs` `Config::parse`; `users.rs` `State::parse`; `r3panel-helper` `converge`; `deploy/nginx/r3panel-site.conf` (421/503) | `config::tests::unknown_keys_fail_closed`, `users::tests::state_round_trip`; rehearsal: unknown host → 421 |
+| I2 | No caller-supplied absolute path; roots derive from the id | `files.rs` `validate_relative`; `names.rs`; `store.rs` `add_user`; helper `derived_root` | `files::tests::rejects_traversal`; `names::tests`; `tampered_user_root_is_rejected_without_touching_it` |
+| I3 | No shell; every process launch is fixed argv | `r3panel-helper` `Runner::exec`, `output`, `sql` | grep for `sh -c`/`Command::new`; only `/bin/sh` executes the user cron wrapper by design |
+| I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; `deploy/nginx` | grep `map::` outside helper is empty; `map::write` only called from the helper; `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_creates_panel_paths_and_database_but_not_the_map`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode`, `doctor_fix_does_not_create_the_operator_user_root` |
+| I5 | Installer validates every argument | `users.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `users::tests`, `domains::tests` (wildcard, IDN, traversal), fuzz targets `domains`, `queue_name` |
+| I6 | One database account per user, scoped grant | `plan.rs` `database_sql` | `plan::tests::sql_uses_the_uid_account_and_scoped_grant`; never `ON *.*` |
+| I7 | Usernames never become paths/units/databases | `names.rs` takes `i64`; no `User.username` use in generators | `names::tests`; grep for `username` in `names.rs`/`plan.rs` |
 | I8 | Only root writes routing policy | `r3panel-helper` `sync_map`; root-owned map dir; `deploy/README.md` | rehearsal: panel write → `Permission denied`; map `root:root 0644` |
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
@@ -46,14 +46,14 @@ without a test is a finding, not a note.
 | I12 | The queue carries ids, never commands | `queue.rs` `request_id`, `enqueue`, `pending`; helper reads desired state from SQLite | `queue::tests`, fuzz target `queue_name` |
 | I16 | Panel state paths use fixed modes | `modes.rs` `normalize_directory`, `normalize_file`, `set_mode`; `r3panel.rs` `database_check`; `init` | `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode` |
 | I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `accounts::tests::password_change_can_keep_one_session`, `api::tests::login_sessions_and_csrf`, `api::tests::password_change_keeps_current_session_and_revokes_others`, `accounts::tests::login_throttle_is_persistent_and_expires`, `accounts::tests::ip_login_throttle_is_persistent_and_expires`, `api::tests::login_throttle_returns_429_and_is_cleared_by_success`, `api::tests::ip_login_throttle_is_enforced`, `api::tests::client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4` |
-| I18 | Non-root users see only assigned tenants | `api.rs` `authorize_tenant`; `accounts.rs` `can_access`, `tenant_ids` | `api::tests::tenant_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_tenant_scope` |
-| I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_tenant` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
+| I18 | Non-root users see only assigned users | `api.rs` `authorize_user`; `accounts.rs` `can_access`, `user_ids` | `api::tests::user_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_user_scope` |
+| I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_user` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
 | I20 | Throttle counters are aggregate-only; JSON is root-only | `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
-| I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_tenant_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_and_disables_the_timer`, `purge_removes_expired_rows_and_trash`; API audit paths |
-| I22 | SSH public keys are plain validated lines and live only in root-owned `AuthorizedKeysFile` | `keys.rs`; helper `write_authorized_keys`; `plan.rs` `sshd_config`; helper `sync_sshd` | `keys::tests`, `provision_writes_root_owned_authorized_keys_and_sshd_match`, `authorized_keys_symlink_is_rejected`, `sshd_config_uses_root_keys_parent_chroot_and_tenant_start_dir` |
-| I23 | SFTP is public-key only, chrooted to root-owned parent, starts in tenant tree, no forwarding/TTY | `plan.rs` `sshd_config`; `deploy/sshd` include instructions; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_tenant_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
-| I24 | File authorization checks cookie or Basic panel credentials, throttle, and tenant assignment; credentials never reach Dufs | `api.rs` `attempt_password`/`authorize_request_user`; `api/files.rs`; `api/adminer.rs`; `nginx/r3panel-files.conf` | `api::tests::files_authorize_accepts_cookie_and_basic_with_tenant_scope`, `api::tests::basic_auth_shares_login_throttling`, nginx auth_request rehearsal |
-| I25 | Dufs runs as tenant uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` tenant dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_tenant_is_provisioned_and_marked_running`, `stopped_tenant_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_and_removes_keys_and_sshd_match`; unit syntax check |
+| I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_user_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_ready_and_crontab`, `purge_removes_expired_rows_and_trash`; API audit paths |
+| I22 | SSH public keys are plain validated lines and live only in root-owned `AuthorizedKeysFile` | `keys.rs`; helper `write_authorized_keys`; `plan.rs` `sshd_config`; helper `sync_sshd` | `keys::tests`, `provision_syncs_keys_databases_and_crontab`, `authorized_keys_symlink_is_rejected`, `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir` |
+| I23 | SFTP is public-key only, chrooted to root-owned parent, starts in user tree, no forwarding/TTY | `plan.rs` `sshd_config`; `deploy/sshd` include instructions; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
+| I24 | File authorization checks cookie or Basic panel credentials, throttle, and user assignment; credentials never reach Dufs | `api.rs` `attempt_password`/`authorize_request_user`; `api/files.rs`; `api/adminer.rs`; `nginx/r3panel-files.conf` | `api::tests::files_authorize_accepts_cookie_and_basic_with_user_scope`, `api::tests::basic_auth_shares_login_throttling`, nginx auth_request rehearsal |
+| I25 | Dufs runs as user uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` user dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_user_is_provisioned_and_marked_running`, `stopped_user_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_drops_databases_and_removes_keys`; unit syntax check |
 
 ## Trust boundaries
 
@@ -61,13 +61,13 @@ without a test is a finding, not a note.
 |---|---|---|---|
 | internet → nginx | HTTP request | `deploy/nginx/r3panel-site.conf`, map lookup, readiness file | nginx worker `r3panel-web` |
 | nginx → panel API | HTTP JSON, cookie, CSRF header | `http.rs` bounds, `auth.rs`, `api.rs` assignment check | panel uid |
-| panel → SQLite | CLI and API commands | parsers, `tenants`/`domains` validators, SQL constraints | none |
+| panel → SQLite | CLI and API commands | parsers, `users`/`domains` validators, SQL constraints | none |
 | panel → queue | file name/content | `queue::request_id`, owner-only dir, size cap | helper (root) |
 | panel → TLS/nginx config | none | panel has no access | — |
 | helper → OS | SQLite rows, queue names | `render_checked`, derived targets, fixed argv | root |
-| tenant → files/DB | tenant application | uid, permissions, `open_basedir`, DB grants | tenant |
-| internet → SFTP | SSH key line, SFTP paths | OpenSSH publickey, chroot, `internal-sftp -d /id`, root-owned keys, no forwarding/TTY | tenant uid |
-| internet/WebDAV → nginx `/files/` | HTTP cookie/Basic, path `/files/<id>/...` | `auth_request` session/Basic + throttle + tenant assignment; derived socket path; Dufs tenant uid | tenant uid |
+| user → files/DB | user application | uid, permissions, `open_basedir`, DB grants | user |
+| internet → SFTP | SSH key line, SFTP paths | OpenSSH publickey, chroot, `internal-sftp -d /id`, root-owned keys, no forwarding/TTY | user uid |
+| internet/WebDAV → nginx `/files/` | HTTP cookie/Basic, path `/files/<id>/...` | `auth_request` session/Basic + throttle + user assignment; derived socket path; Dufs user uid | user uid |
 | panel DB → helper keys/sshd | public_key/fingerprint rows | helper re-parses key, fingerprint equality, id-only sshd Match rendering, `sshd -t` + rollback | root |
 
 ## Privileged surface
@@ -80,12 +80,12 @@ Everything here runs as root and deserves line-by-line review:
 | `Runner::exec`/`output`/`sql` | run fixed programs | argv arrays, no shell, no caller strings |
 | `converge` | choose state transition | state read from DB, validated |
 | `provision`/`ensure_user`/`ensure_tree`/`ensure_quota` | users, tree, quota | derived roots, no-follow anchored paths, uid/gid check |
-| `write_pool`/`write_cron_wrapper` | root-owned config, tenant wrapper | templates from validated values |
+| `write_pool`/`write_cron_wrapper` | root-owned config, user wrapper | templates from validated values |
 | `write_authorized_keys`/`remove_authorized_keys` | root-owned authorized_keys files | anchored root-owned dir, key re-validation/fingerprint match, no-follow write |
 | `sync_sshd` | generated sshd Match include + reload | ids only, path validation, `sshd -t` before reload with rollback |
 | `ensure_run_dir`/`disable_files` | runtime dirs, Dufs/socket/proxy units | derived ids, fixed unit names, `0510` dir + `0700` backend, root-owned public socket |
 | `sync_map`/`map::write` | routing policy | host grammar, derived targets, only root-verified rows, atomic rename |
-| `verified.rs` | DNS proof store | root-only directory, exact tenant+token match |
+| `verified.rs` | DNS proof store | root-only directory, exact user+token match |
 | `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
 | `deploy/systemd/*`, `deploy/tmpfiles/*` | unit definitions | static, reviewed |
 
@@ -97,23 +97,23 @@ into a privileged path, that is a finding.
 | Class | Question to ask | Where to look |
 |---|---|---|
 | Confused deputy | Can a less-trusted component choose a target for a more-privileged one? | map, helper argv, systemd units |
-| Arbitrary file read / traversal | Can `root`, `ready` or a path escape its tenant? | `map.rs`, `site.conf`, `files.rs` |
-| Cross-tenant routing | Can host A be served by tenant B's root/socket? | `sync_map`, domains table, DNS proof store |
+| Arbitrary file read / traversal | Can `root`, `ready` or a path escape its user? | `map.rs`, `site.conf`, `files.rs` |
+| Cross-user routing | Can host A be served by user B's root/socket? | `sync_map`, domains table, DNS proof store |
 | Wildcard scope | Can a wildcard claim a TLD, or shadow a more specific binding? | `domains.rs` base/wildcard rules; nginx exact-before-wildcard |
 | SSRF | Can a target become an arbitrary socket or address? | `map.rs` (targets derived), helper |
 | Target injection | Can data become policy without validation? | `render_checked`, `domains::normalize` |
 | Resolver output abuse | Can a long, malformed or escaped TXT answer bypass or exhaust verification? | `txt.rs` bounds, exact match, fuzz target `txt` |
-| Symlink escape | Can a tenant symlink expose another path? | `disable_symlinks`, rehearsal |
+| Symlink escape | Can a user symlink expose another path? | `disable_symlinks`, rehearsal |
 | TOCTOU | Is a file validated then reopened? | `map::write`, queue `pending`, tree moves |
 | Privilege escalation | Can the panel become root? | units, queue, generated files |
 | Secret leakage | Do tokens/passwords reach SQLite, logs, argv? | schema, `Runner` logs, errors |
-| Resource exhaustion | Can a tenant or panel exhaust the host? | quotas, cgroups, queue size, nginx limits |
+| Resource exhaustion | Can a user or panel exhaust the host? | quotas, cgroups, queue size, nginx limits |
 
 ## Residual risks
 
-Documented in SECURITY.md: cross-tenant hostname binding by a compromised panel
+Documented in SECURITY.md: cross-user hostname binding by a compromised panel
 (until domain ownership verification), the nginx worker's read access to all
-tenant trees, and nginx/kernel vulnerabilities.
+user trees, and nginx/kernel vulnerabilities.
 
 ## Verification commands
 
@@ -130,27 +130,27 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 
 | ID | Date | Finding | Severity | Resolution | Evidence |
 |---|---|---|---|---|---|
-| F-001 | 2026-12-13 | Panel authored the nginx map; a panel compromise could select `/` or another tenant's socket (confused deputy) | critical | helper now authors the map; targets derived; panel writes intent only | ADR-035, `map::render_checked` tests, rehearsal |
-| F-002 | 2026-12-13 | Static symlink in a tenant tree could expose files | high | `disable_symlinks on`; verified body is the app, not the target | rehearsal |
-| F-003 | 2026-12-13 | Tenant tree unreadable by nginx (403) | medium | tree `2750` with group `r3panel-web` | rehearsal |
-| F-004 | 2026-12-13 | `/run` noexec broke tenant cron | low | unit runs the wrapper through `/bin/sh` | rehearsal |
+| F-001 | 2026-12-13 | Panel authored the nginx map; a panel compromise could select `/` or another user's socket (confused deputy) | critical | helper now authors the map; targets derived; panel writes intent only | ADR-035, `map::render_checked` tests, rehearsal |
+| F-002 | 2026-12-13 | Static symlink in a user tree could expose files | high | `disable_symlinks on`; verified body is the app, not the target | rehearsal |
+| F-003 | 2026-12-13 | User tree unreadable by nginx (403) | medium | tree `2750` with group `r3panel-web` | rehearsal |
+| F-004 | 2026-12-13 | `/run` noexec broke user cron | low | unit runs the wrapper through `/bin/sh` | rehearsal |
 | F-005 | 2026-12-13 | Domain add was not idempotent after a map write failure | low | same-owner retry accepted | code review |
 | F-006 | 2026-12-13 | Purge left the Unix user/group behind | low | `userdel`/`groupdel` on purge | rehearsal |
 | F-007 | 2026-12-13 | Helper sandbox blocked FPM logging and nginx socket creation | low | four documented exceptions | ADR-034 |
 | F-008 | 2026-12-13 | Panel could have replaced the static nginx site block | high | `site.conf` root-owned; panel has no write access | deploy |
 | F-009 | 2026-12-13 | Map file writable by the panel | critical | map dir root-owned; panel write denied | rehearsal |
-| F-010 | 2026-12-13 | A compromised panel could bind any hostname to any tenant (cross-tenant binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
+| F-010 | 2026-12-13 | A compromised panel could bind any hostname to any user (cross-user binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
 | F-011 | 2026-12-13 | Storing `verified` in the panel database would be forgeable by a compromised panel | high | proof moved to `/var/lib/r3panel-verified` (root `0700`, DB `0600`); map reads only that store | `verified.rs` tests; rehearsal forge test |
 | F-012 | 2026-12-13 | Rehearsal resolver under `/root` was hidden by `ProtectHome` | low | test resolver moved to `libexec`; real resolvers live in `/usr/bin` | rehearsal |
 | F-013 | 2026-12-13 | A verified host kept routing forever after its DNS record changed | medium | 30-day re-validation with a 24-hour grace; sustained failure revokes | revalidation tests; rehearsal `rr.test` |
 | F-014 | 2026-12-13 | Wildcard map keys were ignored because nginx needs `hostnames;` | medium | generated maps include `hostnames;`; exact-over-wildcard and apex behaviour verified | `map::tests::wildcard_and_idn_rows_render`; rehearsal `*.wild.test` |
-| F-015 | 2026-12-14 | Root helper trusted `tenants.root` from panel-writable SQLite | critical | helper derives root from `tenant_root/id`; mismatch rejected | `tampered_tenant_root_is_rejected_without_touching_it` |
-| F-016 | 2026-12-14 | Root helper followed symlinks in panel/tenant-writable runtime and tree paths, including removal | critical | anchored `openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS`; anchored recursive removal; `0510` runtime dirs | `symlinked_run_directory_is_rejected`, `ready_and_cron_symlinks_are_rejected`, `symlinked_tenant_tmp_is_rejected`, `remove_tree_does_not_follow_nested_or_top_level_symlinks` |
-| F-017 | 2026-12-14 | Existing Unix account could have the wrong uid/gid | high | `ensure_user` parses `getent passwd` and fails on mismatch | `existing_user_must_match_the_tenant_identity` |
+| F-015 | 2026-12-14 | Root helper trusted `users.root` from panel-writable SQLite | critical | helper derives root from `user_root/id`; mismatch rejected | `tampered_user_root_is_rejected_without_touching_it` |
+| F-016 | 2026-12-14 | Root helper followed symlinks in panel/user-writable runtime and tree paths, including removal | critical | anchored `openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS`; anchored recursive removal; `0510` runtime dirs | `symlinked_run_directory_is_rejected`, `ready_and_cron_symlinks_are_rejected`, `symlinked_user_tmp_is_rejected`, `remove_tree_does_not_follow_nested_or_top_level_symlinks` |
+| F-017 | 2026-12-14 | Existing Unix account could have the wrong uid/gid | high | `ensure_user` parses `getent passwd` and fails on mismatch | `existing_user_must_match_the_user_identity` |
 | F-018 | 2026-12-14 | Pool directory could be panel-writable | medium | root-owned, non-group/other-writable pool directory check plus symlink-safe anchor writes | `pool_directory_must_be_root_owned_and_not_group_writable` |
-| F-019 | 2026-12-14 | Tenant SFTP accounts created by `useradd --system` are shadow-locked, so OpenSSH rejects public-key login | high | helper unlocks account password field to `*` while sshd disables password/keyboard-interactive auth | helper `ensure_user`/`unlock_ssh_account`; rehearsal SFTP put |
-| F-020 | 2026-12-14 | Dufs cannot natively accept systemd `LISTEN_FDS`; binding directly in the `0510` runtime dir would fail or weaken permissions | high | Dufs binds `dufs/dufs.sock` in a `0700` tenant-private dir; systemd socket owns public `files.sock` root:`r3panel-web` `0660`; `systemd-socket-proxyd` bridges on demand | unit templates; helper tests; nginx auth_request rehearsal |
-| F-021 | 2026-12-14 | Panel Basic credentials for WebDAV could be replayed by local clients or forwarded to Dufs | high | nginx verifies via `auth_request` (shared throttle + tenant assignment), strips `Authorization` before Dufs, public socket is group-restricted | `files_authorize_accepts_cookie_and_basic_with_tenant_scope`, `basic_auth_shares_login_throttling`; nginx rehearsal backend saw `auth=None` |
+| F-019 | 2026-12-14 | User SFTP accounts created by `useradd --system` are shadow-locked, so OpenSSH rejects public-key login | high | helper unlocks account password field to `*` while sshd disables password/keyboard-interactive auth | helper `ensure_user`/`unlock_ssh_account`; rehearsal SFTP put |
+| F-020 | 2026-12-14 | Dufs cannot natively accept systemd `LISTEN_FDS`; binding directly in the `0510` runtime dir would fail or weaken permissions | high | Dufs binds `dufs/dufs.sock` in a `0700` user-private dir; systemd socket owns public `files.sock` root:`r3panel-web` `0660`; `systemd-socket-proxyd` bridges on demand | unit templates; helper tests; nginx auth_request rehearsal |
+| F-021 | 2026-12-14 | Panel Basic credentials for WebDAV could be replayed by local clients or forwarded to Dufs | high | nginx verifies via `auth_request` (shared throttle + user assignment), strips `Authorization` before Dufs, public socket is group-restricted | `files_authorize_accepts_cookie_and_basic_with_user_scope`, `basic_auth_shares_login_throttling`; nginx rehearsal backend saw `auth=None` |
 
 ## Finding template
 
@@ -158,7 +158,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 ID: F-0NN
 Date:
 Invariant: I?
-Class: confused deputy | traversal | cross-tenant | SSRF | symlink | TOCTOU | ...
+Class: confused deputy | traversal | cross-user | SSRF | symlink | TOCTOU | ...
 Severity: critical | high | medium | low
 Reproduction:
 Observed:

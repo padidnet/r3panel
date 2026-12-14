@@ -1,19 +1,19 @@
-//! Tenant identity and naming rules.
+//! Hosting-user identity and naming rules.
 //!
-//! A tenant has two identifiers with different jobs:
+//! A hosting user has two identifiers with different jobs:
 //!
 //! - `id`: immutable, numeric, allocated once, also the Unix uid and gid.
 //!   It is the key for every system object.
-//! - `username`: changeable, human-readable, unique only as a display label.
+//! - `username`: changeable, human-readable login label.
 //!   It never appears in a path, unit name or database name.
 //!
 //! Panel users follow the same split: immutable `id`, changeable `username`.
 
 use std::fmt;
 
-/// Lowest tenant id (also the lowest uid).
+/// Lowest user id (also the lowest uid).
 pub const ID_MIN: i64 = 20_000;
-/// Highest tenant id (also the highest uid).
+/// Highest user id (also the highest uid).
 pub const ID_MAX: i64 = 59_999;
 /// Largest quota the panel accepts, in MiB.
 pub const MAX_QUOTA_MB: u64 = 1_000_000;
@@ -24,7 +24,7 @@ pub const NAME_MIN: usize = 2;
 /// Longest accepted username.
 pub const NAME_MAX: usize = 32;
 
-/// Lifecycle state of a tenant.
+/// Lifecycle state of a user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Provisioning started, not yet able to serve requests.
@@ -58,7 +58,7 @@ impl State {
     }
 
     /// Parse the database representation.
-    pub fn parse(value: &str) -> Result<Self, TenantError> {
+    pub fn parse(value: &str) -> Result<Self, HostingError> {
         Ok(match value {
             "starting" => Self::Starting,
             "running" => Self::Running,
@@ -67,15 +67,15 @@ impl State {
             "deleting" => Self::Deleting,
             "deleted" => Self::Deleted,
             "error" => Self::Error,
-            other => return Err(TenantError::State(other.to_string())),
+            other => return Err(HostingError::State(other.to_string())),
         })
     }
 }
 
-/// Tenant validation error.
+/// Hosting user validation error.
 #[derive(Debug, PartialEq, Eq)]
-pub enum TenantError {
-    /// The id is outside the tenant range.
+pub enum HostingError {
+    /// The id is outside the user range.
     Id,
     /// The username does not match the allowed grammar.
     Username,
@@ -83,12 +83,14 @@ pub enum TenantError {
     Php(String),
     /// The state name is unknown.
     State(String),
+    /// The role is not `root` or `user`.
+    Role(String),
 }
 
-impl fmt::Display for TenantError {
+impl fmt::Display for HostingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Id => write!(f, "tenant id must be between {ID_MIN} and {ID_MAX}"),
+            Self::Id => write!(f, "user id must be between {ID_MIN} and {ID_MAX}"),
             Self::Username => write!(
                 f,
                 "username must be {NAME_MIN}-{NAME_MAX} characters of a-z, 0-9, `_` or `-`, \
@@ -96,18 +98,19 @@ impl fmt::Display for TenantError {
             ),
             Self::Php(v) => write!(f, "unsupported PHP version `{v}`"),
             Self::State(v) => write!(f, "unknown state `{v}`"),
+            Self::Role(v) => write!(f, "role `{v}` must be root or user"),
         }
     }
 }
 
-impl std::error::Error for TenantError {}
+impl std::error::Error for HostingError {}
 
-/// Validate a tenant id.
-pub fn validate_id(id: i64) -> Result<(), TenantError> {
+/// Validate a hosting user id.
+pub fn validate_id(id: i64) -> Result<(), HostingError> {
     if (ID_MIN..=ID_MAX).contains(&id) {
         Ok(())
     } else {
-        Err(TenantError::Id)
+        Err(HostingError::Id)
     }
 }
 
@@ -116,29 +119,29 @@ pub fn validate_id(id: i64) -> Result<(), TenantError> {
 /// Usernames are display labels. The grammar is still conservative because a
 /// username appears in logs, CLI output and the web UI; it never becomes a
 /// path, database or unit name.
-pub fn validate_username(value: &str) -> Result<(), TenantError> {
+pub fn validate_username(value: &str) -> Result<(), HostingError> {
     let bytes = value.as_bytes();
     if bytes.len() < NAME_MIN || bytes.len() > NAME_MAX {
-        return Err(TenantError::Username);
+        return Err(HostingError::Username);
     }
     if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
-        return Err(TenantError::Username);
+        return Err(HostingError::Username);
     }
     let valid = bytes
         .iter()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
     if !valid {
-        return Err(TenantError::Username);
+        return Err(HostingError::Username);
     }
     Ok(())
 }
 
 /// Validate a PHP version against the supported set.
-pub fn validate_php(value: &str) -> Result<(), TenantError> {
+pub fn validate_php(value: &str) -> Result<(), HostingError> {
     if PHP_VERSIONS.contains(&value) {
         Ok(())
     } else {
-        Err(TenantError::Php(value.to_string()))
+        Err(HostingError::Php(value.to_string()))
     }
 }
 

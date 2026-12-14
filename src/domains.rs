@@ -1,4 +1,4 @@
-//! Hostname policy for tenant domains.
+//! Hostname and web-path policy for user domains.
 //!
 //! Hostnames become nginx `map` keys, so they are normalized to lowercase
 //! ASCII (A-labels) before storage. Input may be Unicode; it is converted with
@@ -12,6 +12,10 @@ use std::fmt;
 pub const MAX_HOST: usize = 253;
 /// Maximum label length, in bytes.
 pub const MAX_LABEL: usize = 63;
+/// Default web root relative to a user's home.
+pub const DEFAULT_WEB_PATH: &str = "public_html";
+/// Maximum relative web path length, in bytes.
+pub const MAX_WEB_PATH: usize = 512;
 
 /// Domain validation error.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +34,8 @@ pub enum DomainError {
     Idn,
     /// A wildcard is misplaced, repeated, or too broad.
     Wildcard,
+    /// Web path is not a safe relative path under the user's home.
+    WebPath,
 }
 
 impl fmt::Display for DomainError {
@@ -45,6 +51,10 @@ impl fmt::Display for DomainError {
                 f,
                 "wildcards are allowed only as the leftmost label and must cover a domain, \
                  for example *.example.com"
+            ),
+            Self::WebPath => write!(
+                f,
+                "web_path must be a relative path under the user home using letters, digits, `.`, `_`, `-` and `/` without `.` or `..` components"
             ),
         }
     }
@@ -117,6 +127,29 @@ pub fn normalize(host: &str) -> Result<String, DomainError> {
         return Err(DomainError::TooLong);
     }
     Ok(normalized)
+}
+
+/// Validate a domain web root relative to the user's home directory.
+pub fn normalize_web_path(input: &str) -> Result<String, DomainError> {
+    let path = input.trim();
+    if path.is_empty() || path.len() > MAX_WEB_PATH {
+        return Err(DomainError::WebPath);
+    }
+    if path.starts_with('/') || path.ends_with('/') || path.contains("//") {
+        return Err(DomainError::WebPath);
+    }
+    for component in path.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || !component
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return Err(DomainError::WebPath);
+        }
+    }
+    Ok(path.to_string())
 }
 
 /// DNS name that must hold the verification TXT record.
@@ -220,6 +253,29 @@ mod tests {
         for host in ["example.com", "*.example.com", "bücher.example"] {
             let once = normalize(host).unwrap();
             assert_eq!(normalize(&once).unwrap(), once);
+        }
+    }
+
+    #[test]
+    fn web_paths_are_safe_relative_paths() {
+        assert_eq!(normalize_web_path("public_html").unwrap(), "public_html");
+        assert_eq!(
+            normalize_web_path("sites/blog/public").unwrap(),
+            "sites/blog/public"
+        );
+        for bad in [
+            "",
+            "/etc",
+            "../public",
+            "public/../x",
+            "a//b",
+            "a/",
+            "web root",
+            "a;b",
+            "a\nb",
+            &"a".repeat(MAX_WEB_PATH + 1),
+        ] {
+            assert!(normalize_web_path(bad).is_err(), "{bad:?}");
         }
     }
 }

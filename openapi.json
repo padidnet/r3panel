@@ -3,12 +3,12 @@
   "info": {
     "title": "r3panel operator API",
     "version": "1.0.0",
-    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`; IPv6 is grouped by /64). File-access authorization (/v1/files/authorize) and Adminer authorization also accept HTTP Basic panel credentials so WebDAV clients can authenticate without a browser session; both still require tenant assignment.",
+    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token`. File and Adminer auth_request endpoints also accept HTTP Basic panel credentials for WebDAV/browser clients. Login failures are throttled per username and source address.",
     "license": {
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 8,
+  "x-r3panel-schema-version": 9,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -83,14 +83,6 @@
                   "$ref": "#/components/schemas/LoginResponse"
                 }
               }
-            },
-            "headers": {
-              "Set-Cookie": {
-                "description": "Session cookie",
-                "schema": {
-                  "type": "string"
-                }
-              }
             }
           },
           "400": {
@@ -120,7 +112,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Logged out",
             "content": {
               "application/json": {
                 "schema": {
@@ -144,11 +136,23 @@
         "summary": "Current user and CSRF token",
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Current account",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
+                  "type": "object",
+                  "required": [
+                    "user",
+                    "csrf"
+                  ],
+                  "properties": {
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    },
+                    "csrf": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -169,7 +173,6 @@
             "csrfToken": []
           }
         ],
-        "description": "Re-verifies the current password, keeps the calling session and revokes all other sessions for the user.",
         "requestBody": {
           "required": true,
           "content": {
@@ -182,7 +185,7 @@
         },
         "responses": {
           "200": {
-            "description": "Password changed",
+            "description": "Changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -206,13 +209,140 @@
         }
       }
     },
+    "/v1/adminer/authorize": {
+      "get": {
+        "operationId": "adminerAuthorize",
+        "summary": "Internal Adminer auth_request",
+        "description": "Used by nginx auth_request for /adminer/<user-id>/. Accepts a panel session cookie or HTTP Basic panel credentials and returns 204 when the credentials are valid and the user matches the authenticated account (or the caller is root).",
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Original-URI",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/files/authorize": {
+      "get": {
+        "operationId": "filesAuthorize",
+        "summary": "Internal file-access auth_request",
+        "description": "Used by nginx auth_request for /files/<user-id>/. Accepts a panel session cookie or HTTP Basic panel credentials, checks account ownership (or root), and applies login throttling. Basic auth does not create a web session.",
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Original-URI",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "Aggregate login throttle counters",
+        "responses": {
+          "200": {
+            "description": "Metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThrottleMetrics"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/metrics/prometheus": {
+      "get": {
+        "operationId": "metricsPrometheus",
+        "summary": "Prometheus throttle counters",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus text",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/users": {
       "get": {
         "operationId": "listUsers",
-        "summary": "List panel users (root only)",
+        "summary": "List hosting users (root)",
         "responses": {
           "200": {
-            "description": "Users",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -224,21 +354,26 @@
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           }
         }
       },
       "post": {
         "operationId": "createUser",
-        "summary": "Create a panel user (root only)",
+        "summary": "Create a hosting user (root)",
         "security": [
           {
             "cookieAuth": [],
             "csrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -280,53 +415,110 @@
         }
       }
     },
-    "/v1/users/{username}": {
+    "/v1/users/{user_id}": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/Username"
+          "$ref": "#/components/parameters/UserId"
         }
       ],
       "get": {
         "operationId": "getUser",
-        "summary": "One panel user and tenant grants (root only)",
+        "summary": "Get a hosting user (root or self)",
         "responses": {
           "200": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserDetail"
+                  "$ref": "#/components/schemas/User"
                 }
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           }
         }
       },
       "patch": {
         "operationId": "updateUser",
-        "summary": "Update one user field (root only)",
+        "summary": "Update password, role or disabled (root)",
         "security": [
           {
             "cookieAuth": [],
             "csrfToken": []
           }
         ],
-        "description": "Provide exactly one of password, role or disabled. A password reset revokes every session for that user.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UpdateUser"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "Conflict": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/actions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "userAction",
+        "summary": "Start, stop or delete a hosting user",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "description": "Root or self may start/stop; delete is root-only and requires confirm=true. Stop disables web/FPM and cron while SFTP, Dufs and databases remain available.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserAction"
               }
             }
           }
@@ -342,134 +534,65 @@
               }
             }
           },
-          "400": {
+          "BadRequest": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "415": {
+          "UnsupportedMedia": {
             "$ref": "#/components/responses/UnsupportedMedia"
           }
         }
       }
     },
-    "/v1/users/{username}/tenants/{tenant_id}": {
+    "/v1/users/{user_id}/keys": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/Username"
-        },
-        {
-          "$ref": "#/components/parameters/TenantId"
+          "$ref": "#/components/parameters/UserId"
         }
       ],
-      "put": {
-        "operationId": "grantTenant",
-        "summary": "Assign a tenant (root only)",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Grant"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "revokeTenant",
-        "summary": "Revoke a tenant assignment (root only)",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Grant"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/tenants": {
       "get": {
-        "operationId": "listTenants",
-        "summary": "List visible tenants",
+        "operationId": "listUserKeys",
+        "summary": "List user SSH keys",
         "responses": {
           "200": {
-            "description": "Tenants",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Tenant"
+                    "$ref": "#/components/schemas/UserKey"
                   }
                 }
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
       "post": {
-        "operationId": "createTenant",
-        "summary": "Provision a tenant (root only)",
+        "operationId": "addUserKey",
+        "summary": "Install a user SSH key",
         "security": [
           {
             "cookieAuth": [],
             "csrfToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -477,7 +600,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateTenant"
+                "$ref": "#/components/schemas/CreateUserKey"
               }
             }
           }
@@ -488,63 +611,110 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tenant"
+                  "$ref": "#/components/schemas/UserKey"
                 }
               }
             }
           },
-          "400": {
+          "BadRequest": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "409": {
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "Conflict": {
             "$ref": "#/components/responses/Conflict"
           },
-          "415": {
+          "UnsupportedMedia": {
             "$ref": "#/components/responses/UnsupportedMedia"
           }
         }
       }
     },
-    "/v1/tenants/{tenant_id}": {
+    "/v1/users/{user_id}/keys/{key_id}": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/TenantId"
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/KeyId"
+        }
+      ],
+      "delete": {
+        "operationId": "removeUserKey",
+        "summary": "Remove a user SSH key",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedId"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/databases": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
         }
       ],
       "get": {
-        "operationId": "getTenant",
-        "summary": "One tenant",
+        "operationId": "listUserDatabases",
+        "summary": "List active user databases",
         "responses": {
           "200": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tenant"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserDatabase"
+                  }
                 }
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           }
         }
       },
-      "patch": {
-        "operationId": "renameTenant",
-        "summary": "Rename a tenant (root only)",
+      "post": {
+        "operationId": "addUserDatabase",
+        "summary": "Create a custom-named user database",
         "security": [
           {
             "cookieAuth": [],
@@ -556,105 +726,278 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RenameTenant"
+                "$ref": "#/components/schemas/CreateUserDatabase"
               }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "OK",
+          "201": {
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tenant"
+                  "$ref": "#/components/schemas/UserDatabase"
                 }
               }
             }
           },
-          "400": {
+          "BadRequest": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           },
-          "409": {
+          "Conflict": {
             "$ref": "#/components/responses/Conflict"
           },
-          "415": {
+          "UnsupportedMedia": {
             "$ref": "#/components/responses/UnsupportedMedia"
           }
         }
       }
     },
-    "/v1/tenants/{tenant_id}/actions": {
+    "/v1/users/{user_id}/databases/{database_id}": {
       "parameters": [
         {
-          "$ref": "#/components/parameters/TenantId"
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
         }
       ],
-      "post": {
-        "operationId": "tenantAction",
-        "summary": "Start, stop or delete a tenant",
+      "delete": {
+        "operationId": "removeUserDatabase",
+        "summary": "Request helper deletion of a user database",
         "security": [
           {
             "cookieAuth": [],
             "csrfToken": []
           }
         ],
-        "description": "Assigned users may start or stop their tenant. Delete is root-only and requires confirm=true.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TenantAction"
+        "responses": {
+          "200": {
+            "description": "Queued for deletion",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "deleting"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "deleting": {
+                      "type": "boolean"
+                    }
+                  }
+                }
               }
             }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
           }
-        },
+        }
+      }
+    },
+    "/v1/users/{user_id}/cron": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "get": {
+        "operationId": "listCronJobs",
+        "summary": "List user cron jobs",
         "responses": {
           "200": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Tenant"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CronJob"
+                  }
                 }
               }
             }
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addCronJob",
+        "summary": "Add a user crontab entry",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCronJob"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJob"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           },
-          "415": {
+          "UnsupportedMedia": {
             "$ref": "#/components/responses/UnsupportedMedia"
           }
         }
       }
     },
-    "/v1/domains": {
-      "get": {
-        "operationId": "listDomains",
-        "summary": "List visible domain bindings",
+    "/v1/users/{user_id}/cron/{job_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/CronJobId"
+        }
+      ],
+      "patch": {
+        "operationId": "updateCronJob",
+        "summary": "Update a user crontab entry",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCronJob"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Domains",
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJob"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeCronJob",
+        "summary": "Remove a user crontab entry",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedId"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/domains": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "get": {
+        "operationId": "listUserDomains",
+        "summary": "List user domains",
+        "responses": {
+          "200": {
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -666,14 +1009,20 @@
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
       "post": {
-        "operationId": "createDomain",
-        "summary": "Bind a hostname to a tenant",
+        "operationId": "createUserDomain",
+        "summary": "Bind a hostname to the user's relative web path",
         "security": [
           {
             "cookieAuth": [],
@@ -701,36 +1050,39 @@
               }
             }
           },
-          "400": {
+          "BadRequest": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           },
-          "409": {
+          "Conflict": {
             "$ref": "#/components/responses/Conflict"
           },
-          "415": {
+          "UnsupportedMedia": {
             "$ref": "#/components/responses/UnsupportedMedia"
           }
         }
       }
     },
-    "/v1/domains/{host}": {
+    "/v1/users/{user_id}/domains/{host}": {
       "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
         {
           "$ref": "#/components/parameters/Host"
         }
       ],
       "get": {
-        "operationId": "getDomain",
-        "summary": "One domain binding",
+        "operationId": "getUserDomain",
+        "summary": "Get a user domain",
         "responses": {
           "200": {
             "description": "OK",
@@ -742,315 +1094,20 @@
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           }
         }
       },
       "delete": {
-        "operationId": "deleteDomain",
-        "summary": "Unbind a hostname",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Removed"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/domains/{host}/verify": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/Host"
-        }
-      ],
-      "post": {
-        "operationId": "verifyDomain",
-        "summary": "Queue DNS verification",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Verify"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/metrics": {
-      "get": {
-        "operationId": "metrics",
-        "summary": "Login throttle counters (root only)",
-        "description": "Aggregate, identity-free counters for active username and source-address throttle buckets.",
-        "responses": {
-          "200": {
-            "description": "Throttle counters",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThrottleMetrics"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/v1/metrics/prometheus": {
-      "get": {
-        "operationId": "metricsPrometheus",
-        "summary": "Prometheus throttle metrics",
-        "description": "Aggregate, identity-free throttle gauges. Unauthenticated by design; restrict at nginx if required.",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Prometheus 0.0.4 text",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/adminer/authorize": {
-      "get": {
-        "operationId": "adminerAuthorize",
-        "summary": "Internal Adminer auth_request",
-        "description": "Used by nginx auth_request for /adminer/<tenant-id>/. The original URI is supplied in X-Original-URI. Accepts a panel session cookie or HTTP Basic panel credentials and returns 204 when the credentials are valid and the tenant is assigned.",
-        "parameters": [
-          {
-            "name": "X-Original-URI",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Authorized"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/files/authorize": {
-      "get": {
-        "operationId": "filesAuthorize",
-        "summary": "Internal file-access auth_request",
-        "description": "Used by nginx auth_request for /files/<tenant-id>/. The original URI is supplied in X-Original-URI. Accepts a panel session cookie or HTTP Basic panel credentials, checks tenant assignment, and returns 204 without creating a web session for Basic auth.",
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "X-Original-URI",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Authorized"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/tenants/{tenant_id}/keys": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/TenantId"
-        }
-      ],
-      "get": {
-        "operationId": "listTenantKeys",
-        "summary": "List SSH public keys for a tenant",
-        "description": "Root or an assigned panel user.",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/TenantKey"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "addTenantKey",
-        "summary": "Install an SSH public key for a tenant",
-        "description": "Root or an assigned panel user. The helper synchronizes the root-owned authorized_keys file on the next reconcile.",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateTenantKey"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TenantKey"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/tenants/{tenant_id}/keys/{key_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/TenantId"
-        },
-        {
-          "$ref": "#/components/parameters/KeyId"
-        }
-      ],
-      "delete": {
-        "operationId": "removeTenantKey",
-        "summary": "Remove an SSH public key from a tenant",
+        "operationId": "deleteUserDomain",
+        "summary": "Unbind a user domain",
         "security": [
           {
             "cookieAuth": [],
@@ -1065,12 +1122,12 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "id",
+                    "host",
                     "removed"
                   ],
                   "properties": {
-                    "id": {
-                      "type": "integer"
+                    "host": {
+                      "type": "string"
                     },
                     "removed": {
                       "type": "boolean"
@@ -1080,13 +1137,54 @@
               }
             }
           },
-          "401": {
+          "Unauthorized": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "403": {
+          "Forbidden": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "404": {
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/domains/{host}/verify": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        }
+      ],
+      "post": {
+        "operationId": "verifyUserDomain",
+        "summary": "Queue DNS verification for a user domain",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Verify"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
             "$ref": "#/components/responses/NotFound"
           }
         }
@@ -1110,21 +1208,12 @@
       "basicAuth": {
         "type": "http",
         "scheme": "basic",
-        "description": "Panel username and password for WebDAV clients on auth_request endpoints."
+        "description": "Panel username and password for auth_request endpoints/WebDAV."
       }
     },
     "parameters": {
-      "Username": {
-        "name": "username",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "string",
-          "pattern": "^[a-z0-9][a-z0-9_-]{1,31}$"
-        }
-      },
-      "TenantId": {
-        "name": "tenant_id",
+      "UserId": {
+        "name": "user_id",
         "in": "path",
         "required": true,
         "schema": {
@@ -1140,8 +1229,34 @@
         "schema": {
           "type": "string",
           "maxLength": 253
-        },
-        "description": "Canonical ASCII hostname; wildcard only as *.example.com."
+        }
+      },
+      "KeyId": {
+        "name": "key_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "DatabaseId": {
+        "name": "database_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "CronJobId": {
+        "name": "job_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "IdempotencyKey": {
         "name": "Idempotency-Key",
@@ -1152,22 +1267,12 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[!-~]+$"
-        },
-        "description": "Replays the original response for the same user and key."
-      },
-      "KeyId": {
-        "name": "key_id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "integer",
-          "minimum": 1
         }
       }
     },
     "responses": {
       "BadRequest": {
-        "description": "Malformed or invalid request",
+        "description": "Bad request",
         "content": {
           "application/json": {
             "schema": {
@@ -1177,7 +1282,7 @@
         }
       },
       "Unauthorized": {
-        "description": "Missing, invalid or expired session",
+        "description": "Unauthenticated",
         "content": {
           "application/json": {
             "schema": {
@@ -1187,7 +1292,7 @@
         }
       },
       "Forbidden": {
-        "description": "Authenticated but not authorized, or missing/invalid CSRF token",
+        "description": "Forbidden",
         "content": {
           "application/json": {
             "schema": {
@@ -1197,7 +1302,7 @@
         }
       },
       "NotFound": {
-        "description": "Resource does not exist",
+        "description": "Not found",
         "content": {
           "application/json": {
             "schema": {
@@ -1207,7 +1312,7 @@
         }
       },
       "Conflict": {
-        "description": "Unique-name or last-root conflict",
+        "description": "Conflict",
         "content": {
           "application/json": {
             "schema": {
@@ -1227,7 +1332,7 @@
         }
       },
       "RateLimited": {
-        "description": "Too many login failures for this username or source IP in the current window",
+        "description": "Too many attempts",
         "content": {
           "application/json": {
             "schema": {
@@ -1270,8 +1375,7 @@
         ],
         "properties": {
           "ok": {
-            "type": "boolean",
-            "example": true
+            "type": "boolean"
           }
         }
       },
@@ -1282,61 +1386,26 @@
         ],
         "properties": {
           "ok": {
-            "type": "boolean",
-            "example": true
-          }
-        }
-      },
-      "User": {
-        "type": "object",
-        "required": [
-          "id",
-          "username",
-          "role",
-          "disabled"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer",
-            "example": 1
-          },
-          "username": {
-            "type": "string",
-            "example": "admin"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "root",
-              "user"
-            ]
-          },
-          "disabled": {
             "type": "boolean"
           }
         }
       },
-      "UserDetail": {
-        "allOf": [
-          {
-            "type": "object",
-            "required": [
-              "user",
-              "tenants"
-            ],
-            "properties": {
-              "user": {
-                "$ref": "#/components/schemas/User"
-              },
-              "tenants": {
-                "type": "array",
-                "items": {
-                  "type": "integer"
-                }
-              }
-            }
+      "RemovedId": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "boolean"
+          },
+          "deleting": {
+            "type": "boolean"
           }
-        ]
+        }
       },
       "LoginRequest": {
         "type": "object",
@@ -1350,8 +1419,7 @@
             "type": "string"
           },
           "password": {
-            "type": "string",
-            "format": "password"
+            "type": "string"
           }
         }
       },
@@ -1366,8 +1434,7 @@
             "$ref": "#/components/schemas/User"
           },
           "csrf": {
-            "type": "string",
-            "description": "32-byte hex CSRF token for this session"
+            "type": "string"
           }
         }
       },
@@ -1380,14 +1447,10 @@
         "additionalProperties": false,
         "properties": {
           "current_password": {
-            "type": "string",
-            "format": "password"
+            "type": "string"
           },
           "new_password": {
-            "type": "string",
-            "format": "password",
-            "minLength": 12,
-            "maxLength": 1024
+            "type": "string"
           }
         }
       },
@@ -1402,8 +1465,66 @@
             "type": "boolean"
           },
           "sessions_revoked": {
-            "type": "integer",
-            "minimum": 0
+            "type": "integer"
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "role",
+          "disabled",
+          "state",
+          "root",
+          "php",
+          "quota_mb",
+          "quota_inodes",
+          "unix_user",
+          "database_user",
+          "crontab"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "root",
+              "user"
+            ]
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "php": {
+            "type": "string"
+          },
+          "quota_mb": {
+            "type": "integer"
+          },
+          "quota_inodes": {
+            "type": "integer"
+          },
+          "unix_user": {
+            "type": "string"
+          },
+          "database_user": {
+            "type": "string"
+          },
+          "crontab": {
+            "type": "string"
           }
         }
       },
@@ -1419,33 +1540,30 @@
             "type": "string"
           },
           "password": {
-            "type": "string",
-            "format": "password",
-            "minLength": 12,
-            "maxLength": 1024
+            "type": "string"
           },
           "role": {
             "type": "string",
             "enum": [
               "root",
               "user"
-            ],
-            "default": "user"
+            ]
+          },
+          "php": {
+            "type": "string"
+          },
+          "quota_mb": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
       "UpdateUser": {
         "type": "object",
-        "description": "Exactly one field.",
         "additionalProperties": false,
-        "minProperties": 1,
-        "maxProperties": 1,
         "properties": {
           "password": {
-            "type": "string",
-            "format": "password",
-            "minLength": 12,
-            "maxLength": 1024
+            "type": "string"
           },
           "role": {
             "type": "string",
@@ -1459,105 +1577,7 @@
           }
         }
       },
-      "Tenant": {
-        "type": "object",
-        "required": [
-          "id",
-          "username",
-          "php",
-          "state",
-          "root",
-          "quota_mb",
-          "quota_inodes",
-          "unix_user",
-          "database",
-          "cron_timer"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "username": {
-            "type": "string"
-          },
-          "php": {
-            "type": "string",
-            "enum": [
-              "8.2",
-              "8.5"
-            ]
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "starting",
-              "running",
-              "stopping",
-              "stopped",
-              "deleting",
-              "deleted",
-              "error"
-            ]
-          },
-          "root": {
-            "type": "string"
-          },
-          "quota_mb": {
-            "type": "integer"
-          },
-          "quota_inodes": {
-            "type": "integer"
-          },
-          "unix_user": {
-            "type": "string"
-          },
-          "database": {
-            "type": "string"
-          },
-          "cron_timer": {
-            "type": "string"
-          }
-        }
-      },
-      "CreateTenant": {
-        "type": "object",
-        "required": [
-          "username"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "username": {
-            "type": "string"
-          },
-          "php": {
-            "type": "string",
-            "enum": [
-              "8.2",
-              "8.5"
-            ],
-            "default": "8.2"
-          },
-          "quota_mb": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 1000000,
-            "default": 0
-          }
-        }
-      },
-      "RenameTenant": {
-        "type": "object",
-        "required": [
-          "username"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "username": {
-            "type": "string"
-          }
-        }
-      },
-      "TenantAction": {
+      "UserAction": {
         "type": "object",
         "required": [
           "action"
@@ -1573,8 +1593,7 @@
             ]
           },
           "confirm": {
-            "type": "boolean",
-            "description": "Must be true for delete."
+            "type": "boolean"
           }
         }
       },
@@ -1582,7 +1601,8 @@
         "type": "object",
         "required": [
           "host",
-          "tenant_id",
+          "user_id",
+          "web_path",
           "status",
           "verify_token",
           "txt_name",
@@ -1592,8 +1612,11 @@
           "host": {
             "type": "string"
           },
-          "tenant_id": {
+          "user_id": {
             "type": "integer"
+          },
+          "web_path": {
+            "type": "string"
           },
           "status": {
             "type": "string",
@@ -1629,16 +1652,16 @@
       "CreateDomain": {
         "type": "object",
         "required": [
-          "tenant_id",
           "host"
         ],
         "additionalProperties": false,
         "properties": {
-          "tenant_id": {
-            "type": "integer"
-          },
           "host": {
             "type": "string"
+          },
+          "web_path": {
+            "type": "string",
+            "default": "public_html"
           }
         }
       },
@@ -1646,14 +1669,14 @@
         "type": "object",
         "required": [
           "host",
-          "tenant_id",
+          "user_id",
           "queued"
         ],
         "properties": {
           "host": {
             "type": "string"
           },
-          "tenant_id": {
+          "user_id": {
             "type": "integer"
           },
           "queued": {
@@ -1661,36 +1684,158 @@
           }
         }
       },
-      "Removed": {
+      "UserKey": {
         "type": "object",
         "required": [
-          "host",
-          "removed"
+          "id",
+          "user_id",
+          "name",
+          "public_key",
+          "fingerprint",
+          "created_at"
         ],
         "properties": {
-          "host": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
             "type": "string"
           },
-          "removed": {
+          "public_key": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateUserKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "public_key"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        }
+      },
+      "UserDatabase": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "state",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateUserDatabase": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_]{0,63}$"
+          }
+        }
+      },
+      "CronJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "schedule",
+          "command",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateCronJob": {
+        "type": "object",
+        "required": [
+          "schedule",
+          "command"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "schedule": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
             "type": "boolean"
           }
         }
       },
-      "Grant": {
+      "UpdateCronJob": {
         "type": "object",
-        "required": [
-          "username",
-          "tenant_id",
-          "granted"
-        ],
+        "additionalProperties": false,
         "properties": {
-          "username": {
+          "schedule": {
             "type": "string"
           },
-          "tenant_id": {
-            "type": "integer"
+          "command": {
+            "type": "string"
           },
-          "granted": {
+          "enabled": {
             "type": "boolean"
           }
         }
@@ -1727,67 +1872,13 @@
         ],
         "properties": {
           "window_seconds": {
-            "type": "integer",
-            "example": 900
+            "type": "integer"
           },
           "username": {
             "$ref": "#/components/schemas/ThrottleCounters"
           },
           "ip": {
             "$ref": "#/components/schemas/ThrottleCounters"
-          }
-        }
-      },
-      "TenantKey": {
-        "type": "object",
-        "required": [
-          "id",
-          "tenant_id",
-          "name",
-          "public_key",
-          "fingerprint",
-          "created_at"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "tenant_id": {
-            "type": "integer"
-          },
-          "name": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
-          },
-          "public_key": {
-            "type": "string"
-          },
-          "fingerprint": {
-            "type": "string",
-            "pattern": "^SHA256:.+"
-          },
-          "created_at": {
-            "type": "integer"
-          }
-        }
-      },
-      "CreateTenantKey": {
-        "type": "object",
-        "required": [
-          "name",
-          "public_key"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "public_key": {
-            "type": "string",
-            "format": "ssh-public-key",
-            "description": "One plain OpenSSH public-key line; options and control characters are rejected."
           }
         }
       }

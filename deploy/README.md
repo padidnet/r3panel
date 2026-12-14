@@ -1,8 +1,8 @@
 # Deployment
 
 r3panel expects a Linux 5.6+ host (`openat2` for the helper's no-follow path
-operations), systemd, nginx, php-fpm, MariaDB and filesystem project quotas.
-Debian 12/13 are the reference platforms.
+operations), systemd, nginx, php-fpm, MariaDB, the standard `cron` daemon and
+filesystem project quotas. Debian 12/13 are the reference platforms.
 
 ## 1. Host prerequisites
 
@@ -24,13 +24,13 @@ systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 
 `/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
 also creates them for a first run. `init` normalizes the modes of existing
-state, runtime, queue and tenant-root directories as well; the tenant root must
+state, runtime, queue and user-root directories as well; the user root must
 still exist, and a wrong mode is only repaired if `r3panel` owns it. The
-runtime root is `0751` so a tenant can traverse to its own cron wrapper, while
-each per-tenant runtime directory is `0510`: owner-traversable, group-traversable
-for nginx, and not writable by the tenant. `/etc/r3panel` is `0751` and
+runtime root is `0751` so a user can traverse to its runtime sockets, while
+each per-user runtime directory is `0510`: owner-traversable, group-traversable
+for nginx, and not writable by the user. `/etc/r3panel` is `0751` and
 `/etc/r3panel/authorized_keys` is `0711` (root-owned, traverse-only) so sshd can
-read the exact root-owned authorized-keys file without letting tenants list the
+read the exact root-owned authorized-keys file without letting users list the
 directory; `r3panel.conf` remains `0640` root:`r3panel-web`.
 
 The cron unit invokes the wrapper through `/bin/sh` because `/run` is commonly
@@ -43,7 +43,6 @@ install -m 0755 r3panel /usr/local/bin/r3panel
 install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
 install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer \
     deploy/systemd/r3panel-*.path deploy/systemd/r3panel-*.socket /etc/systemd/system/
-install -m 0644 deploy/systemd/r3panel-cron.env /etc/r3panel/cron.env
 install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
 install -d -m 0755 /usr/share/r3panel
 install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
@@ -56,7 +55,7 @@ Create `/etc/r3panel/r3panel.conf` (mode `0640`, readable by the unprivileged
 
 ```ini
 state_dir       = /var/lib/r3panel
-tenant_root     = /srv/r3panel
+user_root       = /srv/r3panel
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
@@ -75,6 +74,7 @@ sshd_config     = /etc/ssh/r3panel.conf
 sshd_bin        = /usr/sbin/sshd
 sshd_service    = ssh
 mysql_bin       = /usr/bin/mariadb
+crontab_bin     = /usr/bin/crontab
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
@@ -114,33 +114,45 @@ only `r3panel-helper` regenerates the map from validated, derived targets.
 ## 4. Units
 
 ```sh
+apt-get install -y cron          # Debian/Ubuntu reference package
+systemctl enable --now cron
 systemctl enable --now r3panel-queue.path
 systemctl enable --now r3panel-helper.timer
 systemctl enable --now r3panel.service
 ```
 
 `r3panel-helper.service` is triggered by the path unit and the timer; it is not
-enabled directly. `r3panel-cron@<id>.timer`, `r3panel-dufs@<id>.service` and
+enabled directly. Its sandbox deliberately allows writes to
+`/var/spool/cron/crontabs` (per-user crontabs) in addition to `/etc`, `/srv`,
+`/run` and the panel state directories. `r3panel-dufs@<id>.service` and
 `r3panel-files@<id>.socket` instances are managed by the helper. Dufs is
-always-on for every provisioned tenant; the proxy service
+always-on for every provisioned user; the proxy service
 `r3panel-files@<id>.service` is socket-activated and exits after 30 idle seconds.
+The old `r3panel-cron@` application timer units were removed in schema v9; cron
+jobs are now real per-user crontabs.
 
 `r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
 `r3panel:r3panel-web`, is restricted to `AF_UNIX`, and has no TCP or outbound
 network access. nginx is its only client. The unit and API are optional: the
 CLI remains a complete break-glass interface.
 
-## 5. First tenant
+## 5. First user
 
 ```sh
 r3panel doctor
-r3panel tenant add shop --php 8.2 --quota-mb 2048
-r3panel domain add 30000 shop.example.com
+read -rsp 'password: ' PW
+printf '%s\n' "$PW" | r3panel user add shop --php 8.2 --quota-mb 2048
+unset PW
+r3panel domain add 30000 shop.example.com --web-path public_html
+r3panel database add 30000 shop_db
+r3panel cron add 30000 '*/5 * * * *' 'php /srv/r3panel/30000/public_html/cron.php'
 ```
 
-Adding the tenant writes a queue request; systemd starts the helper, which
-creates the user, tree, quota, database account, pool, timer, root-owned SSH
-key file, sshd Match block, and always-on Dufs/socket units.
+Adding the user writes a queue request; systemd starts the helper, which
+creates the Unix user, home, quota, MariaDB `unix_socket` account (no default
+database), pool, root-owned SSH key file, sshd Match block, and always-on
+Dufs/socket units. Each user starts with zero databases; create custom-named
+databases with `r3panel database add <user-id> <name>`.
 
 ## 6. Domains: authorization and routing
 
@@ -152,13 +164,13 @@ Two DNS records do two different jobs:
 | `<host>` A `<zone-ip>` or CNAME `<zone-host>` | routes traffic to this server | DNS resolvers |
 
 The TXT record proves ownership; the A/CNAME makes the site reachable. Pointing
-DNS at the server is **not** an ownership proof: nginx selects a tenant from
+DNS at the server is **not** an ownership proof: nginx selects a user from
 the HTTP `Host` header, which any client can send.
 
 ### Order
 
 ```sh
-r3panel domain add 30000 shop.example.com
+r3panel domain add 30000 shop.example.com --web-path public_html
 # prints the token and the exact TXT record
 
 # 1. create:  _r3panel.shop.example.com  TXT  "r3panel-verify=<token>"
@@ -170,7 +182,9 @@ r3panel domain list
 ```
 
 Pointing A/CNAME first also works, but the host answers `421` until verification
-succeeds. TXT first avoids that window.
+succeeds. TXT first avoids that window. The optional `--web-path` is relative to
+`/srv/r3panel/<user-id>` (default `public_html`); nginx serves that directory
+for the domain and rejects symlink escapes with `disable_symlinks on`.
 
 ### Examples
 
@@ -267,7 +281,7 @@ IDN names use A-labels (`xn--bcher-kva.example`) in certificate SANs and SNI.
 
 Wildcard certificates require **DNS-01**; HTTP-01 cannot validate `*.example.com`.
 Use a DNS plugin with certbot or a DNS provider with lego, and keep credentials
-outside the tenant tree, for example:
+outside user homes, for example:
 
 ```sh
 # illustrative; use your provider's plugin
@@ -298,8 +312,8 @@ the location behaviour means replacing that one file and reloading.
 
 - A wildcard private key covers every unbound subdomain of its base. Treat it
   as a high-value secret: root-only, never inside `/srv/r3panel`, never in a
-  tenant backup.
-- One shared wildcard means one key for all tenants. Per-tenant keys require
+  user backup.
+- One shared wildcard means one key for all users. Per-user keys require
   per-host certificates and server blocks, which the core does not manage.
 - Prefer TLS 1.2/1.3, enable HSTS only after every served host is HTTPS, and
   keep the certificate's SAN list as narrow as the names you actually serve.
@@ -308,16 +322,18 @@ the location behaviour means replacing that one file and reloading.
 
 ## 8. Automation
 
-`tenant` and `domain` commands accept `--json`:
+`user`, `domain`, `key`, `database` and `cron` commands accept `--json`:
 
 ```sh
 r3panel init --json
 r3panel doctor --json
-r3panel tenant add shop --json
-r3panel tenant list --json
+r3panel user add shop --json
+r3panel user list --json
 r3panel domain add 30000 shop.example.com --json
 r3panel domain list --json
-r3panel user list --json
+r3panel key list 30000 --json
+r3panel database list 30000 --json
+r3panel cron list 30000 --json
 ```
 
 `init --json` includes a `directories` array describing the resulting panel
@@ -343,8 +359,8 @@ JSON modes.
 `doctor --fix` repairs panel-owned state only: it creates a missing state
 directory (`0750`), runtime directory (`0751`), queue (`0700`), and the SQLite
 database at the current schema, and it restores those modes on directories that
-already exist. It also restores `0755` on an existing tenant root and `0600` on
-the database file. It does **not** create the tenant root — that is an
+already exist. It also restores `0755` on an existing user root and `0600` on
+the database file. It does **not** create the user root — that is an
 operator-provided mount point, and
 silently creating it could hide an unmounted filesystem — and it never creates
 or edits the nginx map or any other routing configuration. If the map is
@@ -356,26 +372,26 @@ Output is one JSON document per invocation; with `--json`, errors are emitted as
 section 9 is the primary automation interface; the CLI remains for break-glass
 and bootstrap.
 
-## 9. Operator API and panel users
+## 9. Operator API and hosting users
 
-Create the first root account. Passwords are read from stdin, never argv:
+Create the first root user. Passwords are read from stdin, never argv:
 
 ```sh
 read -rsp 'password: ' PW
 printf '%s\n' "$PW" | r3panel user add admin --role root
 unset PW
-r3panel user add alice
-r3panel user grant alice 30000
-printf '%s\n' "$NEW_PASSWORD" | r3panel user password alice
+r3panel user add alice --php 8.2 --quota-mb 2048
+r3panel user password alice
 ```
 
-The first root user is the API bootstrap. A normal user sees only assigned
-tenants. Tenant create, rename and delete are root-only through the API. Panel
-accounts can be managed both by the `r3panel user` CLI as `r3panel` on the host
-and by the root-only `/v1/users` endpoints.
+The first root user is the API bootstrap and is also a hosting user with its
+own home directory and uid. A normal user can manage only its own account
+resources (domains, databases, keys, cron); root can manage every user.
+`r3panel user start|stop|delete|rename` changes the lifecycle; `stop` disables
+PHP/web and cron while SFTP, Dufs and databases remain available.
 
 Expose the API from a **dedicated panel host** that terminates TLS. Do not add
-this location to the tenant site block:
+this location to a site block:
 
 ```nginx
 server {
@@ -392,7 +408,7 @@ server {
 Install `deploy/nginx/r3panel-api.conf` as `/etc/nginx/r3panel/api.conf`. The
 socket is `/run/r3panel/api.sock`, mode `0660`, owner `r3panel`, group
 `r3panel-web`. If `run_dir` is not `/run/r3panel`, adjust the path. The API has
-no TCP listener; keep it off tenant hosts.
+no TCP listener; keep it off customer hosts.
 
 ```sh
 curl -c cookies -H 'Content-Type: application/json' \
@@ -408,8 +424,8 @@ curl -b cookies \
   -H 'Content-Type: application/json' \
   -H 'X-CSRF-Token: …' \
   -H 'Idempotency-Key: create-shop-1' \
-  -d '{"username":"shop","php":"8.2","quota_mb":2048}' \
-  https://panel.example.com/v1/tenants
+  -d '{"username":"shop","password":"…","php":"8.2","quota_mb":2048}' \
+  https://panel.example.com/v1/users
 ```
 
 Endpoints:
@@ -423,25 +439,22 @@ Endpoints:
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
 | `POST` | `/v1/auth/password` | `{current_password,new_password}`; keeps this session, revokes the rest |
-| `GET` | `/v1/users` | root; list panel accounts |
-| `POST` | `/v1/users` | root; `{username,password,role?}` |
-| `GET` | `/v1/users/<username>` | root; account and tenant ids |
-| `PATCH` | `/v1/users/<username>` | root; exactly one of `password`, `role`, `disabled` |
-| `PUT` | `/v1/users/<username>/tenants/<id>` | root; assign tenant |
-| `DELETE` | `/v1/users/<username>/tenants/<id>` | root; revoke tenant |
-| `GET` | `/v1/tenants` | scoped to assignments |
-| `POST` | `/v1/tenants` | root; `Idempotency-Key` required |
-| `GET` | `/v1/tenants/<id>` | scoped |
-| `PATCH` | `/v1/tenants/<id>` | root; `{username}` |
-| `POST` | `/v1/tenants/<id>/actions` | `{action:"start"}` or `{action:"stop"}`; delete needs `confirm:true` (root) |
-| `GET` | `/v1/tenants/<id>/keys` | scoped; list SSH public keys |
-| `POST` | `/v1/tenants/<id>/keys` | scoped; `{name,public_key}` |
-| `DELETE` | `/v1/tenants/<id>/keys/<key-id>` | scoped; remove an SSH key |
-| `GET` | `/v1/domains` | scoped |
-| `POST` | `/v1/domains` | body `{tenant_id,host}` |
-| `GET` | `/v1/domains/<host>` | scoped |
-| `POST` | `/v1/domains/<host>/verify` | queue verification |
-| `DELETE` | `/v1/domains/<host>` | unbind |
+| `GET` | `/v1/users` | root; list hosting users |
+| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?}`; `Idempotency-Key` required |
+| `GET` | `/v1/users/<id>` | root or self |
+| `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled` |
+| `POST` | `/v1/users/<id>/actions` | root or self `{action:"start"}`/`{action:"stop"}`; `delete` root-only with `confirm:true` |
+| `GET`/`POST` | `/v1/users/<id>/keys` | root or self; list/add `{name,public_key}` |
+| `DELETE` | `/v1/users/<id>/keys/<key-id>` | root or self |
+| `GET`/`POST` | `/v1/users/<id>/databases` | root or self; list/create custom-named `{name}` |
+| `DELETE` | `/v1/users/<id>/databases/<db-id>` | root or self; queues helper drop/revoke |
+| `GET`/`POST` | `/v1/users/<id>/cron` | root or self; list/add `{schedule,command,enabled?}` |
+| `PATCH`/`DELETE` | `/v1/users/<id>/cron/<job-id>` | root or self; update/remove |
+| `GET`/`POST` | `/v1/users/<id>/domains` | root or self; list/bind `{host,web_path?}` |
+| `GET`/`DELETE` | `/v1/users/<id>/domains/<host>` | root or self |
+| `POST` | `/v1/users/<id>/domains/<host>/verify` | root or self; queue DNS verification |
+| `GET` | `/v1/files/authorize` | internal nginx `auth_request`; cookie or Basic |
+| `GET` | `/v1/adminer/authorize` | internal nginx `auth_request`; cookie or Basic |
 
 `GET /v1/metrics` returns identity-free counters for the active window:
 
@@ -477,26 +490,29 @@ scrape_configs:
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures) and per source address (thirty failures) in
-fifteen-minute windows stored in SQLite, so they survive restarts. IPv4 clients
-are keyed per address and IPv6 clients by their /64 prefix. The source address
-is nginx's `X-Real-IP`, set from `$remote_addr` in the supplied API include; if
-the header is absent or not a valid IP, the API uses a shared `local` bucket.
-Sessions use a 12-hour idle and
-seven-day absolute limit, at most five per user. Self-service password change
-re-checks the current password and keeps only the calling session; an
-administrator password reset revokes all of that user's sessions. The cookie is
-`__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
-be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
-Schema version 8 adds tenant SSH keys; any command migrates an
-older database before use. The full OpenAPI document is served at
-`GET /v1/openapi.json` and stored as [`openapi.json`](../openapi.json).
+fifteen-minute windows stored in SQLite, so they survive restarts; the same
+throttle applies to Basic auth on the file/Adminer authorization endpoints.
+IPv4 clients are keyed per address and IPv6 clients by their /64 prefix; the
+source address is nginx's `X-Real-IP`. Sessions use a 12-hour idle and seven-day
+absolute limit, at most five per user. Passwords are argon2id; session tokens
+are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json`
+and stored as [`openapi.json`](../openapi.json).
+
+**Schema v9 is a breaking model change.** Earlier RC databases used separate
+`users` and `tenants` tables; because one old panel login could own several
+tenants there is no automatic merge. Upgrading an RC database recreates the
+schema empty; bootstrap the root user again and recreate hosting users/data.
+Forward migrations from older schemas still run to v9, and v9 is current.
 
 ## 10. Adminer
 
-Adminer is provided root-owned and served through the tenant's own PHP-FPM
-pool, after the panel API authorizes the panel session and tenant assignment.
+Adminer is provided root-owned and served through the user's own PHP-FPM pool,
+after the panel API authorizes the panel session/Basic credentials and account
+ownership. Install both the pinned Adminer and the root-owned wrapper:
 
 ```sh
+install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
+install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
 install -m 0644 deploy/nginx/r3panel-adminer.conf /etc/nginx/r3panel/adminer.conf
 ```
 
@@ -511,27 +527,22 @@ include /etc/nginx/r3panel/adminer.conf;
 include /etc/nginx/r3panel/files.conf;
 ```
 
-Open `https://panel.example.com/adminer/<id>/` with:
-
-- server: `localhost`
-- username: `r3panel_<id>`
-- database: `r3panel_<id>`
-- password: blank
-
-MariaDB authenticates the PHP-FPM worker by its tenant uid over
-`unix_socket`; no database password is needed. Never include
-`adminer.conf` in the tenant site block.
+`r3panel-adminer.conf` passes `R3PANEL_DB_USER=r3panel_<id>` to the wrapper
+from the numeric URL id. The wrapper pins Adminer to that account, uses
+`localhost` with an empty password (MariaDB `unix_socket`), and auto-submits
+the prefilled login form for a passwordless panel-to-Adminer hand-off. The
+user sees all databases granted to their account; open
+`https://panel.example.com/adminer/<id>/` or add `?db=<name>` to select one.
+Never include the Adminer route in a hosted site block.
 
 Adminer can load a custom `/usr/share/r3panel/adminer.css` beside
-`adminer.php`; review the theme's license before installing it. The Adminer
-`auth_request` endpoint accepts the panel session cookie or HTTP Basic panel
-credentials (for clients that send them) and still enforces tenant assignment.
+`adminer.php`; review the theme's license before installing it.
 
 ## 11. SFTP
 
-Tenant files are accessed with OpenSSH `internal-sftp`; no `sshd_config` Match
+User files are accessed with OpenSSH `internal-sftp`; no `sshd_config` Match
 blocks are maintained by hand. The helper writes `/etc/ssh/r3panel.conf`
-(root-owned `0644`) after every change that affects tenants. Add one line near
+(root-owned `0644`) after every change that affects users. Add one line near
 the top of `/etc/ssh/sshd_config`, before any `Match` block:
 
 ```text
@@ -539,7 +550,7 @@ Include /etc/ssh/r3panel.conf
 ```
 
 The main `sshd_config` must declare an SFTP subsystem (the Debian/Ubuntu
-default `Subsystem sftp /usr/lib/openssh/sftp-server` is fine; the tenant Match
+default `Subsystem sftp /usr/lib/openssh/sftp-server` is fine; the user Match
 block's `ForceCommand internal-sftp` overrides the subsystem binary). If the
 host has no `Subsystem sftp ...` line, add one such as `Subsystem sftp
 internal-sftp` before the Match blocks. Do not add another `Subsystem sftp`
@@ -556,7 +567,7 @@ The generated include sets the global root-owned key location:
 AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
 ```
 
-and one concrete block per tenant:
+and one concrete block per user:
 
 ```text
 Match User r3panel_<id>
@@ -567,35 +578,34 @@ Match User r3panel_<id>
 ```
 
 `/srv/r3panel` stays root-owned `0755` because OpenSSH requires a root-owned
-chroot. Each tenant's `/srv/r3panel/<id>` tree stays tenant-owned `2750`; the
-SFTP login starts inside that tree, and the full tree is visible to the tenant.
-The helper writes each tenant's validated public keys to
-`/etc/r3panel/authorized_keys/r3panel_<id>` (root-owned `0644`); tenant-owned
+chroot. Each user's `/srv/r3panel/<id>` home stays user-owned `2750`; the SFTP
+login starts inside that tree, and the full home is visible to the user. The
+helper writes each user's validated public keys to
+`/etc/r3panel/authorized_keys/r3panel_<id>` (root-owned `0644`); user-owned
 `.ssh/authorized_keys` is not consulted.
 
 Manage keys through the panel:
 
 ```sh
-r3panel tenant key list 30000
-r3panel tenant key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
-r3panel tenant key remove 30000 1
+r3panel key list 30000
+r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
+r3panel key remove 30000 1
 ```
 
 or through the JSON API endpoints in section 9. Every key add/remove is
 audited. Raw `rsync` over SSH is not supported with `ForceCommand internal-sftp`;
 use `sftp`, `lftp mirror`, `rclone sync`, or a GUI SFTP client. The panel does
-not run a shell for tenants.
+not run a shell for users.
 
-`stopped` is a web/cron lifecycle state, not a file-access lock: SFTP keys and
-Dufs keep working while a tenant is stopped. A future separate `suspended`
-state can block file and database access without overloading `stop`.
+`stopped` is a web/cron lifecycle state, not a file-access lock: SFTP keys,
+Dufs and databases keep working while a user is stopped. A future separate
+`suspended` state can block file and database access without overloading `stop`.
 
 ## 12. Files: Dufs and WebDAV
 
-Dufs gives each tenant a minimal web file manager and WebDAV endpoint. It runs
-natively as the tenant uid/gid, so uploaded files are owned by the tenant and
-the kernel enforces isolation. The full tenant tree
-`/srv/r3panel/<id>` is served.
+Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
+natively as the user uid/gid, so uploaded files are owned by the user and the
+kernel enforces isolation. The full user home `/srv/r3panel/<id>` is served.
 
 Install Dufs 0.47.0 as a root-owned binary (see
 [`deploy/dufs/README.md`](dufs/README.md) for the pin and checksum), then:
@@ -611,20 +621,20 @@ nginx -t && systemctl reload nginx
 ```
 
 Add the `files.conf` include to the dedicated panel HTTPS server (see section
-10), never to a tenant site block. Each provisioned tenant gets two runtime
+10), never to a hosted site block. Each provisioned user gets two runtime
 sockets under `/run/r3panel/<id>`:
 
 - `files.sock` is root-owned, group `r3panel-web`, mode `0660`, created by
   `r3panel-files@<id>.socket`. nginx connects to it after `auth_request`.
-- `dufs/dufs.sock` is in the tenant-private `0700` backend directory, owned by
-  the tenant. `r3panel-files@<id>.service` (`systemd-socket-proxyd`) bridges
+- `dufs/dufs.sock` is in the user-private `0700` backend directory, owned by
+  the user. `r3panel-files@<id>.service` (`systemd-socket-proxyd`) bridges
   the public socket to it when needed. Dufs itself does not support systemd's
   `LISTEN_FDS`.
 
-The per-tenant Dufs unit is always-on from provisioning until deletion; stopping
-a tenant leaves file access available, matching SFTP. Deletion stops and
-disables the Dufs service, the proxy socket and the proxy service, then removes
-the tenant's authorized-keys file and runtime directory.
+The per-user Dufs unit is always-on from provisioning until deletion; stopping
+a user leaves file access available, matching SFTP. Deletion stops and disables
+the Dufs service, the proxy socket and the proxy service, then removes the
+user's authorized-keys file, databases, crontab and runtime directory.
 
 Open:
 
@@ -635,8 +645,8 @@ https://panel.example.com/files/<id>/
 The browser uses the panel session cookie. WebDAV clients use the same panel
 username and password with HTTP Basic auth against
 `https://panel.example.com/files/<id>/`; nginx calls
-`/v1/files/authorize`, which accepts either the cookie or Basic credentials and
-checks tenant assignment (and login throttles). Credentials are stripped before
+`/v1/files/authorize`, which accepts either cookie or Basic credentials and
+checks account ownership (and login throttles). Credentials are stripped before
 the request reaches Dufs. Dufs has no `--auth` rules of its own; nginx is the
 only client-facing authorization layer.
 
@@ -645,6 +655,47 @@ upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
 The optional theme [dufs-strata](https://github.com/mcking-07/dufs-strata) is
 MIT-licensed; install its built `index.html`/assets into a root-owned directory
 such as `/usr/share/r3panel/dufs-assets` and set `R3PANEL_DUFS_ASSETS` in
-`/etc/r3panel/files.env`, then restart the tenant Dufs instances. Review theme
-licenses before installing them; Dufs serves every file in the assets directory
-without authentication, so keep only theme files there.
+`/etc/r3panel/files.env`, then restart the user Dufs instances
+(`systemctl restart 'r3panel-dufs@*.service'`). Review theme licenses before
+installing them; Dufs serves every file in the assets directory without
+authentication, so keep only theme files there.
+
+## 13. Databases
+
+Users start with **zero databases**. Create custom-named databases with:
+
+```sh
+r3panel database add 30000 shop
+r3panel database list 30000
+r3panel database remove 30000 1
+```
+
+Names use lowercase letters, digits and `_`, start with a letter/digit, are
+globally unique, and cannot be server-reserved or start with `r3panel_`. The
+helper creates the MariaDB database and grants it to the user's single
+`r3panel_<id>@localhost` unix_socket account; deletion marks the row and the
+helper drops the database, clears database grants and re-grants the user's
+remaining active databases. No database passwords are stored or exposed.
+
+## 14. Crontabs
+
+cPanel-style cron jobs are real per-user crontabs managed by the standard
+`cron` daemon. Install and enable `cron` as shown in section 4; the default
+`crontab_bin` is `/usr/bin/crontab` (configure it in `r3panel.conf` if needed).
+
+```sh
+r3panel cron add 30000 '*/5 * * * *' 'php /srv/r3panel/30000/public_html/cron.php'
+r3panel cron list 30000
+r3panel cron disable 30000 1
+r3panel cron enable 30000 1
+r3panel cron remove 30000 1
+```
+
+Schedules use five fields (minute hour day-of-month month day-of-week; names
+such as `jan`/`mon`, ranges, lists and steps are accepted). Commands are
+arbitrary shell commands run as the owning Unix user, with newlines/control
+characters rejected and `%` escaped for crontab syntax. The helper writes the
+crontab on `running`, clears it on `stop`/`stopped`, and removes it on deletion;
+jobs are stored in SQLite and re-validated by the helper before writing. Long
+running polling daemons are not supported by this shared-hosting model; use
+cron/webhooks or an external worker.

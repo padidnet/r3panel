@@ -28,7 +28,7 @@ fn init_json_has_paths_schema_and_directory_modes() {
     assert_eq!(value["schema"], json!(3));
     assert_eq!(value["database_mode"], json!("0600"));
     assert_eq!(value["queue"], json!("/run/r3panel/queue"));
-    assert_eq!(value["tenant_root"], json!("/srv/r3panel"));
+    assert_eq!(value["user_root"], json!("/srv/r3panel"));
     assert_eq!(value["directories"][0]["name"], json!("state_dir"));
     assert_eq!(value["directories"][0]["mode"], json!("0750"));
     assert_eq!(value["directories"][0]["created"], json!(false));
@@ -81,7 +81,7 @@ fn init_sets_safe_directory_modes() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -109,7 +109,7 @@ fn init_normalizes_database_mode() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -143,7 +143,7 @@ fn init_normalizes_existing_directory_modes() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -178,7 +178,7 @@ fn doctor_fails_when_a_check_is_missing() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -201,7 +201,7 @@ fn doctor_succeeds_when_all_checks_pass() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -226,7 +226,7 @@ fn doctor_fix_creates_panel_paths_and_database_but_not_the_map() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -265,7 +265,7 @@ fn doctor_fix_creates_panel_paths_and_database_but_not_the_map() {
 }
 
 #[test]
-fn doctor_fix_does_not_create_the_operator_tenant_root() {
+fn doctor_fix_does_not_create_the_operator_user_root() {
     let root = std::env::temp_dir().join(format!("r3panel-doctor-root-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -273,7 +273,7 @@ fn doctor_fix_does_not_create_the_operator_tenant_root() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -304,7 +304,7 @@ fn doctor_fix_repairs_directory_modes() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),
@@ -335,7 +335,7 @@ fn doctor_fix_repairs_database_mode() {
     fs::write(
         &config_path,
         format!(
-            "state_dir = {}\ntenant_root = {}\nrun_dir = {}\nnginx_map = {}\n",
+            "state_dir = {}\nuser_root = {}\nrun_dir = {}\nnginx_map = {}\n",
             root.join("state").display(),
             root.join("tenants").display(),
             root.join("run").display(),

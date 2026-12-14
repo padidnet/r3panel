@@ -20,7 +20,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::tenants;
+use crate::hosting;
 
 /// Request file suffix.
 const SUFFIX: &str = ".req";
@@ -36,7 +36,7 @@ pub fn dir(run_dir: &Path) -> PathBuf {
 
 /// Enqueue a tenant id, replacing any existing request for it.
 pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
-    tenants::validate_id(id)
+    hosting::validate_id(id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "tenant id"))?;
     let queue = dir(run_dir);
     match fs::create_dir(&queue) {
@@ -74,7 +74,7 @@ pub fn request_id(name: &str) -> Option<i64> {
         return None;
     }
     let id = stem.parse::<i64>().ok()?;
-    tenants::validate_id(id).ok()?;
+    hosting::validate_id(id).ok()?;
     Some(id)
 }
 
@@ -103,7 +103,7 @@ pub fn pending(run_dir: &Path) -> io::Result<Vec<i64>> {
         let Ok(id) = stem.parse::<i64>() else {
             continue;
         };
-        if tenants::validate_id(id).is_err() {
+        if hosting::validate_id(id).is_err() {
             continue;
         }
         let metadata = match fs::symlink_metadata(entry.path()) {

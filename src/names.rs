@@ -15,7 +15,7 @@ pub const NAMESPACE: &str = "r3panel";
 pub const WEB_GROUP: &str = "r3panel-web";
 
 /// Tenant file tree: `<root>/<id>`.
-pub fn tree(root: &Path, id: i64) -> PathBuf {
+pub fn home(root: &Path, id: i64) -> PathBuf {
     root.join(id.to_string())
 }
 
@@ -70,16 +70,6 @@ pub fn database_user(id: i64) -> String {
     unix_user(id)
 }
 
-/// Cron timer unit: `r3panel-cron@<id>.timer`.
-pub fn cron_timer(id: i64) -> String {
-    format!("{NAMESPACE}-cron@{id}.timer")
-}
-
-/// Cron service unit: `r3panel-cron@<id>.service`.
-pub fn cron_service(id: i64) -> String {
-    format!("{NAMESPACE}-cron@{id}.service")
-}
-
 /// Always-on Dufs service unit: `r3panel-dufs@<id>.service`.
 pub fn dufs_service(id: i64) -> String {
     format!("{NAMESPACE}-dufs@{id}.service")
@@ -102,7 +92,7 @@ mod tests {
     #[test]
     fn paths_carry_the_id_unchanged() {
         assert_eq!(
-            tree(Path::new("/srv/r3panel"), 30000),
+            home(Path::new("/srv/r3panel"), 30000),
             PathBuf::from("/srv/r3panel/30000")
         );
         assert_eq!(
@@ -132,8 +122,6 @@ mod tests {
     #[test]
     fn units_follow_the_contract() {
         assert_eq!(database(30000), "r3panel_30000");
-        assert_eq!(cron_timer(30000), "r3panel-cron@30000.timer");
-        assert_eq!(cron_service(30000), "r3panel-cron@30000.service");
         assert_eq!(dufs_service(30000), "r3panel-dufs@30000.service");
         assert_eq!(files_socket_unit(30000), "r3panel-files@30000.socket");
         assert_eq!(files_proxy_service(30000), "r3panel-files@30000.service");

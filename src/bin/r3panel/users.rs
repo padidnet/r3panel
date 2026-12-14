@@ -1,4 +1,4 @@
-//! Panel user administration.
+//! Hosting user administration.
 //!
 //! Passwords are read from stdin, never argv: they must not appear in `ps` or
 //! shell history. The first root user is the bootstrap step for the API.
@@ -7,12 +7,12 @@ use std::error::Error;
 use std::io;
 use std::path::Path;
 
-use r3panel::{auth, config, present, store, tenants};
+use r3panel::{auth, config, control, hosting, present, store};
 use serde_json::json;
 
-const USAGE: &str = "usage: user add <username> [--role root|user] | \
-user password <username> | user list | user disable <username> | \
-user enable <username> | user grant <username> <id> | user revoke <username> <id>";
+const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] | \
+user password <username> | user list | user disable <username> | user enable <username> | \
+user start <id> | user stop <id> | user delete <id> --yes | user rename <id> <username>";
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
@@ -20,20 +20,33 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut store = store::Store::open(&database)?;
     store.migrate()?;
     match args.first().map(String::as_str) {
-        Some("add") => add(&mut store, args),
+        Some("add") => add(&config, &mut store, args),
         Some("password") => password(&mut store, args),
         Some("list") => list(&store, args),
         Some("disable") => disabled(&mut store, args, true),
         Some("enable") => disabled(&mut store, args, false),
-        Some("grant") => assignment(&mut store, args, true),
-        Some("revoke") => assignment(&mut store, args, false),
+        Some("start") => transition(&config, &mut store, args, control::UserAction::Start),
+        Some("stop") => transition(&config, &mut store, args, control::UserAction::Stop),
+        Some("delete") => {
+            if !args.iter().any(|arg| arg == "--yes") {
+                return Err("user delete requires --yes".into());
+            }
+            transition(&config, &mut store, args, control::UserAction::Delete)
+        }
+        Some("rename") => rename(&mut store, args),
         _ => Err(USAGE.into()),
     }
 }
 
-fn add(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+fn add(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let mut role = "user".to_string();
+    let mut php = "8.2".to_string();
+    let mut quota_mb = 0u64;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
@@ -41,18 +54,42 @@ fn add(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> 
                 role = required(args, index + 1, "--role value")?.to_string();
                 index += 2;
             }
+            "--php" => {
+                php = required(args, index + 1, "--php value")?.to_string();
+                index += 2;
+            }
+            "--quota-mb" => {
+                quota_mb = required(args, index + 1, "--quota-mb value")?.parse()?;
+                index += 2;
+            }
             "--json" => index += 1,
             other => return Err(format!("unknown option `{other}`").into()),
         }
     }
     auth::validate_role(&role)?;
+    hosting::validate_php(&php)?;
     let password = read_password()?;
     let hash = auth::hash_password(&password)?;
-    let user = store.create_user(&username, &hash, &role, super::now()?)?;
+    let user = control::create_user(
+        store,
+        config,
+        &store::NewUser {
+            username,
+            role,
+            php,
+            quota_mb,
+        },
+        &hash,
+        None,
+        super::now()?,
+    )?;
     output(
         args,
         present::user(&user),
-        &format!("user {} role={}", user.username, user.role),
+        &format!(
+            "user {} id={} role={} state={} root={}",
+            user.username, user.id, user.role, user.state, user.root
+        ),
     )
 }
 
@@ -73,14 +110,14 @@ fn list(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     if super::json_flag(args) {
         super::print_json(json!(users.iter().map(present::user).collect::<Vec<_>>()));
     } else {
-        println!("{:>6} {:<16} {:<6} status", "id", "username", "role");
+        println!(
+            "{:>6} {:<16} {:<6} {:<9} quota",
+            "id", "username", "role", "state"
+        );
         for user in users {
             println!(
-                "{:>6} {:<16} {:<6} {}",
-                user.id,
-                user.username,
-                user.role,
-                if user.disabled { "disabled" } else { "enabled" }
+                "{:>6} {:<16} {:<6} {:<9} {} MiB",
+                user.id, user.username, user.role, user.state, user.quota_mb
             );
         }
     }
@@ -101,24 +138,38 @@ fn disabled(
     )
 }
 
-fn assignment(
+fn transition(
+    config: &config::Config,
     store: &mut store::Store,
     args: &[String],
-    grant: bool,
+    action: control::UserAction,
 ) -> Result<(), Box<dyn Error>> {
-    let username = auth::validate_username(required(args, 1, "username")?)?;
-    let id: i64 = required(args, 2, "tenant id")?.parse()?;
-    tenants::validate_id(id)?;
-    if grant {
-        store.grant_tenant(&username, id)?;
+    let id = parse_id(args.get(1).ok_or("user action needs an id")?)?;
+    let user = control::user_action(store, config, id, action, None, super::now()?)?;
+    if super::json_flag(args) {
+        super::print_json(json!({ "id": user.id, "state": user.state }));
     } else {
-        store.revoke_tenant(&username, id)?;
+        println!("user {} state={}", user.id, user.state);
     }
-    output(
-        args,
-        json!({ "username": username, "tenant_id": id, "granted": grant }),
-        &format!("user {username} tenant {id} granted={grant}"),
-    )
+    Ok(())
+}
+
+fn rename(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = parse_id(args.get(1).ok_or("user rename needs an id")?)?;
+    let username = required(args, 2, "username")?;
+    let user = control::rename_user(store, id, username, None, super::now()?)?;
+    if super::json_flag(args) {
+        super::print_json(json!({ "id": user.id, "username": user.username }));
+    } else {
+        println!("user {} username={}", user.id, user.username);
+    }
+    Ok(())
+}
+
+fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
+    let id: i64 = value.parse().map_err(|_| "user id must be a number")?;
+    hosting::validate_id(id)?;
+    Ok(id)
 }
 
 fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, Box<dyn Error>> {

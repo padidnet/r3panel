@@ -1,6 +1,6 @@
 # Dufs
 
-Dufs is the per-tenant web file manager and WebDAV server. It is a separate
+Dufs is the per-user web file manager and WebDAV server. It is a separate
 root-owned binary, not vendored here.
 
 - Version: `0.47.0` (same version used for testing)
@@ -18,7 +18,7 @@ install -m 0755 dufs /usr/bin/dufs
 
 The static systemd template `r3panel-dufs@.service` reads
 `/etc/r3panel/files.env` and runs Dufs as `r3panel_<id>:r3panel_<id>` against
-`/srv/r3panel/<id>`. It binds a tenant-private Unix socket
+`/srv/r3panel/<id>`. It binds a user-private Unix socket
 (`/run/r3panel/<id>/dufs/dufs.sock`); the public nginx-facing socket
 `/run/r3panel/<id>/files.sock` is owned by `r3panel-files@<id>.socket` and
 bridged by `systemd-socket-proxyd`.

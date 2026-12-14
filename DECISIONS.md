@@ -25,26 +25,26 @@ a TCP connection. Rejected: a localhost TCP port.
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
-Cron is one static unit template per tenant (`r3panel-cron@<id>.timer` / `.service`)
+Cron is one static unit template per user (`r3panel-cron@<id>.timer` / `.service`)
 with `User=`, `ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`,
 `MemoryMax`, `TasksMax`. systemd guarantees a job never overlaps itself.
-Rejected: an in-process scheduler, per-tenant crontabs (no sandboxing).
+Rejected: an in-process scheduler, per-user crontabs (no sandboxing).
 
-## ADR-005 — One uid per tenant
+## ADR-005 — One uid per user
 
-Each tenant gets a dedicated uid/gid. This is the isolation boundary and the
+Each user gets a dedicated uid/gid. This is the isolation boundary and the
 database identity (ADR-017). Rejected: a shared web user.
 
-## ADR-006 — SQLite (WAL) for panel state, MariaDB for tenant data
+## ADR-006 — SQLite (WAL) for panel state, MariaDB for user data
 
 Panel state is small and local: SQLite with WAL, one writer, short transactions.
-Tenant applications require MySQL, so each gets its own database. Rejected: one
+User applications require MySQL, so each gets its own database. Rejected: one
 server for both, JSON files (no transactions or constraints).
 
 ## ADR-007 — The panel stores no secrets
 
 No database passwords, no tokens, no certificates. Database access is by uid
-(ADR-017); application secrets live in tenant files (`0600`). Rejected:
+(ADR-017); application secrets live in user files (`0600`). Rejected:
 encrypted secrets with a local key (same-disk key adds no protection).
 
 ## ADR-008 — Static systemd templates; the panel never authors units
@@ -60,7 +60,7 @@ if the filesystem cannot enforce them. Rejected: `du` loops (slow, racy).
 
 ## ADR-010 — No public file API
 
-Operator file operations travel over the unix socket; tenants serve their own
+Operator file operations travel over the unix socket; users serve their own
 files. Rejected: an HTTP file API with hand-rolled authorization.
 
 ## ADR-011 — One configuration file, unknown keys are errors
@@ -79,18 +79,18 @@ macros beyond derives. `cargo-deny` and a dependency count run in CI.
 
 ## ADR-014 — The panel writes data, not logic
 
-The panel may write only `/etc/nginx/r3panel/tenants.map`, a file of `map` entries
+The panel may write only `/etc/nginx/r3panel/users.map`, a file of `map` entries
 (host → root, socket). The nginx server block is static and root-owned. A `map`
 entry cannot execute, load modules or add directives. Reloading is a root-owned
 path unit running `nginx -t` and `nginx -s reload`. Rejected: generated server
-blocks per tenant.
+blocks per user.
 
 ## ADR-015 — One small privileged installer
 
 A php-fpm pool file is trusted by a root master, so it cannot be panel data.
 `r3panel-helper` is the only privileged code we write. It is installed in
 `libexec`, never setuid, and started only by systemd: a path unit for queue
-activity and a timer for purge. The queue carries tenant ids, not commands; the
+activity and a timer for purge. The queue carries user ids, not commands; the
 helper reads the desired state from SQLite and converges. Rejected: the panel as
 root, a privileged daemon with a protocol, panel-generated pools.
 
@@ -100,18 +100,18 @@ Every system object is `r3panel` + purpose + id, separator by target grammar.
 `src/names.rs` is the only place that builds them; tests assert exact strings.
 Rejected: names built at call sites, names derived from usernames.
 
-## ADR-017 — Per-tenant database account with unix_socket authentication
+## ADR-017 — Per-user database account with unix_socket authentication
 
-Each tenant gets a MariaDB account named `r3panel_<id>`, authenticated by
+Each user gets a MariaDB account named `r3panel_<id>`, authenticated by
 `unix_socket`, granted only `r3panel_<id>.*`. The kernel uid is the credential; there
 is no password to store or rotate. TCP-only applications can opt into a
 generated password account in their `.env` (`0600`), logged as an exception.
-Rejected: a shared account (cross-tenant read), password-only accounts,
+Rejected: a shared account (cross-user read), password-only accounts,
 MySQL roles.
 
 ## ADR-018 — Immutable numeric ids, changeable usernames
 
-Tenants and panel users are keyed by an allocated numeric id, never reused. The
+Users and panel users are keyed by an allocated numeric id, never reused. The
 username is a display label, unique while in use and changeable; it never
 appears in a path, unit or database name. Renaming never moves data. Rejected:
 human-readable canonical keys, ULIDs (global uniqueness we do not need, long
@@ -126,7 +126,7 @@ would block otherwise capable systems.
 
 ## ADR-020 — Domains are plain host bindings; TLS is external
 
-A tenant has zero or more domains. The core has no zone model and does not mint
+A user has zero or more domains. The core has no zone model and does not mint
 `<id>.<zone>` names; an external control plane may add one through the API as a
 bootstrap. TLS is optional and operator-managed, as in established panels.
 Rejected: a zone concept in the core, automatic wildcard certificates, ACME
@@ -134,29 +134,29 @@ state and renewal inside the panel.
 
 ## ADR-021 — Soft deletion with a seven-day purge
 
-Deleting moves a tenant to `deleting`, refuses traffic and cron immediately,
+Deleting moves a user to `deleting`, refuses traffic and cron immediately,
 keeps data for seven days, then a root timer purges tree and database. Ids and
 uids are never reused. Rejected: immediate hard delete, id reuse (a recycled id
 would recycle a uid).
 
 ## ADR-022 — Two roles
 
-`root` manages all tenants and users; `user` manages only assigned tenants
-through `user_tenants`. No per-tenant role in v1; a read-only role is additive
+`root` manages all users and users; `user` manages only assigned users
+through `user_users`. No per-user role in v1; a read-only role is additive
 later. Rejected: reseller and package hierarchies.
 
-## ADR-023 — Backups are tenant-run
+## ADR-023 — Backups are user-run
 
-The tenant's own systemd unit dumps its database over its `unix_socket` account
+The user's own systemd unit dumps its database over its `unix_socket` account
 and archives its tree as its own uid, writing to `/var/backups/r3panel/<id>`. No
 privileged backup code, and restore needs no root. Rejected: panel-run backups
-(requires root for every tenant tree), no backups (unacceptable).
+(requires root for every user tree), no backups (unacceptable).
 
 ## ADR-024 — Shared FPM masters, accepted noisy neighbours
 
 One php-fpm master per PHP version, per-pool `max_children` and `memory_limit`,
-host-level cgroup for FPM. Per-tenant cgroups would require one master per
-tenant. The trade-off is documented rather than hidden. Rejected: per-tenant
+host-level cgroup for FPM. Per-user cgroups would require one master per
+user. The trade-off is documented rather than hidden. Rejected: per-user
 masters (thousands of processes), containers (a second runtime).
 
 ## ADR-025 — Forward-only migrations
@@ -165,7 +165,7 @@ masters (thousands of processes), containers (a second runtime).
 and copies `state.db` before migrating. Rejected: down-migrations (rarely
 correct), automatic destructive changes.
 
-## ADR-026 — Sane defaults, configurable globally and per tenant
+## ADR-026 — Sane defaults, configurable globally and per user
 
 Database charset/collation/`sql_mode`, PHP limits, cron runtime, log retention
 and connection limits are configurable. Security-critical PHP directives
@@ -193,8 +193,8 @@ list and a migration — a constraint we avoid by keeping usernames cosmetic.
 
 ## ADR-029 — Audit and logs
 
-Append-only audit of actor, tenant, action and detail, retained 90 days.
-Per-tenant access/error logs rotated daily, 14 days, 100 MB cap by default, all
+Append-only audit of actor, user, action and detail, retained 90 days.
+Per-user access/error logs rotated daily, 14 days, 100 MB cap by default, all
 configurable. Rejected: audit in flat files (tamperable, no queries).
 
 ## ADR-030 — Releases and testing
@@ -207,7 +207,7 @@ VM. Rejected: untested sandbox claims, unsigned artifacts.
 
 ## ADR-031 — Uniform r3panel namespace, two binaries from one crate
 
-Every name — binaries, units, directories, tenant users and databases — uses the
+Every name — binaries, units, directories, user users and databases — uses the
 product prefix: `r3panel`, `r3panel-helper`, `r3panel_<id>`, `r3panel-cron@<id>`,
 `/srv/r3panel/<id>`. The unprivileged server and the privileged helper are two
 bin targets over one library, so validation cannot drift; the helper lives in
@@ -227,11 +227,11 @@ protocol (widens the privileged interface), direct systemd calls from the panel
 
 ## ADR-033 — Readiness is a file, not a config rewrite
 
-Stopping a tenant removes `/run/r3panel/<id>/ready`; nginx checks that file per
+Stopping a user removes `/run/r3panel/<id>/ready`; nginx checks that file per
 request. State changes therefore need no map rewrite and no reload. Domain
-changes rewrite the data-only map and enqueue a tenant so the helper reloads
+changes rewrite the data-only map and enqueue a user so the helper reloads
 nginx once. Rejected: regenerating the map on every state change (reload storms,
-write races), mapping stopped tenants to a per-state vhost (same problem with
+write races), mapping stopped users to a per-state vhost (same problem with
 more config).
 
 ## ADR-034 — Sandbox exceptions are narrow and documented
@@ -239,18 +239,18 @@ more config).
 The privileged helper runs with `ProtectSystem=strict`, an empty network surface
 and a system-call allowlist. Four exceptions are required by the work it does:
 `AF_INET`/`AF_INET6` for `nginx -t`, a writable `/var/log` for `php-fpm -t`,
-`RestrictSUIDSGID=no` because tenant trees are setgid so nginx can read files,
-and mode `0751` on `/run/r3panel` so a tenant can traverse to its own cron
-wrapper (other tenants' runtime directories stay `0750`). Each is listed in
+`RestrictSUIDSGID=no` because user trees are setgid so nginx can read files,
+and mode `0751` on `/run/r3panel` so a user can traverse to its own cron
+wrapper (other users' runtime directories stay `0750`). Each is listed in
 DESIGN and must be justified again if it ever expands.
 
 ## ADR-035 — Only root authors routing policy
 
 The panel records domain bindings in SQLite and enqueues; the helper renders the
-nginx map from validated rows, deriving every target from the tenant id, and
+nginx map from validated rows, deriving every target from the user id, and
 rewrites it on each run. A panel compromise therefore cannot point a host at `/`
-or at another tenant's FastCGI socket. Rejected: panel-written map (confused
-deputy: arbitrary root/socket targets), per-tenant server blocks written by the
+or at another user's FastCGI socket. Rejected: panel-written map (confused
+deputy: arbitrary root/socket targets), per-user server blocks written by the
 panel (same authority with more config), nginx dynamic configuration APIs (same
 boundary, more surface).
 
@@ -297,34 +297,78 @@ letting the display column drive routing (forgeable), a separate status daemon
 
 ## ADR-040 — SFTP uses the parent chroot and root-owned authorized keys
 
-OpenSSH requires `ChrootDirectory` to be root-owned, while the whole tenant
-tree `/srv/r3panel/<id>` must remain tenant-owned. The helper therefore keeps
+OpenSSH requires `ChrootDirectory` to be root-owned, while the whole user
+tree `/srv/r3panel/<id>` must remain user-owned. The helper therefore keeps
 `/srv/r3panel` root-owned `0755`, writes one generated `Match User
-r3panel_<id>` block per tenant with `ChrootDirectory /srv/r3panel` and
+r3panel_<id>` block per user with `ChrootDirectory /srv/r3panel` and
 `ForceCommand internal-sftp -d /<id>`, and points the global
 `AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
-Tenant keys are validated twice (panel and root helper) before no-follow
-writing; tenant-owned `.ssh/authorized_keys` is ignored. SFTP is public-key
+User keys are validated twice (panel and root helper) before no-follow
+writing; user-owned `.ssh/authorized_keys` is ignored. SFTP is public-key
 only, with forwarding, TTY and password authentication disabled. The helper
 unlocks system accounts to shadow `*` because `useradd --system` otherwise
 leaves them locked and OpenSSH refuses even public-key login. Rejected:
-`ChrootDirectory %h` (root-owned requirement), tenant-owned authorized keys
+`ChrootDirectory %h` (root-owned requirement), user-owned authorized keys
 (weaker authorization boundary), custom SFTP daemon (new privileged surface).
 
-## ADR-041 — Dufs is always-on per tenant behind an auth-request socket proxy
+## ADR-041 — Dufs is always-on per user behind an auth-request socket proxy
 
-Dufs provides the tenant web file manager and WebDAV without a custom file
+Dufs provides the user web file manager and WebDAV without a custom file
 protocol. It does not accept systemd `LISTEN_FDS`, so the helper enables an
-always-on `r3panel-dufs@<id>.service` (tenant uid/gid, private
+always-on `r3panel-dufs@<id>.service` (user uid/gid, private
 `/run/r3panel/<id>/dufs/dufs.sock`) and a `r3panel-files@<id>.socket` in the
 root-owned runtime directory (public `/run/r3panel/<id>/files.sock`, root:
 `r3panel-web`, `0660`, bridged by a socket-activated `systemd-socket-proxyd`
 service). nginx calls `/v1/files/authorize`, which accepts the panel session
 cookie or HTTP Basic panel credentials, applies the shared login throttle,
-checks tenant assignment, and strips credentials before Dufs. `stop`/`stopped`
+checks user assignment, and strips credentials before Dufs. `stop`/`stopped`
 leaves file access available (matching SFTP); a future distinct `suspended`
 state can block files and database access. Rejected: Dufs `--auth` secrets
-(duplicated credential store), binding Dufs directly in a tenant-writable
+(duplicated credential store), binding Dufs directly in a user-writable
 runtime directory (weakens the `0510` invariant and socket ownership), plain
 socket activation (Dufs lacks `LISTEN_FDS`), SFTPGo (larger privileged gateway
 for the current scope).
+
+
+## ADR-042 — A panel user is the hosting account
+
+Schema v9 removes the separate `tenants` table and the `user_tenants`
+assignment layer. Every panel user has an immutable hosting id (also Unix
+uid/gid), one home, a PHP pool, quota, keys, SFTP/Dufs access and cron. Domains
+bind `user_id + web_path` under the home; databases are optional and custom
+named. Root is an operator role that can manage all users; normal users manage
+only themselves. Rejected: keeping panel logins separate from hosting accounts
+(more indirection, more joins, and not cPanel-like), reseller memberships (can
+be added later as a separate relation if needed). Pre-1.0 v9 migration is a
+clean schema break because one old login could own several tenants.
+
+## ADR-043 — Custom database names with one unix_socket account per user
+
+Users start with zero MariaDB databases. A database name is validated as a
+lowercase `[a-z0-9_]` identifier, globally unique, not server-reserved and not
+starting with `r3panel_`. The helper creates the database and grants it to the
+user's `r3panel_<id>@localhost` unix_socket account. Deletion uses a `deleting`
+row state, drops the database, clears all database grants for the user and
+re-grants remaining active databases because MariaDB revokes error on absent
+grants. Rejected: one MariaDB account per database (unix_socket identity is the
+uid), forced name prefixes (user asked for custom names), storing passwords.
+
+## ADR-044 — Real per-user crontabs through the cron daemon
+
+Cron jobs are stored in SQLite and rendered by the helper into the user's
+crontab via `crontab -u r3panel_<id> -`; disabled jobs are skipped; stop clears
+the crontab; delete removes it. Both panel and helper validate five-field
+schedules and reject control characters in commands, escaping `%` for crontab
+syntax. Rejected: custom scheduler/daemon (time-zone, overlap and missed-run
+edge cases), keeping the old `cron.php` systemd timer (not arbitrary commands).
+
+## ADR-045 — Root-owned Adminer wrapper performs passwordless login
+
+`/usr/share/r3panel/index.php` is a root-owned wrapper around the pinned
+Adminer file. nginx derives `R3PANEL_DB_USER=r3panel_<id>` from the authenticated
+URL id; the wrapper pins Adminer's credentials to `localhost` / that account /
+empty password, overrides `login()` to accept only that identity, and
+auto-submits the prefilled form once. MariaDB authenticates the PHP-FPM worker
+by unix_socket uid; multiple user databases appear in Adminer's database list.
+Rejected: Adminer password auth, passing credentials in the URL, panel-side
+database CRUD endpoints.

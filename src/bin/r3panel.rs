@@ -9,7 +9,7 @@
 use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
-use r3panel::{config, control, domains, names, present, store, tenants};
+use r3panel::{config, control, domains, hosting, present, store};
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -32,27 +32,22 @@ Commands:
                                   panel-owned directories and the database
   version                         print the version
   serve                           run the unix-socket JSON API
-  user add|password|list|disable|enable|grant|revoke ...
-                                  manage panel users; passwords are read from stdin
-  tenant list                     list tenants
-  tenant add <username> [--php V] [--quota-mb N]
-                                  create a tenant and allocate its id
-  tenant start <id>               provision or restart a tenant
-  tenant stop <id>                stop web requests and cron (files stay accessible)
-  tenant delete <id> --yes        soft-delete; purged after the retention period
-  tenant rename <id> <username>   change the display label
-  tenant key list <id>            list SSH public keys
-  tenant key add <id> <name> <public-key...>
-                                  install an SSH public key (quote the key)
-  tenant key remove <id> <key-id> remove an SSH public key
-  domain add <id> <host>          bind a hostname to a tenant
+  user add|password|list|disable|enable|start|stop|delete|rename ...
+                                  manage hosting users; passwords are read from stdin
+  domain add <user-id> <host> [--web-path PATH]
+                                  bind a hostname to a user's relative web path
   domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
+  key list|add|remove <user-id> ... manage a user's SSH public keys
+  database list|add|remove <user-id> ...
+                                  manage custom-named MariaDB databases
+  cron list|add|remove|enable|disable <user-id> ...
+                                  manage the user's crontab entries
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
-  --json                          machine-readable output (init, doctor, tenant, domain, user)
+  --json                          machine-readable output (init, doctor, user, domain, key, database, cron)
   --fix                           with doctor: create missing panel-owned paths, repair
                                   their modes, and create the database
 ";
@@ -106,9 +101,11 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             json_flag(&rest),
             rest.iter().any(|argument| argument == "--fix"),
         ),
-        "tenant" => tenant(&config_path, &rest[1..]),
         "domain" => domain(&config_path, &rest[1..]),
         "user" => users::run(&config_path, &rest[1..]),
+        "key" => key(&config_path, &rest[1..]),
+        "database" => database(&config_path, &rest[1..]),
+        "cron" => cron(&config_path, &rest[1..]),
         "serve" => r3panel::serve::serve(&config_path),
         other => Err(format!("unknown command `{other}` (try `r3panel help`)").into()),
     }
@@ -154,17 +151,17 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         created,
         normalized,
     ));
-    if !config.tenant_root.is_dir() {
+    if !config.user_root.is_dir() {
         return Err(format!(
-            "tenant root {} must exist (see deploy/README.md)",
-            config.tenant_root.display()
+            "user home root {} must exist (see deploy/README.md)",
+            config.user_root.display()
         )
         .into());
     }
-    let normalized = normalize_directory(&config.tenant_root, 0o755)?;
+    let normalized = normalize_directory(&config.user_root, 0o755)?;
     directories.push(DirectoryMode::new(
-        "tenant_root",
-        &config.tenant_root,
+        "user_root",
+        &config.user_root,
         0o755,
         false,
         normalized,
@@ -189,7 +186,7 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     } else {
         println!("initialised {}", config.state_dir.display());
         println!("database    {} (schema {version})", database.display());
-        println!("tenants     {}", config.tenant_root.display());
+        println!("user home   {}", config.user_root.display());
     }
     Ok(())
 }
@@ -361,7 +358,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
         // The tenant root is an operator-provided mount point; init refuses to
         // create it, and --fix must not mask a missing or unmounted filesystem.
         // Its mode is still repaired when it exists.
-        directory_check("tenant_root", &config.tenant_root, 0o755, fix, false),
+        directory_check("user_root", &config.user_root, 0o755, fix, false),
         database_check(&database, fix),
         directory_check("queue", &config.queue_dir(), 0o700, fix, true),
         Check {
@@ -454,7 +451,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                         .map(octal)
                         .unwrap_or_else(|| "?".to_string())
                 ),
-                ("tenant_root", "missing") => println!(
+                ("user_root", "missing") => println!(
                     "tenant root   {} missing (create it; see deploy/README.md)",
                     check.path
                 ),
@@ -481,7 +478,7 @@ fn init_json(
         "database": config.state_dir.join("state.db").display().to_string(),
         "database_mode": octal(DATABASE_MODE),
         "schema": schema,
-        "tenant_root": config.tenant_root.display().to_string(),
+        "user_root": config.user_root.display().to_string(),
         "run_dir": config.run_dir.display().to_string(),
         "queue": config.queue_dir().display().to_string(),
         "directories": directories
@@ -519,218 +516,48 @@ fn doctor_json(config_path: &Path, checks: &[Check], fix: bool) -> Value {
     })
 }
 
-fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
-    let config = config::Config::load(config_path)?;
-    let database = config.state_dir.join("state.db");
-    let mut store = store::Store::open(&database)?;
-    store.migrate()?;
-    match args.first().map(String::as_str) {
-        Some("list") => {
-            let tenants = store.tenants()?;
-            if json_flag(args) {
-                print_json(json!(tenants
-                    .iter()
-                    .map(present::tenant)
-                    .collect::<Vec<_>>()));
-            } else {
-                println!(
-                    "{:>6} {:<16} {:<6} {:<9} quota",
-                    "id", "username", "php", "state"
-                );
-                for tenant in tenants {
-                    println!(
-                        "{:>6} {:<16} {:<6} {:<9} {} MiB",
-                        tenant.id, tenant.username, tenant.php, tenant.state, tenant.quota_mb
-                    );
-                }
-            }
-            Ok(())
-        }
-        Some("add") => add_tenant(&config, &mut store, args),
-        Some("start") => transition(&config, &mut store, args, control::TenantAction::Start),
-        Some("stop") => transition(&config, &mut store, args, control::TenantAction::Stop),
-        Some("delete") => {
-            if !args.iter().any(|arg| arg == "--yes") {
-                return Err("tenant delete requires --yes".into());
-            }
-            transition(&config, &mut store, args, control::TenantAction::Delete)
-        }
-        Some("rename") => {
-            let id = parse_id(args.get(1).ok_or("tenant rename needs an id")?)?;
-            let username = args.get(2).ok_or("tenant rename needs a username")?;
-            let tenant = control::rename_tenant(&mut store, id, username, None, now()?)?;
-            if json_flag(args) {
-                print_json(json!({ "id": tenant.id, "username": tenant.username }));
-            } else {
-                println!("tenant {} username={}", tenant.id, tenant.username);
-            }
-            Ok(())
-        }
-        Some("key") => tenant_key(&config, &mut store, &args[1..]),
-        _ => Err(
-            "usage: tenant list | tenant add <username> | tenant start <id> | \
-                  tenant stop <id> | tenant delete <id> --yes | tenant rename <id> <username> | \
-                  tenant key list|add|remove ..."
-                .into(),
-        ),
-    }
-}
-
-fn add_tenant(
-    config: &config::Config,
-    store: &mut store::Store,
-    args: &[String],
-) -> Result<(), Box<dyn Error>> {
-    let username = args.get(1).ok_or("tenant add needs a username")?.clone();
-    tenants::validate_username(&username)?;
-
-    let mut php = "8.2".to_string();
-    let mut quota_mb = 0u64;
-    let mut json = false;
-    let mut index = 2;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--json" => {
-                json = true;
-                index += 1;
-            }
-            "--php" => {
-                php = args.get(index + 1).ok_or("--php needs a value")?.clone();
-                index += 2;
-            }
-            "--quota-mb" => {
-                quota_mb = args
-                    .get(index + 1)
-                    .ok_or("--quota-mb needs a value")?
-                    .parse()?;
-                index += 2;
-            }
-            other => return Err(format!("unknown option `{other}`").into()),
-        }
-    }
-    let tenant = control::create_tenant(
-        store,
-        config,
-        &store::NewTenant {
-            username,
-            php,
-            quota_mb,
-        },
-        None,
-        now()?,
-    )?;
-
-    if json {
-        print_json(present::tenant(&tenant));
-    } else {
-        println!(
-            "tenant {} username={} state={}",
-            tenant.id, tenant.username, tenant.state
-        );
-        println!("  tree   {}", tenant.root);
-        println!("  user   {}", names::unix_user(tenant.id));
-        println!("  db     {}", names::database(tenant.id));
-        println!("  timer  {}", names::cron_timer(tenant.id));
-    }
-    Ok(())
-}
-
-fn tenant_key(
-    config: &config::Config,
-    store: &mut store::Store,
-    args: &[String],
-) -> Result<(), Box<dyn Error>> {
-    let json = json_flag(args);
-    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
-    match args.first().map(|arg| arg.as_str()) {
-        Some("list") => {
-            let id = parse_id(args.get(1).ok_or("tenant key list needs a tenant id")?)?;
-            if store.tenant(id)?.is_none() {
-                return Err(format!("tenant {id} does not exist").into());
-            }
-            let keys = store.tenant_keys(id)?;
-            if json {
-                print_json(json!(keys
-                    .iter()
-                    .map(present::tenant_key)
-                    .collect::<Vec<_>>()));
-            } else {
-                for key in keys {
-                    println!(
-                        "{} {} {} {}",
-                        key.id, key.tenant_id, key.name, key.fingerprint
-                    );
-                }
-            }
-            Ok(())
-        }
-        Some("add") => {
-            let id = parse_id(args.get(1).ok_or("tenant key add needs a tenant id")?)?;
-            let name = args.get(2).ok_or("tenant key add needs a name")?;
-            let key_parts: Vec<&str> = args
-                .iter()
-                .skip(3)
-                .map(|arg| arg.as_str())
-                .collect();
-            if key_parts.is_empty() {
-                return Err("tenant key add needs a public key".into());
-            }
-            let public_key = key_parts.join(" ");
-            let key = control::add_tenant_key(
-                store,
-                config,
-                id,
-                name,
-                &public_key,
-                None,
-                now()?,
-            )?;
-            if json {
-                print_json(present::tenant_key(&key));
-            } else {
-                println!(
-                    "key {} tenant={} name={} fingerprint={}",
-                    key.id, key.tenant_id, key.name, key.fingerprint
-                );
-            }
-            Ok(())
-        }
-        Some("remove") => {
-            let id = parse_id(args.get(1).ok_or("tenant key remove needs a tenant id")?)?;
-            let key_id: i64 = args
-                .get(2)
-                .ok_or("tenant key remove needs a key id")?
-                .parse()
-                .map_err(|_| "key id must be a number")?;
-            if key_id <= 0 {
-                return Err("key id must be positive".into());
-            }
-            control::remove_tenant_key(store, config, id, key_id, None, now()?)?;
-            if json {
-                print_json(json!({ "id": key_id, "removed": true }));
-            } else {
-                println!("key {key_id} removed from tenant {id}");
-            }
-            Ok(())
-        }
-        _ => Err("usage: tenant key list <id> | tenant key add <id> <name> <public-key> | tenant key remove <id> <key-id>".into()),
-    }
-}
-
 fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
     store.migrate()?;
-    match args.first().map(String::as_str) {
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
         Some("add") => {
-            let id = parse_id(args.get(1).ok_or("domain add needs a tenant id")?)?;
+            let id = parse_id(args.get(1).ok_or("domain add needs a user id")?)?;
             let host = args.get(2).ok_or("domain add needs a host")?;
-            let domain = control::create_domain(&mut store, &config, id, host, None, now()?)?;
-            if json_flag(args) {
+            let mut web_path = None;
+            let mut index = 3;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--web-path" => {
+                        web_path = Some(
+                            args.get(index + 1)
+                                .ok_or("--web-path needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown option `{other}`").into()),
+                }
+            }
+            let domain = control::create_domain(
+                &mut store,
+                &config,
+                id,
+                host,
+                web_path,
+                None,
+                now()?,
+            )?;
+            if json {
                 print_json(present::domain(&domain));
             } else {
-                println!("domain {} -> tenant {} ({})", domain.host, id, domain.status);
+                println!(
+                    "domain {} -> user {} web_path={} ({})",
+                    domain.host, id, domain.web_path, domain.status
+                );
                 if domain.status != "verified" {
                     println!(
                         "  add DNS TXT: {} = r3panel-verify={}",
@@ -744,9 +571,10 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("verify") => {
             let host = args.get(1).ok_or("domain verify needs a host")?;
-            let (host, tenant_id) = control::verify_domain(&mut store, &config, host, None, now()?)?;
-            if json_flag(args) {
-                print_json(json!({ "host": host, "tenant_id": tenant_id, "queued": true }));
+            let (host, user_id) =
+                control::verify_domain(&mut store, &config, host, None, now()?)?;
+            if json {
+                print_json(json!({ "host": host, "user_id": user_id, "queued": true }));
             } else {
                 println!("verification queued for {host}");
             }
@@ -755,7 +583,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("remove") => {
             let host = args.get(1).ok_or("domain remove needs a host")?;
             let (host, _) = control::delete_domain(&mut store, &config, host, None, now()?)?;
-            if json_flag(args) {
+            if json {
                 print_json(json!({ "host": host, "removed": true }));
             } else {
                 println!("domain {host} removed");
@@ -764,52 +592,276 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("list") => {
             let domains = store.domains()?;
-            if json_flag(args) {
+            if json {
                 print_json(json!(domains.iter().map(present::domain).collect::<Vec<_>>()));
             } else {
                 for domain in domains {
                     match domain.status.as_str() {
-                        "verified" => {
-                            println!("{} tenant={} verified", domain.host, domain.tenant_id);
-                        }
-                        "failing" => {
-                            println!(
-                                "{} tenant={} failing (routing continues during grace)",
-                                domain.host, domain.tenant_id
-                            );
-                        }
-                        _ => {
-                            println!(
-                                "{} tenant={} pending token={}",
-                                domain.host, domain.tenant_id, domain.token
-                            );
-                        }
+                        "verified" => println!(
+                            "{} user={} web_path={} verified",
+                            domain.host, domain.user_id, domain.web_path
+                        ),
+                        "failing" => println!(
+                            "{} user={} web_path={} failing (routing continues during grace)",
+                            domain.host, domain.user_id, domain.web_path
+                        ),
+                        _ => println!(
+                            "{} user={} web_path={} pending token={}",
+                            domain.host, domain.user_id, domain.web_path, domain.token
+                        ),
                     }
                 }
             }
             Ok(())
         }
-        _ => Err(
-            "usage: domain add <id> <host> | domain verify <host> | domain remove <host> | domain list"
-                .into(),
-        ),
+        _ => Err("usage: domain add <user-id> <host> [--web-path PATH] | domain verify <host> | domain remove <host> | domain list".into()),
     }
 }
 
-fn transition(
-    config: &config::Config,
-    store: &mut store::Store,
-    args: &[String],
-    action: control::TenantAction,
-) -> Result<(), Box<dyn Error>> {
-    let id = parse_id(args.get(1).ok_or("this command needs a tenant id")?)?;
-    let tenant = control::tenant_action(store, config, id, action, None, now()?)?;
-    if json_flag(args) {
-        print_json(json!({ "id": tenant.id, "state": tenant.state }));
-    } else {
-        println!("tenant {} state={}", tenant.id, tenant.state);
+fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let id = parse_id(args.get(1).ok_or("key list needs a user id")?)?;
+            if store.user(id)?.is_none() {
+                return Err(format!("user {id} does not exist").into());
+            }
+            let keys = store.user_keys(id)?;
+            if json {
+                print_json(json!(keys.iter().map(present::user_key).collect::<Vec<_>>()));
+            } else {
+                for key in keys {
+                    println!("{} {} {} {}", key.id, key.user_id, key.name, key.fingerprint);
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let id = parse_id(args.get(1).ok_or("key add needs a user id")?)?;
+            let name = args.get(2).ok_or("key add needs a name")?;
+            let parts: Vec<&str> = args.iter().skip(3).map(|arg| arg.as_str()).collect();
+            if parts.is_empty() {
+                return Err("key add needs a public key".into());
+            }
+            let key = control::add_user_key(
+                &mut store,
+                &config,
+                id,
+                name,
+                &parts.join(" "),
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::user_key(&key));
+            } else {
+                println!(
+                    "key {} user={} name={} fingerprint={}",
+                    key.id, key.user_id, key.name, key.fingerprint
+                );
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let id = parse_id(args.get(1).ok_or("key remove needs a user id")?)?;
+            let key_id: i64 = args
+                .get(2)
+                .ok_or("key remove needs a key id")?
+                .parse()
+                .map_err(|_| "key id must be a number")?;
+            if key_id <= 0 {
+                return Err("key id must be positive".into());
+            }
+            control::remove_user_key(&mut store, &config, id, key_id, None, now()?)?;
+            if json {
+                print_json(json!({ "id": key_id, "removed": true }));
+            } else {
+                println!("key {key_id} removed from user {id}");
+            }
+            Ok(())
+        }
+        _ => Err("usage: key list <user-id> | key add <user-id> <name> <public-key> | key remove <user-id> <key-id>".into()),
     }
-    Ok(())
+}
+
+fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let id = parse_id(args.get(1).ok_or("database list needs a user id")?)?;
+            if store.user(id)?.is_none() {
+                return Err(format!("user {id} does not exist").into());
+            }
+            let databases: Vec<store::UserDatabase> = store
+                .user_databases(id)?
+                .into_iter()
+                .filter(|database| database.state == "active")
+                .collect();
+            if json {
+                print_json(json!(databases
+                    .iter()
+                    .map(present::user_database)
+                    .collect::<Vec<_>>()));
+            } else {
+                for database in databases {
+                    println!("{} {} {}", database.id, database.user_id, database.name);
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let id = parse_id(args.get(1).ok_or("database add needs a user id")?)?;
+            let name = args.get(2).ok_or("database add needs a name")?;
+            let database =
+                control::add_user_database(&mut store, &config, id, name, None, now()?)?;
+            if json {
+                print_json(present::user_database(&database));
+            } else {
+                println!(
+                    "database {} user={} name={}",
+                    database.id, database.user_id, database.name
+                );
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let id = parse_id(args.get(1).ok_or("database remove needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database remove needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            if database_id <= 0 {
+                return Err("database id must be positive".into());
+            }
+            control::delete_user_database(&mut store, &config, id, database_id, None, now()?)?;
+            if json {
+                print_json(json!({ "id": database_id, "deleting": true }));
+            } else {
+                println!("database {database_id} queued for deletion for user {id}");
+            }
+            Ok(())
+        }
+        _ => Err("usage: database list <user-id> | database add <user-id> <name> | database remove <user-id> <db-id>".into()),
+    }
+}
+
+fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let id = parse_id(args.get(1).ok_or("cron list needs a user id")?)?;
+            if store.user(id)?.is_none() {
+                return Err(format!("user {id} does not exist").into());
+            }
+            let jobs = store.cron_jobs(id)?;
+            if json {
+                print_json(json!(jobs.iter().map(present::cron_job).collect::<Vec<_>>()));
+            } else {
+                for job in jobs {
+                    println!(
+                        "{} {} enabled={} schedule='{}' command={}",
+                        job.id, job.user_id, job.enabled, job.schedule, job.command
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let id = parse_id(args.get(1).ok_or("cron add needs a user id")?)?;
+            let schedule = args.get(2).ok_or("cron add needs a quoted schedule")?;
+            let parts: Vec<&str> = args.iter().skip(3).map(|arg| arg.as_str()).collect();
+            if parts.is_empty() {
+                return Err("cron add needs a command".into());
+            }
+            let command = parts.join(" ");
+            let job = control::add_cron_job(
+                &mut store,
+                &config,
+                id,
+                &control::CronJobFields {
+                    schedule: Some(schedule),
+                    command: Some(&command),
+                    enabled: Some(true),
+                },
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::cron_job(&job));
+            } else {
+                println!(
+                    "cron {} user={} enabled={} schedule='{}' command={}",
+                    job.id, job.user_id, job.enabled, job.schedule, job.command
+                );
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let id = parse_id(args.get(1).ok_or("cron remove needs a user id")?)?;
+            let job_id: i64 = args
+                .get(2)
+                .ok_or("cron remove needs a job id")?
+                .parse()
+                .map_err(|_| "job id must be a number")?;
+            if job_id <= 0 {
+                return Err("job id must be positive".into());
+            }
+            control::remove_cron_job(&mut store, &config, id, job_id, None, now()?)?;
+            if json {
+                print_json(json!({ "id": job_id, "removed": true }));
+            } else {
+                println!("cron job {job_id} removed from user {id}");
+            }
+            Ok(())
+        }
+        Some(action @ ("enable" | "disable")) => {
+            let id = parse_id(args.get(1).ok_or("cron action needs a user id")?)?;
+            let job_id: i64 = args
+                .get(2)
+                .ok_or("cron action needs a job id")?
+                .parse()
+                .map_err(|_| "job id must be a number")?;
+            if job_id <= 0 {
+                return Err("job id must be positive".into());
+            }
+            let job = control::update_cron_job(
+                &mut store,
+                &config,
+                id,
+                job_id,
+                &control::CronJobFields {
+                    schedule: None,
+                    command: None,
+                    enabled: Some(action == "enable"),
+                },
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::cron_job(&job));
+            } else {
+                println!("cron {} enabled={}", job.id, job.enabled);
+            }
+            Ok(())
+        }
+        _ => Err("usage: cron list <user-id> | cron add <user-id> '<schedule>' <command...> | cron remove <user-id> <job-id> | cron enable|disable <user-id> <job-id>".into()),
+    }
 }
 
 fn json_flag(args: &[String]) -> bool {
@@ -821,8 +873,8 @@ fn print_json(value: Value) {
 }
 
 fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
-    let id: i64 = value.parse().map_err(|_| "tenant id must be a number")?;
-    tenants::validate_id(id)?;
+    let id: i64 = value.parse().map_err(|_| "user id must be a number")?;
+    hosting::validate_id(id)?;
     Ok(id)
 }
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=r3panel file-access socket proxy for tenant %i
+Description=r3panel file-access socket proxy for user %i
 Documentation=https://github.com/padidnet/r3panel
 Requires=r3panel-files@%i.socket
 After=r3panel-files@%i.socket r3panel-dufs@%i.service

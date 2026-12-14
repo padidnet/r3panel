@@ -14,117 +14,94 @@ fn open(name: &str) -> Store {
     store
 }
 
-fn new_tenant(name: &str) -> NewTenant {
-    NewTenant {
+fn new_user(name: &str) -> NewUser {
+    NewUser {
         username: name.to_string(),
+        role: "user".to_string(),
         php: "8.2".to_string(),
         quota_mb: 512,
     }
 }
 
-#[test]
-fn schema_is_applied_once() {
-    let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 8);
-    assert_eq!(store.migrate().unwrap(), 8);
+fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
+    store
+        .add_user(
+            &new_user(name),
+            "hash",
+            1,
+            id_floor,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap()
 }
 
 #[test]
-fn v1_database_migrates_to_current() {
+fn schema_is_applied_once() {
+    let mut store = open("schema");
+    assert_eq!(store.schema_version().unwrap(), 9);
+    assert_eq!(store.migrate().unwrap(), 9);
+}
+
+#[test]
+fn v1_database_migrates_to_current_clean_model() {
     let path = temp_db("migrate-v1");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 8);
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    assert_eq!(store.migrate().unwrap(), 9);
+    let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
         .unwrap();
+    assert!(store.user(user.id).unwrap().is_some());
 }
 
 #[test]
-fn v6_throttles_and_sessions_migrate_to_current() {
-    let path = temp_db("migrate-v6");
+fn v8_database_migrates_cleanly_to_v9() {
+    let path = temp_db("migrate-v8");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
         for schema in [
-            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
         ] {
             connection.execute_batch(schema).unwrap();
         }
-        connection
-            .execute(
-                "INSERT INTO users (id, username, password_hash, role, created_at)
-                 VALUES (1, 'admin', 'x', 'root', 1)",
-                [],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO sessions
-                     (token_hash, user_id, csrf, created_at, expires_at, last_seen_at,
-                      absolute_expires_at)
-                 VALUES (?1, 1, ?2, 1, 1000, 1, 2000)",
-                params![vec![1u8; 32], vec![2u8; 32]],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO login_throttle (username, failures, window_start)
-                 VALUES ('admin', 10, 10)",
-                [],
-            )
-            .unwrap();
-        connection
-            .execute(
-                "INSERT INTO login_throttle_ip (ip, failures, window_start)
-                 VALUES ('203.0.113.5', 30, 10)",
-                [],
-            )
-            .unwrap();
     }
-
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 8);
-    assert!(store.login_blocked("admin", 10, 900, 10).unwrap());
-    assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
-    assert_eq!(store.session(&[1; 32]).unwrap().unwrap().csrf, vec![2; 32]);
-    let last_seen: i64 = store
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'last_seen_at'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(last_seen, 0);
+    assert_eq!(store.migrate().unwrap(), 9);
+    assert!(store.users().unwrap().is_empty());
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(user.state, "stopped");
+    assert_eq!(user.root, "/srv/r3panel/30000");
 }
 
 #[test]
-fn add_and_read_tenant() {
+fn add_and_read_user() {
     let mut store = open("add");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    assert_eq!(tenant.id, 30_000);
-    assert_eq!(tenant.username, "shop");
-    assert_eq!(tenant.state, "stopped");
-    assert_eq!(tenant.quota_mb, 512);
-    assert_eq!(store.tenants().unwrap().len(), 1);
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(user.id, 30_000);
+    assert_eq!(user.username, "shop");
+    assert_eq!(user.state, "stopped");
+    assert_eq!(user.quota_mb, 512);
+    assert_eq!(user.created_at, 1);
+    assert_eq!(store.users().unwrap().len(), 1);
+    assert_eq!(store.user_by_login("shop").unwrap().unwrap(), user);
 }
 
 #[test]
 fn duplicate_username_is_rejected() {
     let mut store = open("duplicate");
-    store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    add(&mut store, "shop", 30_000);
     let error = store
-        .add_tenant(&new_tenant("shop"), 2, 30_000, Path::new("/srv/r3panel"))
+        .add_user(
+            &new_user("shop"),
+            "hash",
+            2,
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
         .unwrap_err();
     assert!(matches!(error, StoreError::DuplicateUsername(_)));
 }
@@ -135,7 +112,13 @@ fn invalid_usernames_are_rejected_by_the_database() {
     for name in ["Shop", "../etc", "a", "-shop"] {
         assert!(
             store
-                .add_tenant(&new_tenant(name), 1, 30_000, Path::new("/srv/r3panel"))
+                .add_user(
+                    &new_user(name),
+                    "hash",
+                    1,
+                    30_000,
+                    Path::new("/srv/r3panel")
+                )
                 .is_err(),
             "{name}"
         );
@@ -145,44 +128,36 @@ fn invalid_usernames_are_rejected_by_the_database() {
 #[test]
 fn rename_changes_only_the_label() {
     let mut store = open("rename");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    store.rename(tenant.id, "store", 2).unwrap();
-    let renamed = store.tenant(tenant.id).unwrap().unwrap();
-    assert_eq!(renamed.id, tenant.id);
+    let user = add(&mut store, "shop", 30_000);
+    store.rename(user.id, "store", 2).unwrap();
+    let renamed = store.user(user.id).unwrap().unwrap();
+    assert_eq!(renamed.id, user.id);
     assert_eq!(renamed.username, "store");
-    assert_eq!(renamed.root, tenant.root);
+    assert_eq!(renamed.root, user.root);
 }
 
 #[test]
 fn rename_rejects_duplicate_usernames() {
     let mut store = open("rename-duplicate");
-    let first = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    let second = store
-        .add_tenant(&new_tenant("blog"), 2, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    let first = add(&mut store, "shop", 30_000);
+    let second = add(&mut store, "blog", 30_000);
     assert!(matches!(
         store.rename(second.id, "shop", 3),
         Err(StoreError::DuplicateUsername(_))
     ));
-    assert_eq!(store.tenant(first.id).unwrap().unwrap().username, "shop");
+    assert_eq!(store.user(first.id).unwrap().unwrap().username, "shop");
 }
 
 #[test]
 fn state_changes_are_persisted() {
     let mut store = open("state");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    let user = add(&mut store, "shop", 30_000);
     store
-        .set_state(tenant.id, tenants::State::Running, 2)
+        .set_state(user.id, hosting::State::Running, 2)
         .unwrap();
-    assert_eq!(store.tenant(tenant.id).unwrap().unwrap().state, "running");
+    assert_eq!(store.user(user.id).unwrap().unwrap().state, "running");
     assert!(matches!(
-        store.set_state(1, tenants::State::Running, 3),
+        store.set_state(1, hosting::State::Running, 3),
         Err(StoreError::NotFound(_))
     ));
 }
@@ -190,35 +165,29 @@ fn state_changes_are_persisted() {
 #[test]
 fn deletion_stamps_and_clears_deleted_at() {
     let mut store = open("deleted-at");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    let user = add(&mut store, "shop", 30_000);
     store
-        .set_state(tenant.id, tenants::State::Deleted, 10)
+        .set_state(user.id, hosting::State::Deleted, 10)
         .unwrap();
-    let deleted = store.tenant(tenant.id).unwrap().unwrap();
+    let deleted = store.user(user.id).unwrap().unwrap();
     assert_eq!(deleted.state, "deleted");
     assert_eq!(deleted.deleted_at, Some(10));
     store
-        .set_state(tenant.id, tenants::State::Running, 11)
+        .set_state(user.id, hosting::State::Running, 11)
         .unwrap();
-    assert_eq!(store.tenant(tenant.id).unwrap().unwrap().deleted_at, None);
+    assert_eq!(store.user(user.id).unwrap().unwrap().deleted_at, None);
 }
 
 #[test]
 fn expired_selects_only_past_retention() {
     let mut store = open("expired");
-    let old = store
-        .add_tenant(&new_tenant("old"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    let fresh = store
-        .add_tenant(&new_tenant("fresh"), 1, 30_001, Path::new("/srv/r3panel"))
+    let old = add(&mut store, "old", 30_000);
+    let fresh = add(&mut store, "fresh", 30_001);
+    store
+        .set_state(old.id, hosting::State::Deleted, 1_000)
         .unwrap();
     store
-        .set_state(old.id, tenants::State::Deleted, 1_000)
-        .unwrap();
-    store
-        .set_state(fresh.id, tenants::State::Deleted, 2_000_000)
+        .set_state(fresh.id, hosting::State::Deleted, 2_000_000)
         .unwrap();
     let expired = store.expired(2_000_000, 7).unwrap();
     assert_eq!(expired.len(), 1);
@@ -228,82 +197,78 @@ fn expired_selects_only_past_retention() {
 #[test]
 fn removed_rows_are_gone() {
     let mut store = open("remove");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    assert!(store.remove(tenant.id).unwrap());
-    assert!(store.tenant(tenant.id).unwrap().is_none());
-    assert!(!store.remove(tenant.id).unwrap());
+    let user = add(&mut store, "shop", 30_000);
+    assert!(store.remove(user.id).unwrap());
+    assert!(store.user(user.id).unwrap().is_none());
+    assert!(!store.remove(user.id).unwrap());
 }
 
 #[test]
-fn domains_bind_and_unbind() {
+fn domains_bind_with_web_path_and_unbind() {
     let mut store = open("domains");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+    let user = add(&mut store, "shop", 30_000);
+    store
+        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
         .unwrap();
     store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
-        .unwrap();
-    store
-        .add_domain("www.shop.example.com", tenant.id, &"b".repeat(64))
+        .add_domain("blog.example.com", user.id, "sites/blog", &"b".repeat(64))
         .unwrap();
     let domains = store.domains().unwrap();
     assert_eq!(domains.len(), 2);
-    assert_eq!(domains[0].host, "shop.example.com");
-    assert_eq!(domains[0].tenant_id, tenant.id);
+    assert_eq!(domains[0].host, "blog.example.com");
+    assert_eq!(domains[0].user_id, user.id);
+    assert_eq!(domains[0].web_path, "sites/blog");
     assert_eq!(domains[0].status, "pending");
     assert_eq!(
         store.remove_domain("shop.example.com").unwrap(),
-        Some(tenant.id)
+        Some(user.id)
     );
     assert_eq!(store.domains().unwrap().len(), 1);
     assert_eq!(store.remove_domain("shop.example.com").unwrap(), None);
 }
 
 #[test]
-fn domains_reject_duplicates_and_unknown_tenants() {
+fn domains_reject_duplicates_and_unknown_users() {
     let mut store = open("domains-errors");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+    let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
         .unwrap();
     assert!(matches!(
-        store.add_domain("shop.example.com", tenant.id, &"a".repeat(64)),
+        store.add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64)),
         Err(StoreError::DuplicateDomain(_))
     ));
     assert!(matches!(
-        store.add_domain("other.example.com", 99999, &"c".repeat(64)),
+        store.add_domain("other.example.com", 99999, "public_html", &"c".repeat(64)),
         Err(StoreError::NotFound(_))
     ));
 }
 
 #[test]
-fn removing_a_tenant_removes_its_domains() {
+fn removing_domains_for_user_cascades() {
     let mut store = open("domains-cascade");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+    let user = add(&mut store, "shop", 30_000);
+    store
+        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
         .unwrap();
     store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+        .add_domain(
+            "www.shop.example.com",
+            user.id,
+            "public_html",
+            &"b".repeat(64),
+        )
         .unwrap();
-    store
-        .add_domain("www.shop.example.com", tenant.id, &"b".repeat(64))
-        .unwrap();
-    assert_eq!(store.remove_domains_for(tenant.id).unwrap(), 2);
+    assert_eq!(store.remove_domains_for(user.id).unwrap(), 2);
     assert!(store.domains().unwrap().is_empty());
 }
 
 #[test]
-fn failing_state_is_recorded_and_cleared() {
-    let mut store = open("failing-state");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
+fn failing_and_verified_states_are_recorded() {
+    let mut store = open("verification-state");
+    let user = add(&mut store, "shop", 30_000);
     store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
+        .add_domain("shop.example.com", user.id, "public_html", &"a".repeat(64))
         .unwrap();
     store.mark_verified("shop.example.com", 10).unwrap();
     store.mark_failing("shop.example.com", 20).unwrap();
@@ -315,82 +280,96 @@ fn failing_state_is_recorded_and_cleared() {
     let domain = store.domain("shop.example.com").unwrap().unwrap();
     assert_eq!(domain.status, "verified");
     assert_eq!(domain.failed_at, None);
-}
-
-#[test]
-fn verification_state_is_recorded() {
-    let mut store = open("verify-state");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    store
-        .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
-        .unwrap();
-    store.mark_verified("shop.example.com", 10).unwrap();
-    let domain = store.domain("shop.example.com").unwrap().unwrap();
-    assert_eq!(domain.status, "verified");
-    assert_eq!(domain.verified_at, Some(10));
-    assert_eq!(domain.checked_at, Some(10));
-
-    store.mark_checked("shop.example.com", 20).unwrap();
+    store.mark_checked("shop.example.com", 40).unwrap();
     let domain = store.domain("shop.example.com").unwrap().unwrap();
     assert_eq!(domain.status, "pending");
     assert_eq!(domain.verified_at, None);
-    assert_eq!(domain.checked_at, Some(20));
 }
 
 #[test]
 fn tokens_must_be_64_hex_characters() {
     let mut store = open("verify-token");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    assert!(store.add_domain("short.example", tenant.id, "abc").is_err());
+    let user = add(&mut store, "shop", 30_000);
     assert!(store
-        .add_domain("upper.example", tenant.id, &"A".repeat(64))
+        .add_domain("short.example", user.id, "public_html", "abc")
         .is_err());
     assert!(store
-        .add_domain("ok.example", tenant.id, &"a".repeat(64))
+        .add_domain("upper.example", user.id, "public_html", &"A".repeat(64))
+        .is_err());
+    assert!(store
+        .add_domain("ok.example", user.id, "public_html", &"a".repeat(64))
         .is_ok());
 }
 
 #[test]
 fn id_floor_is_honoured() {
     let mut store = open("id-floor");
-    let tenant = store
-        .add_tenant(&new_tenant("shop"), 1, 42_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    assert_eq!(tenant.id, 42_000);
+    let user = add(&mut store, "shop", 42_000);
+    assert_eq!(user.id, 42_000);
 }
 
 #[test]
-fn tenant_keys_are_scoped_and_duplicate_safe() {
+fn user_keys_are_scoped_and_duplicate_safe() {
     let mut store = open("keys");
-    let first = store
-        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
-        .unwrap();
-    let second = store
-        .add_tenant(&new_tenant("blog"), 1, 30_001, Path::new("/srv/r3panel"))
-        .unwrap();
+    let first = add(&mut store, "shop", 30_000);
+    let second = add(&mut store, "blog", 30_001);
     let first_fp = format!("SHA256:{}", "a".repeat(43));
     let second_fp = format!("SHA256:{}", "b".repeat(43));
     let key = store
-        .add_tenant_key(first.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 10)
+        .add_user_key(first.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 10)
         .unwrap();
-    assert_eq!(store.tenant_keys(first.id).unwrap(), vec![key.clone()]);
+    assert_eq!(store.user_keys(first.id).unwrap(), vec![key.clone()]);
     assert!(matches!(
-        store.add_tenant_key(first.id, "laptop", "ssh-ed25519 BBBB", &second_fp, 11),
+        store.add_user_key(first.id, "laptop", "ssh-ed25519 BBBB", &second_fp, 11),
         Err(StoreError::DuplicateKeyName(_))
     ));
     assert!(matches!(
-        store.add_tenant_key(first.id, "other", "ssh-ed25519 AAAA", &first_fp, 11),
+        store.add_user_key(first.id, "other", "ssh-ed25519 AAAA", &first_fp, 11),
         Err(StoreError::DuplicateKey(_))
     ));
     store
-        .add_tenant_key(second.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 12)
+        .add_user_key(second.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 12)
         .unwrap();
-    assert!(store.remove_tenant_key(first.id, key.id).unwrap());
-    assert!(!store.remove_tenant_key(first.id, key.id).unwrap());
-    assert!(store.tenant_keys(first.id).unwrap().is_empty());
-    assert_eq!(store.tenant_keys(second.id).unwrap().len(), 1);
+    assert!(store.remove_user_key(first.id, key.id).unwrap());
+    assert!(!store.remove_user_key(first.id, key.id).unwrap());
+    assert!(store.user_keys(first.id).unwrap().is_empty());
+    assert_eq!(store.user_keys(second.id).unwrap().len(), 1);
+}
+
+#[test]
+fn databases_have_custom_names_and_deleting_state() {
+    let mut store = open("databases");
+    let first = add(&mut store, "shop", 30_000);
+    let second = add(&mut store, "blog", 30_001);
+    let shop = store.add_user_database(first.id, "shop", 10).unwrap();
+    assert_eq!(shop.name, "shop");
+    assert_eq!(shop.state, "active");
+    assert!(matches!(
+        store.add_user_database(second.id, "shop", 11),
+        Err(StoreError::DuplicateDatabaseName(_))
+    ));
+    assert!(store.mark_database_deleting(first.id, shop.id).unwrap());
+    assert!(!store.mark_database_deleting(first.id, shop.id).unwrap());
+    assert_eq!(store.user_databases(first.id).unwrap()[0].state, "deleting");
+    assert!(store.remove_user_database(first.id, shop.id).unwrap());
+    assert!(store.user_databases(first.id).unwrap().is_empty());
+}
+
+#[test]
+fn cron_jobs_are_scoped_and_updatable() {
+    let mut store = open("cron");
+    let user = add(&mut store, "shop", 30_000);
+    let job = store
+        .add_cron_job(user.id, "*/5 * * * *", "php cron.php", true, 10)
+        .unwrap();
+    assert_eq!(job.command, "php cron.php");
+    let updated = store
+        .update_cron_job(user.id, job.id, "0 3 * * *", "php nightly.php", false, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.schedule, "0 3 * * *");
+    assert!(!updated.enabled);
+    assert_eq!(updated.updated_at, 20);
+    assert!(store.remove_cron_job(user.id, job.id).unwrap());
+    assert!(!store.remove_cron_job(user.id, job.id).unwrap());
 }

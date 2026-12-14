@@ -16,7 +16,7 @@ pub struct Config {
     /// Directory holding the panel database and certificates.
     pub state_dir: PathBuf,
     /// Parent directory of all tenant file trees.
-    pub tenant_root: PathBuf,
+    pub user_root: PathBuf,
     /// Directory holding runtime sockets and pid files.
     pub run_dir: PathBuf,
     /// nginx map include written by the panel. Data only, never directives.
@@ -47,6 +47,8 @@ pub struct Config {
     pub sshd_service: String,
     /// MariaDB client binary used for provisioning.
     pub mysql_bin: String,
+    /// crontab(1) binary used to manage per-user crontabs.
+    pub crontab_bin: String,
     /// Database charset.
     pub db_charset: String,
     /// Database collation.
@@ -71,7 +73,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             state_dir: PathBuf::from("/var/lib/r3panel"),
-            tenant_root: PathBuf::from("/srv/r3panel"),
+            user_root: PathBuf::from("/srv/r3panel"),
             run_dir: PathBuf::from("/run/r3panel"),
             nginx_map: PathBuf::from("/etc/nginx/r3panel/generated/tenants.map"),
             id_base: 30_000,
@@ -87,6 +89,7 @@ impl Default for Config {
             sshd_bin: "/usr/sbin/sshd".to_string(),
             sshd_service: "ssh".to_string(),
             mysql_bin: "mysql".to_string(),
+            crontab_bin: "/usr/bin/crontab".to_string(),
             db_charset: "utf8mb4".to_string(),
             db_collation: "utf8mb4_unicode_ci".to_string(),
             retention_days: 7,
@@ -159,7 +162,7 @@ impl Config {
             let value = value.trim();
             match key {
                 "state_dir" => config.state_dir = absolute(key, value)?,
-                "tenant_root" => config.tenant_root = absolute(key, value)?,
+                "user_root" => config.user_root = absolute(key, value)?,
                 "run_dir" => config.run_dir = absolute(key, value)?,
                 "nginx_map" => config.nginx_map = absolute(key, value)?,
                 "php_pool_dir" => {
@@ -184,6 +187,7 @@ impl Config {
                 "sshd_bin" => config.sshd_bin = word(key, value)?,
                 "sshd_service" => config.sshd_service = word(key, value)?,
                 "mysql_bin" => config.mysql_bin = word(key, value)?,
+                "crontab_bin" => config.crontab_bin = word(key, value)?,
                 "db_charset" => config.db_charset = identifier(key, value)?,
                 "db_collation" => config.db_collation = identifier(key, value)?,
                 "retention_days" => {
@@ -298,7 +302,7 @@ mod tests {
     fn defaults_are_absolute() {
         let config = Config::default();
         assert!(config.state_dir.is_absolute());
-        assert!(config.tenant_root.is_absolute());
+        assert!(config.user_root.is_absolute());
     }
 
     #[test]

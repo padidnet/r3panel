@@ -17,14 +17,12 @@ use crate::config::Config;
 use crate::http::{Request, Response};
 use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
-use crate::{control, domains, store, tenants, token};
+use crate::{control, domains, hosting, store, token};
 
 mod adminer;
-mod domain_handlers;
 mod files;
-mod keys;
 mod metrics;
-mod tenant_handlers;
+mod user_handlers;
 mod users;
 
 /// Result of checking a panel password with login throttles applied.
@@ -171,29 +169,38 @@ impl App {
             ("GET", ["v1", "metrics", "prometheus"]) => self.metrics_prometheus(),
             ("GET", ["v1", "users"]) => self.list_users(request),
             ("POST", ["v1", "users"]) => self.create_user(request),
-            ("GET", ["v1", "users", username]) => self.get_user(request, username),
-            ("PATCH", ["v1", "users", username]) => self.update_user(request, username),
-            ("PUT", ["v1", "users", username, "tenants", id]) => {
-                self.grant_tenant(request, username, id)
+            ("GET", ["v1", "users", id]) => self.get_user(request, id),
+            ("PATCH", ["v1", "users", id]) => self.update_user(request, id),
+            ("POST", ["v1", "users", id, "actions"]) => self.user_action(request, id),
+            ("GET", ["v1", "users", id, "keys"]) => self.list_user_keys(request, id),
+            ("POST", ["v1", "users", id, "keys"]) => self.add_user_key(request, id),
+            ("DELETE", ["v1", "users", id, "keys", key_id]) => {
+                self.remove_user_key(request, id, key_id)
             }
-            ("DELETE", ["v1", "users", username, "tenants", id]) => {
-                self.revoke_tenant(request, username, id)
+            ("GET", ["v1", "users", id, "databases"]) => self.list_user_databases(request, id),
+            ("POST", ["v1", "users", id, "databases"]) => self.add_user_database(request, id),
+            ("DELETE", ["v1", "users", id, "databases", database_id]) => {
+                self.remove_user_database(request, id, database_id)
             }
-            ("GET", ["v1", "tenants"]) => self.list_tenants(request),
-            ("POST", ["v1", "tenants"]) => self.create_tenant(request),
-            ("GET", ["v1", "tenants", id]) => self.get_tenant(request, id),
-            ("PATCH", ["v1", "tenants", id]) => self.rename_tenant(request, id),
-            ("POST", ["v1", "tenants", id, "actions"]) => self.tenant_action(request, id),
-            ("GET", ["v1", "tenants", id, "keys"]) => self.list_tenant_keys(request, id),
-            ("POST", ["v1", "tenants", id, "keys"]) => self.add_tenant_key(request, id),
-            ("DELETE", ["v1", "tenants", id, "keys", key_id]) => {
-                self.remove_tenant_key(request, id, key_id)
+            ("GET", ["v1", "users", id, "cron"]) => self.list_cron_jobs(request, id),
+            ("POST", ["v1", "users", id, "cron"]) => self.add_cron_job(request, id),
+            ("PATCH", ["v1", "users", id, "cron", job_id]) => {
+                self.update_cron_job(request, id, job_id)
             }
-            ("GET", ["v1", "domains"]) => self.list_domains(request),
-            ("POST", ["v1", "domains"]) => self.create_domain(request),
-            ("GET", ["v1", "domains", host]) => self.get_domain(request, host),
-            ("POST", ["v1", "domains", host, "verify"]) => self.verify_domain(request, host),
-            ("DELETE", ["v1", "domains", host]) => self.delete_domain(request, host),
+            ("DELETE", ["v1", "users", id, "cron", job_id]) => {
+                self.remove_cron_job(request, id, job_id)
+            }
+            ("GET", ["v1", "users", id, "domains"]) => self.list_user_domains(request, id),
+            ("POST", ["v1", "users", id, "domains"]) => self.create_user_domain(request, id),
+            ("GET", ["v1", "users", id, "domains", host]) => {
+                self.get_user_domain(request, id, host)
+            }
+            ("POST", ["v1", "users", id, "domains", host, "verify"]) => {
+                self.verify_user_domain(request, id, host)
+            }
+            ("DELETE", ["v1", "users", id, "domains", host]) => {
+                self.delete_user_domain(request, id, host)
+            }
             _ => Err(ApiError::not_found()),
         }
     }
@@ -378,40 +385,37 @@ impl App {
         })
     }
 
-    fn tenant(&self, auth: &Auth, id: i64) -> Result<store::Tenant, ApiError> {
-        self.authorize_tenant(auth, id)?;
+    fn user_target(&self, auth: &Auth, id: i64) -> Result<store::User, ApiError> {
+        self.authorize_user_access(auth, id)?;
         self.store
-            .tenant(id)
+            .user(id)
             .map_err(map_store)?
             .ok_or_else(ApiError::not_found)
     }
 
-    fn domain(&self, auth: &Auth, host: &str) -> Result<store::Domain, ApiError> {
-        let domain = self
-            .store
-            .domain(host)
-            .map_err(map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.authorize_tenant(auth, domain.tenant_id)?;
-        Ok(domain)
-    }
-
-    fn authorize_tenant(&self, auth: &Auth, tenant_id: i64) -> Result<(), ApiError> {
-        self.authorize_user(&auth.user, tenant_id)
-    }
-
-    fn authorize_user(&self, user: &User, tenant_id: i64) -> Result<(), ApiError> {
-        if user.role == "root" {
-            return Ok(());
-        }
-        if self
-            .store
-            .can_access(user.id, tenant_id)
-            .map_err(ApiError::internal)?
-        {
+    fn authorize_user_access(&self, auth: &Auth, user_id: i64) -> Result<(), ApiError> {
+        if auth.user.role == "root" || auth.user.id == user_id {
             Ok(())
         } else {
-            Err(ApiError::forbidden("tenant is not assigned to this user"))
+            Err(ApiError::forbidden(
+                "user is not accessible to this account",
+            ))
+        }
+    }
+
+    fn authorize_own_or_root(&mut self, request: &Request, id: i64) -> Result<Auth, ApiError> {
+        let auth = self.authenticate(request)?;
+        self.authorize_user_access(&auth, id)?;
+        Ok(auth)
+    }
+
+    fn authorize_target_user(&self, user: &User, target_id: i64) -> Result<(), ApiError> {
+        if user.role == "root" || user.id == target_id {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden(
+                "user is not accessible to this account",
+            ))
         }
     }
 
@@ -423,39 +427,9 @@ impl App {
         }
     }
 
-    fn visible_tenants(&self, auth: &Auth) -> Result<Vec<store::Tenant>, ApiError> {
-        let all = self.store.tenants().map_err(map_store)?;
-        if auth.user.role == "root" {
-            return Ok(all);
-        }
-        let ids = self
-            .store
-            .tenant_ids(auth.user.id)
-            .map_err(ApiError::internal)?;
-        Ok(all
-            .into_iter()
-            .filter(|tenant| ids.contains(&tenant.id))
-            .collect())
-    }
-
     /// Socket path used by `r3panel serve`.
     pub fn socket_path(&self) -> std::path::PathBuf {
         self.config.run_dir.join("api.sock")
-    }
-
-    fn visible_domains(&self, auth: &Auth) -> Result<Vec<store::Domain>, ApiError> {
-        let all = self.store.domains().map_err(map_store)?;
-        if auth.user.role == "root" {
-            return Ok(all);
-        }
-        let ids = self
-            .store
-            .tenant_ids(auth.user.id)
-            .map_err(ApiError::internal)?;
-        Ok(all
-            .into_iter()
-            .filter(|domain| ids.contains(&domain.tenant_id))
-            .collect())
     }
 }
 
@@ -570,16 +544,9 @@ fn field_u64_value(value: &Value, name: &str) -> Result<u64, ApiError> {
         .ok_or_else(|| ApiError::bad(format!("`{name}` must be a non-negative integer")))
 }
 
-fn field_i64(object: &Map<String, Value>, name: &str) -> Result<i64, ApiError> {
-    object
-        .get(name)
-        .and_then(Value::as_i64)
-        .ok_or_else(|| ApiError::bad(format!("`{name}` must be an integer")))
-}
-
-fn parse_tenant_id(value: &str) -> Result<i64, ApiError> {
+fn parse_user_id(value: &str) -> Result<i64, ApiError> {
     let id = value.parse::<i64>().map_err(|_| ApiError::not_found())?;
-    tenants::validate_id(id).map_err(|_| ApiError::not_found())?;
+    hosting::validate_id(id).map_err(|_| ApiError::not_found())?;
     Ok(id)
 }
 
@@ -589,26 +556,33 @@ fn parse_domain(value: &str) -> Result<String, ApiError> {
 
 fn map_control(error: control::ControlError) -> ApiError {
     match error {
-        control::ControlError::Tenant(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Hosting(error) => ApiError::bad(error.to_string()),
         control::ControlError::Domain(error) => ApiError::bad(error.to_string()),
-        control::ControlError::Quota(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Database(error) => ApiError::bad(error.to_string()),
         control::ControlError::Key(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Cron(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Quota(error) => ApiError::bad(error.to_string()),
         control::ControlError::Store(error) => map_store(error),
         control::ControlError::Accounts(error) => ApiError::internal(error),
         control::ControlError::Io(error) => ApiError::internal(error),
-        control::ControlError::MissingTenant(_)
+        control::ControlError::MissingUser(_)
         | control::ControlError::MissingDomain(_)
-        | control::ControlError::MissingKey(_) => ApiError::not_found(),
+        | control::ControlError::MissingKey(_)
+        | control::ControlError::MissingDatabase(_)
+        | control::ControlError::MissingCron(_) => ApiError::not_found(),
     }
 }
 
 fn map_store(error: store::StoreError) -> ApiError {
     match error {
         store::StoreError::DuplicateUsername(_) => {
-            ApiError::new(409, "conflict", "tenant username already exists")
+            ApiError::new(409, "conflict", "username already exists")
         }
         store::StoreError::DuplicateDomain(_) => {
             ApiError::new(409, "conflict", "domain is already bound")
+        }
+        store::StoreError::DuplicateDatabaseName(_) => {
+            ApiError::new(409, "conflict", "database name already exists")
         }
         store::StoreError::DuplicateKeyName(_) => {
             ApiError::new(409, "conflict", "key name already exists")

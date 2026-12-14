@@ -15,10 +15,25 @@ fn open(name: &str) -> Store {
     store
 }
 
-fn root(store: &mut Store, name: &str) -> User {
+fn make(store: &mut Store, name: &str, role: &str) -> User {
     store
-        .create_user(name, "$argon2id$dummy", "root", 1)
+        .add_user(
+            &crate::store::NewUser {
+                username: name.to_string(),
+                role: role.to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            "$argon2id$dummy",
+            1,
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
         .unwrap()
+}
+
+fn root(store: &mut Store, name: &str) -> User {
+    make(store, name, "root")
 }
 
 #[test]
@@ -31,8 +46,19 @@ fn users_are_created_and_looked_up() {
     assert_eq!(store.users().unwrap().len(), 1);
     assert_eq!(store.user_by_name("admin").unwrap().unwrap().0, user);
     assert!(matches!(
-        store.create_user("admin", "x", "user", 2),
-        Err(AccountError::DuplicateUsername)
+        store.add_user(
+            &crate::store::NewUser {
+                username: "admin".to_string(),
+                role: "user".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            "x",
+            2,
+            30_000,
+            Path::new("/srv/r3panel")
+        ),
+        Err(crate::store::StoreError::DuplicateUsername(_))
     ));
     store.set_password("admin", "$argon2id$new").unwrap();
     assert_eq!(
@@ -78,7 +104,7 @@ fn role_changes_respect_the_last_root() {
 #[test]
 fn password_change_can_keep_one_session() {
     let mut store = open("password-keep");
-    let user = store.create_user("alice", "old", "user", 1).unwrap();
+    let user = make(&mut store, "alice", "user");
     for token in [[1; 32], [2; 32]] {
         store
             .create_session(user.id, &token, &[9; 32], 1, 100, 1000)
@@ -94,38 +120,9 @@ fn password_change_can_keep_one_session() {
 }
 
 #[test]
-fn tenant_assignments_are_scoped() {
-    let mut store = open("grants");
-    let user = store.create_user("alice", "x", "user", 1).unwrap();
-    let tenant = store
-        .add_tenant(
-            &crate::store::NewTenant {
-                username: "shop".to_string(),
-                php: "8.2".to_string(),
-                quota_mb: 0,
-            },
-            2,
-            30_000,
-            Path::new("/srv/r3panel"),
-        )
-        .unwrap();
-    assert_eq!(store.tenant_ids(user.id).unwrap(), Vec::<i64>::new());
-    store.grant_tenant("alice", tenant.id).unwrap();
-    store.grant_tenant("alice", tenant.id).unwrap();
-    assert_eq!(store.tenant_ids(user.id).unwrap(), vec![tenant.id]);
-    assert!(store.can_access(user.id, tenant.id).unwrap());
-    store.revoke_tenant("alice", tenant.id).unwrap();
-    assert!(!store.can_access(user.id, tenant.id).unwrap());
-    assert!(matches!(
-        store.grant_tenant("alice", 99999),
-        Err(AccountError::UnknownTenant(99999))
-    ));
-}
-
-#[test]
 fn sessions_are_capped_and_expire() {
     let mut store = open("sessions");
-    let user = store.create_user("alice", "x", "user", 1).unwrap();
+    let user = make(&mut store, "alice", "user");
     for index in 0..7u8 {
         let token = [index; 32];
         store
@@ -237,7 +234,7 @@ fn throttle_metrics_count_only_active_keys() {
 #[test]
 fn idempotency_and_audit_are_pruned() {
     let mut store = open("idempotency");
-    let user = store.create_user("admin", "x", "root", 1).unwrap();
+    let user = make(&mut store, "admin", "root");
     assert!(store.idempotent(user.id, "k1").unwrap().is_none());
     store
         .remember_idempotent(user.id, "k1", 10, 201, "{\"id\":1}")

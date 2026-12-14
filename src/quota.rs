@@ -44,7 +44,7 @@ impl std::error::Error for QuotaError {}
 
 /// Validate a quota, in MiB.
 pub fn validate(megabytes: u64) -> Result<Quota, QuotaError> {
-    if megabytes > super::tenants::MAX_QUOTA_MB {
+    if megabytes > super::hosting::MAX_QUOTA_MB {
         return Err(QuotaError::TooLarge);
     }
     Ok(Quota {
@@ -66,7 +66,7 @@ mod tests {
     #[test]
     fn huge_quotas_are_rejected() {
         assert_eq!(
-            validate(super::super::tenants::MAX_QUOTA_MB + 1),
+            validate(super::super::hosting::MAX_QUOTA_MB + 1),
             Err(QuotaError::TooLarge)
         );
     }

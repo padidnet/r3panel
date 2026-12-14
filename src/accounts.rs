@@ -6,22 +6,11 @@
 
 use std::fmt;
 
-use rusqlite::{params, ErrorCode, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension};
 
 use crate::store::Store;
 
-/// A panel user, without password material.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
-    /// Immutable user id.
-    pub id: i64,
-    /// Login name.
-    pub username: String,
-    /// `root` (all tenants) or `user` (assigned tenants only).
-    pub role: String,
-    /// Disabled users cannot log in and lose their sessions.
-    pub disabled: bool,
-}
+pub use crate::store::User;
 
 /// A live session joined with its user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +45,6 @@ pub enum AccountError {
     DuplicateUsername,
     /// No such panel user.
     UnknownUser(String),
-    /// No such tenant.
-    UnknownTenant(i64),
     /// Refusing to disable the last enabled root.
     LastRoot,
     /// The requested role is not `root` or `user`.
@@ -70,7 +57,6 @@ impl fmt::Display for AccountError {
             Self::Sqlite(error) => write!(f, "accounts: {error}"),
             Self::DuplicateUsername => write!(f, "accounts: username already exists"),
             Self::UnknownUser(name) => write!(f, "accounts: user `{name}` does not exist"),
-            Self::UnknownTenant(id) => write!(f, "accounts: tenant {id} does not exist"),
             Self::LastRoot => write!(f, "accounts: refusing to disable the last root user"),
             Self::InvalidRole => write!(f, "accounts: role must be `root` or `user`"),
         }
@@ -85,69 +71,20 @@ impl From<rusqlite::Error> for AccountError {
     }
 }
 
-fn row_user(row: &Row<'_>) -> rusqlite::Result<User> {
-    Ok(User {
-        id: row.get(0)?,
-        username: row.get(1)?,
-        role: row.get(2)?,
-        disabled: row.get::<_, i64>(3)? != 0,
-    })
-}
-
 impl Store {
-    /// Insert a panel user.
-    pub fn create_user(
-        &mut self,
-        username: &str,
-        password_hash: &str,
-        role: &str,
-        now: i64,
-    ) -> Result<User, AccountError> {
-        let inserted = self.conn.execute(
-            "INSERT INTO users (username, password_hash, role, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![username, password_hash, role, now],
-        );
-        match inserted {
-            Ok(_) => {}
-            Err(rusqlite::Error::SqliteFailure(error, _))
-                if error.code == ErrorCode::ConstraintViolation =>
-            {
-                return Err(AccountError::DuplicateUsername);
-            }
-            Err(error) => return Err(error.into()),
-        }
-        Ok(self
-            .user_by_name(username)?
-            .ok_or_else(|| AccountError::UnknownUser(username.to_string()))?
-            .0)
-    }
-
     /// Look up a user and password hash by login name.
     pub fn user_by_name(&self, username: &str) -> Result<Option<(User, String)>, AccountError> {
         let row = self
             .conn
             .query_row(
-                "SELECT id, username, role, disabled, password_hash
+                "SELECT id, username, role, disabled, root, php, state, quota_mb,
+                        quota_inodes, deleted_at, created_at, password_hash
                    FROM users WHERE username = ?1",
                 params![username],
-                |row| Ok((row_user(row)?, row.get(4)?)),
+                |row| Ok((crate::store::row_to_user(row)?, row.get(11)?)),
             )
             .optional()?;
         Ok(row)
-    }
-
-    /// All panel users, ordered by login name.
-    pub fn users(&self) -> Result<Vec<User>, AccountError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id, username, role, disabled FROM users ORDER BY username")?;
-        let rows = statement.query_map([], row_user)?;
-        let mut users = Vec::new();
-        for row in rows {
-            users.push(row?);
-        }
-        Ok(users)
     }
 
     /// Replace a user's password hash and revoke every session they hold.
@@ -213,67 +150,6 @@ impl Store {
                 .execute("DELETE FROM sessions WHERE user_id = ?1", params![user.id])?;
         }
         Ok(())
-    }
-
-    /// Assign a tenant to a user; assigning twice is a no-op.
-    pub fn grant_tenant(&mut self, username: &str, tenant_id: i64) -> Result<(), AccountError> {
-        let Some((user, _)) = self.user_by_name(username)? else {
-            return Err(AccountError::UnknownUser(username.to_string()));
-        };
-        let exists: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM tenants WHERE id = ?1",
-                params![tenant_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(AccountError::UnknownTenant(tenant_id));
-        }
-        self.conn.execute(
-            "INSERT OR IGNORE INTO user_tenants (user_id, tenant_id) VALUES (?1, ?2)",
-            params![user.id, tenant_id],
-        )?;
-        Ok(())
-    }
-
-    /// Remove a tenant assignment.
-    pub fn revoke_tenant(&mut self, username: &str, tenant_id: i64) -> Result<(), AccountError> {
-        let Some((user, _)) = self.user_by_name(username)? else {
-            return Err(AccountError::UnknownUser(username.to_string()));
-        };
-        self.conn.execute(
-            "DELETE FROM user_tenants WHERE user_id = ?1 AND tenant_id = ?2",
-            params![user.id, tenant_id],
-        )?;
-        Ok(())
-    }
-
-    /// Tenants assigned to a user.
-    pub fn tenant_ids(&self, user_id: i64) -> Result<Vec<i64>, AccountError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT tenant_id FROM user_tenants WHERE user_id = ?1 ORDER BY tenant_id")?;
-        let rows = statement.query_map(params![user_id], |row| row.get(0))?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(row?);
-        }
-        Ok(ids)
-    }
-
-    /// Does this user hold this tenant assignment?
-    pub fn can_access(&self, user_id: i64, tenant_id: i64) -> Result<bool, AccountError> {
-        let found: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM user_tenants WHERE user_id = ?1 AND tenant_id = ?2",
-                params![user_id, tenant_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(found.is_some())
     }
 
     /// Create a session, pruning expired sessions and keeping five per user.
@@ -342,17 +218,18 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT u.id, u.username, u.role, u.disabled, s.csrf, s.expires_at,
-                        s.absolute_expires_at
+                "SELECT u.id, u.username, u.role, u.disabled, u.root, u.php, u.state,
+                        u.quota_mb, u.quota_inodes, u.deleted_at, u.created_at,
+                        s.csrf, s.expires_at, s.absolute_expires_at
                    FROM sessions s JOIN users u ON u.id = s.user_id
                   WHERE s.token_hash = ?1",
                 params![token_hash],
                 |row| {
                     Ok(Session {
-                        user: row_user(row)?,
-                        csrf: row.get(4)?,
-                        expires_at: row.get(5)?,
-                        absolute_expires_at: row.get(6)?,
+                        user: crate::store::row_to_user(row)?,
+                        csrf: row.get(11)?,
+                        expires_at: row.get(12)?,
+                        absolute_expires_at: row.get(13)?,
                     })
                 },
             )
@@ -534,15 +411,15 @@ impl Store {
     pub fn audit(
         &mut self,
         user_id: Option<i64>,
-        tenant_id: Option<i64>,
+        target_user_id: Option<i64>,
         action: &str,
         detail: &str,
         now: i64,
     ) -> Result<(), AccountError> {
         self.conn.execute(
-            "INSERT INTO audit (ts, user_id, tenant_id, action, detail)
+            "INSERT INTO audit (ts, user_id, target_user_id, action, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![now, user_id, tenant_id, action, detail],
+            params![now, user_id, target_user_id, action, detail],
         )?;
         Ok(())
     }

@@ -5,13 +5,13 @@
 A minimal shared hosting panel for PHP applications. One instance manages one
 server; there is no notion of a zone, region or cluster in the core.
 
-- **Tenant** = one file tree, one database, one scheduler, isolated from every
-  other tenant.
-- **User** = a panel account with zero or more tenant assignments.
+- **User** = one file tree, one database, one scheduler, isolated from every
+  other user.
+- **User** = a panel account with zero or more user assignments.
 
 ## Goals
 
-1. Host many PHP applications on one host with real isolation between tenants.
+1. Host many PHP applications on one host with real isolation between users.
 2. Keep the public request path out of the panel: nginx terminates HTTP and
    speaks FastCGI; the panel never parses public HTTP.
 3. Delegate privilege, sandboxing, scheduling and filesystem quotas to systemd
@@ -38,15 +38,16 @@ server; there is no notion of a zone, region or cluster in the core.
 | **r3panel** | state, operator API, orchestration | unprivileged, `AF_UNIX` only, no network |
 | **r3panel-helper** | the only privileged entry point: users, trees, pool files, map reload, grants, quotas, purges | root, `libexec`, started only by systemd |
 | **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
-| **php-fpm** | tenant PHP execution | root master, per-pool uid drop |
-| **MariaDB** | tenant databases | unix socket |
-| **OpenSSH** | tenant SFTP over `internal-sftp`, parent chroot | root daemon, tenant session uid |
-| **Dufs** | per-tenant web file manager and WebDAV over a Unix socket | tenant uid, always-on `r3panel-dufs@<id>.service` |
+| **php-fpm** | user PHP execution | root master, per-pool uid drop |
+| **MariaDB** | user databases | unix socket |
+| **OpenSSH** | user SFTP over `internal-sftp`, parent chroot | root daemon, user session uid |
+| **Dufs** | per-user web file manager and WebDAV over a Unix socket | user uid, always-on `r3panel-dufs@<id>.service` |
+| **cron** | per-user crontabs written by the helper from SQLite | user uid |
 | **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
 
 TLS is deliberately absent from this table: certificates are operator- or
-tenant-managed, like in established panels. The core generates plain HTTP
+user-managed, like in established panels. The core generates plain HTTP
 server blocks; an optional, operator-owned include adds `:443`.
 
 ## Control-plane units
@@ -54,14 +55,14 @@ server blocks; an optional, operator-owned include adds `:443`.
 | Unit | Role |
 |---|---|
 | `r3panel.service` | unprivileged JSON API on a unix socket; the future UI is served by nginx |
-| `r3panel-helper.service` | one-shot root run: drain the queue, purge expired tenants, reload nginx/php-fpm |
+| `r3panel-helper.service` | one-shot root run: drain the queue, purge expired users, reload nginx/php-fpm |
 | `r3panel-queue.path` | starts the helper when a request file appears |
 | `r3panel-helper.timer` | daily trigger: purge and queue backstop |
-| `r3panel-cron@.service` / `r3panel-cron@.timer` | per-tenant cron template |
-| `r3panel-dufs@.service` | always-on per-tenant Dufs on the private backend socket |
+| `r3panel-cron@.service` / `r3panel-cron@.timer` | per-user cron template |
+| `r3panel-dufs@.service` | always-on per-user Dufs on the private backend socket |
 | `r3panel-files@.socket` / `r3panel-files@.service` | public `files.sock` owned root:`r3panel-web`, bridged on demand by `systemd-socket-proxyd` |
 
-The helper is never called by the panel. The panel writes a tenant id into
+The helper is never called by the panel. The panel writes a user id into
 `/run/r3panel/queue` and sets the desired state in SQLite; systemd starts the
 helper, which reads the authoritative row, converges the system, reloads
 nginx/php-fpm if needed, and exits. There is no daemon and no command interface
@@ -73,17 +74,17 @@ The helper's sandbox has four deliberate, documented exceptions:
 |---|---|
 | `AF_INET AF_INET6` | `nginx -t` creates listening sockets |
 | `/var/log` writable | `php-fpm -t` opens its error log |
-| `RestrictSUIDSGID=no` | tenant trees are setgid (`2750`) so new files inherit the `r3panel-web` group |
-| `/run/r3panel` mode `0751` | tenants must traverse to their cron wrapper; per-tenant runtime dirs are owner-traversable `0510` and not tenant-writable |
+| `RestrictSUIDSGID=no` | user trees are setgid (`2750`) so new files inherit the `r3panel-web` group |
+| `/run/r3panel` mode `0751` | users must traverse to their cron wrapper; per-user runtime dirs are owner-traversable `0510` and not user-writable |
 
 ## Request path
 
 ```
 internet :80[/:443]
-  → nginx            host → tenant via map, private paths
+  → nginx            host → user via map, private paths
   → FastCGI unix     /run/r3panel/<id>/web.sock
   → php-fpm pool     user=r3panel_<id>
-  → tenant app       /srv/r3panel/<id>/…
+  → user app       /srv/r3panel/<id>/…
 ```
 
 The panel is not in this path.
@@ -94,7 +95,7 @@ The panel is not in this path.
 |---|---|
 | `id` | immutable numeric key, `20000`-`59999`; also the Unix uid and gid |
 | `username` | changeable label, unique, never used in a system name |
-| `root` | `<tenant_root>/<id>`, derived, never caller-supplied; helper rejects stored mismatches |
+| `root` | `<user_root>/<id>`, derived, never caller-supplied; helper rejects stored mismatches |
 | `php` | a configured PHP version |
 | `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `deleted`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |
@@ -103,24 +104,24 @@ Isolation layers, each enforced by something we do not write:
 
 | Layer | Mechanism |
 |---|---|
-| filesystem | tenant tree owned `r3panel_<id>:r3panel-web`, mode `2750` (setgid) |
+| filesystem | user tree owned `r3panel_<id>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
-| socket | `web.sock` owner tenant, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in tenant-private `0700` `dufs/` directory |
+| socket | `web.sock` owner user, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in user-private `0700` `dufs/` directory |
 | SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/srv/r3panel`, start directory `/<id>`, root-owned `AuthorizedKeysFile`, public key only |
-| file access | Dufs as tenant uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
+| file access | Dufs as user uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
-| panel data | `tenant_id` on every row, one authorization check |
+| panel data | `user_id` on every row, one authorization check |
 
 ## Identity
 
-Tenants and panel users share one rule:
+Users and panel users share one rule:
 
 - the key is an **immutable numeric id**, never reused, never displayed as a
   path authority;
 - the **username is a changeable label**, unique while in use.
 
-Renaming a tenant touches one column. Paths, sockets, databases, Unix users and
+Renaming a user touches one column. Paths, sockets, databases, Unix users and
 units derive from the id, so nothing breaks. This avoids the classic mistake of
 a human-readable canonical key that can never change.
 
@@ -132,17 +133,17 @@ running → deleting → (purge after 7 days) → gone
 
 Deletion is soft. `deleting` refuses requests and cron immediately; the tree is
 moved aside and the database kept for seven days so an operator can change their
-mind. A systemd timer purges expired tenants. Ids and uids are never recycled.
+mind. A systemd timer purges expired users. Ids and uids are never recycled.
 
 ## Users and roles
 
 | Role | Can do |
 |---|---|
-| `root` | everything: all tenants, user management |
-| `user` | only the tenants assigned in `user_tenants` |
+| `root` | everything: all users, user management |
+| `user` | only the users assigned in `user_users` |
 
-`user_tenants` is a plain binding table: a user has zero or more tenants. There
-is no per-tenant role in v1; a read-only role is an additive later change.
+`user_users` is a plain binding table: a user has zero or more users. There
+is no per-user role in v1; a read-only role is an additive later change.
 
 ## Naming
 
@@ -152,7 +153,7 @@ builds these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
-| file tree | `<tenant_root>/<id>` | `/srv/r3panel/30000` |
+| file tree | `<user_root>/<id>` | `/srv/r3panel/30000` |
 | runtime dir | `<run_dir>/<id>` | `/run/r3panel/30000` |
 | FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3panel/30000/web.sock` |
 | public files socket | `<run_dir>/<id>/files.sock` | `/run/r3panel/30000/files.sock` |
@@ -195,7 +196,7 @@ The panel and the privileged helper share a file-based contract:
 | Property | Rule |
 |---|---|
 | location | `<run_dir>/queue/`, mode `0700`, owned by the panel user |
-| name | `<tenant id>.req`, decimal id inside the tenant range |
+| name | `<user id>.req`, decimal id inside the user range |
 | content | the id and a newline, at most 64 bytes |
 | type | regular file only; symlinks, directories and other names are ignored |
 | write | temporary name, `fsync`, then atomic rename |
@@ -203,31 +204,33 @@ The panel and the privileged helper share a file-based contract:
 | duplicates | coalesce: the same id is the same file name |
 
 `systemd` starts `r3panel-helper reconcile` when the directory changes. The
-helper drains every request, converges the tenant, removes the request, and
-continues. A failure marks the tenant `error`, keeps the detail in the journal,
-and lets the operator retry with `tenant start`. After the drain it reloads
-nginx if routing changed and purges expired tenants, so the same service also
+helper drains every request, converges the user, removes the request, and
+continues. A failure marks the user `error`, keeps the detail in the journal,
+and lets the operator retry with `user start`. After the drain it reloads
+nginx if routing changed and purges expired users, so the same service also
 serves the daily timer.
 
-Commands available to operators: `tenant add`, `tenant start`, `tenant stop`,
-`tenant delete --yes`, `tenant rename`.
+Commands available to operators: `user add`, `user start`, `user stop`,
+`user delete --yes`, `user rename`.
 
-## Scheduler
+## Scheduler and crontabs
 
-One static systemd template per tenant: `r3panel-cron@<id>.timer` runs
-`r3panel-cron@<id>.service` as `User=r3panel_<id>`. The application decides which of its
-own jobs are due; schedule state lives in the tenant's database. systemd
-guarantees a job never overlaps itself. Runtime limit, timezone and retention
-are defaults configurable globally and per tenant.
+cPanel-like cron jobs are real per-user crontabs managed by the standard `cron`
+daemon. Jobs live in SQLite (`cron_jobs`); the helper validates schedule and
+command again and writes the crontab with `crontab -u r3panel_<id> -`. Running
+users get their enabled jobs; stopped users have an empty crontab and deletion
+removes it. Commands run as the user uid, never root, and `%` is escaped for
+crontab syntax. The old `r3panel-cron@` timer running `cron.php` was removed.
+Long-running polling daemons are not a shared-hosting model; use cron/webhooks.
 
 ## Domains
 
-A tenant has **zero or more domains**. The core has no concept of a zone and
+A user has **zero or more domains**. The core has no concept of a zone and
 does not create `<id>.<zone>` names; an external control plane may add one
 through the API as a bootstrap, but that is not default behaviour.
 
 Domains are validated (`[a-z0-9-]` labels, two or more, punycode only) and
-stored as host → tenant. The panel only records bindings; the **root helper**
+stored as host → user. The panel only records bindings; the **root helper**
 renders the nginx `map`s (known host, derived root, derived socket, derived
 readiness) after validating every row, and rewrites them on every reconcile.
 The panel has no write access to nginx configuration, so a panel compromise
@@ -237,17 +240,17 @@ boundary in SECURITY.
 ## Files: SFTP and Dufs
 
 OpenSSH `internal-sftp` uses the root-owned parent `/srv/r3panel` as its chroot
-and a generated per-tenant `Match User r3panel_<id>` block with
-`ForceCommand internal-sftp -d /<id>`. The tenant tree stays tenant-owned
-`2750`, so the whole tree is visible to the tenant and new files get tenant
+and a generated per-user `Match User r3panel_<id>` block with
+`ForceCommand internal-sftp -d /<id>`. The user tree stays user-owned
+`2750`, so the whole tree is visible to the user and new files get user
 ownership. The generated include sets the global `AuthorizedKeysFile` to the
 root-owned `/etc/r3panel/authorized_keys/%u`; the helper validates stored keys
-again before writing them and never trusts tenant-owned `.ssh/authorized_keys`.
+again before writing them and never trusts user-owned `.ssh/authorized_keys`.
 Root helper accounts use `*` in the shadow password field so OpenSSH permits
 public-key authentication while password/keyboard-interactive auth remains
 disabled.
 
-Dufs is always-on per tenant (`r3panel-dufs@../.service`) and runs as the tenant
+Dufs is always-on per user (`r3panel-dufs@../.service`) and runs as the user
 uid/gid against `/srv/r3panel/<id>`. It binds a private backend socket under
 `/run/r3panel/<id>/dufs/`; the public `/run/r3panel/<id>/files.sock` is owned
 root:`r3panel-web` by `r3panel-files@<id>.socket` and bridged by the
@@ -255,7 +258,7 @@ socket-activated `systemd-socket-proxyd` template `r3panel-files@<id>.service`.
 nginx terminates the panel host route `/files/<id>/` and calls
 `/v1/files/authorize` with `auth_request`. That endpoint accepts either the
 panel session cookie or HTTP Basic panel credentials (for WebDAV clients),
-applies the shared login throttle, and checks tenant assignment. Credentials
+applies the shared login throttle, and checks user assignment. Credentials
 are stripped before proxying to Dufs. `stopped` leaves both file services
 available; delete stops/disables the units and removes the root-owned key file
 and sshd Match block.
@@ -271,11 +274,11 @@ Ownership is proven before a host is routed:
    exact matcher (`src/txt.rs`: chunk concatenation, escapes, size limits), and
    records the proof in a **root-only** database,
    `/var/lib/r3panel-verified/verified.db` (`0700`).
-4. The map includes a host only if that store contains the same tenant and
+4. The map includes a host only if that store contains the same user and
    token. The panel's `verify_status` column is for display; a compromised panel
    can set it, but cannot route the host without DNS proof.
 
-Routing is not authorization: nginx selects a tenant from the `Host` header,
+Routing is not authorization: nginx selects a user from the `Host` header,
 which a client sets arbitrarily. `A`/`CNAME` records only decide where packets
 go; the TXT proof decides whether the host may be mapped at all.
 
@@ -303,18 +306,18 @@ and `failing` (re-validation failed, routing continues through the grace
 window). The status lives in the panel database for operators; routing decisions
 still come from the root proof store, so a forged status cannot route a host.
 
-Readiness is a per-tenant file, `/run/r3panel/<id>/ready`, created by the helper
+Readiness is a per-user file, `/run/r3panel/<id>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a
-stopped tenant a clean **503** without touching nginx configuration. Unknown
+stopped user a clean **503** without touching nginx configuration. Unknown
 hosts get **421** from the `known` map.
 
 The static server block lives in [`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf);
 the operator includes it and the generated map from `http {}`. Host setup also
 creates the `r3panel-web` group and adds the nginx worker user to it, so the
-worker can connect to tenant sockets.
+worker can connect to user sockets.
 
 TLS is optional: if the operator supplies a certificate include, nginx serves
-`:443`; otherwise the tenant is plain HTTP. The core never issues, stores or
+`:443`; otherwise the user is plain HTTP. The core never issues, stores or
 renews certificates.
 
 Wildcard bindings need wildcard certificates, and a wildcard covers exactly one
@@ -331,9 +334,9 @@ The split is *static logic* versus *panel data*:
 | File | Owner | Contents |
 |---|---|---|
 | `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
-| `/etc/nginx/r3panel/generated/tenants.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
+| `/etc/nginx/r3panel/generated/users.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
-| `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per tenant, from a template |
+| `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per user, from a template |
 | `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3panel_%i`, paths via `/etc/r3panel/cron.env` |
 
 A `map` file cannot execute anything and cannot add directives. The panel writes
@@ -341,24 +344,25 @@ it atomically; a root-owned path unit runs `nginx -t` and reloads.
 
 ## Database credentials
 
-Every tenant gets a dedicated MariaDB account named `r3panel_<id>`, authenticated by
-`unix_socket`, with grants only on `r3panel_<id>.*`:
+Every user gets a dedicated MariaDB account named `r3panel_<id>`, authenticated by
+`unix_socket`. Users start with zero databases; each custom-named database is
+created by the helper and granted to that one account:
 
 ```sql
-CREATE USER 'r3_30000'@'localhost' IDENTIFIED VIA unix_socket;
-CREATE DATABASE `r3panel_30000`;
-GRANT ALL PRIVILEGES ON `r3panel_30000`.* TO 'r3_30000'@'localhost';
+CREATE USER 'r3panel_30000'@'localhost' IDENTIFIED VIA unix_socket;
+CREATE DATABASE `shop`;
+GRANT ALL PRIVILEGES ON `shop`.* TO 'r3panel_30000'@'localhost';
 ```
 
 The kernel uid is the credential: nothing to store, rotate or leak, and another
-tenant cannot use the account even if it knows the name. An application that
+user cannot use the account even if it knows the name. An application that
 requires TCP can opt into a generated password account written only to its
 `.env` (`0600`), logged as an exception. The provisioning account is
 `root@localhost` over the socket and is used only by `r3panel-helper`.
 
-## Defaults and tenant options
+## Defaults and user options
 
-Defaults ship sane and are configurable **globally and per tenant**:
+Defaults ship sane and are configurable **globally and per user**:
 
 | Area | Examples |
 |---|---|
@@ -367,14 +371,14 @@ Defaults ship sane and are configurable **globally and per tenant**:
 | cron | max runtime, retention, timezone |
 | logs | rotation, retention, size cap (default 14 days, 100 MB) |
 
-Security-critical PHP directives are **not** tenant-editable: `open_basedir`,
+Security-critical PHP directives are **not** user-editable: `open_basedir`,
 `disable_functions`, `auto_prepend_file`, `extension_dir`. Everything a panel
 like cPanel safely exposes per account is fair game; anything that would step
-outside the tenant boundary is not.
+outside the user boundary is not.
 
 ## Backups
 
-Backups are tenant-run, not a privileged panel feature. A tenant-owned systemd
+Backups are user-run, not a privileged panel feature. A user-owned systemd
 unit dumps its database over its own `unix_socket` account and archives its tree
 as its own uid, writing to `/var/backups/r3panel/<id>`. The panel schedules and
 reports it; `r3panel-helper` is not involved, and restoring needs no root either.
@@ -383,7 +387,7 @@ reports it; `r3panel-helper` is not involved, and restoring needs no root either
 
 One php-fpm master per PHP version, per-pool `max_children` and `memory_limit`,
 and a host-level cgroup for the FPM service. This means neighbours can still
-affect each other; per-tenant cgroups would require one FPM master per tenant.
+affect each other; per-user cgroups would require one FPM master per user.
 That trade-off is accepted and documented rather than hidden.
 
 ## Migrations
@@ -418,11 +422,11 @@ before applying a migration.
 | Failure | Behaviour |
 |---|---|
 | nginx config invalid | reload refused, last-good config stays active |
-| php-fpm pool invalid | reload refused, tenant stays `error` |
-| provisioning step fails | inverse steps run, tenant `error` |
+| php-fpm pool invalid | reload refused, user stays `error` |
+| provisioning step fails | inverse steps run, user `error` |
 | SQLite busy | bounded `busy_timeout`, then a clear error |
 | cron job overlap | impossible: systemd will not run the same unit twice |
-| quota exceeded | kernel `EDQUOT`, tenant sees the write fail |
+| quota exceeded | kernel `EDQUOT`, user sees the write fail |
 
 ## Milestones
 
@@ -431,4 +435,4 @@ before applying a migration.
 3. **Generation** — map generator and static site done; systemd unit installation remains.
 4. **Control API + auth** — done: unix socket JSON, argon2id users, hashed sessions, CSRF, one authorization check.
 5. **Web UI** — static files served by nginx, no framework.
-6. **Migration** — import tenants from the existing panel.
+6. **Migration** — import users from the existing panel.

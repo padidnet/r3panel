@@ -1,19 +1,20 @@
 //! Panel state in SQLite with WAL.
 //!
 //! One writer, short transactions, foreign keys on. The database holds panel
-//! state only: tenants, domains, panel users, sessions and audit records. It
-//! holds no application passwords.
+//! state only: hosting users, domains, databases, keys, cron jobs, sessions,
+//! audit and idempotency. It holds no application passwords.
 //!
-//! Tenants are keyed by an immutable numeric id; usernames are changeable
+//! A hosting user is keyed by an immutable numeric id; usernames are changeable
 //! labels and are never used as a system key.
 
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
-use crate::tenants;
+use crate::hosting;
 
+#[cfg(test)]
 const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
 const SCHEMA_V2: &str = include_str!("../migrations/0002.sql");
 const SCHEMA_V3: &str = include_str!("../migrations/0003.sql");
@@ -22,27 +23,47 @@ const SCHEMA_V5: &str = include_str!("../migrations/0005.sql");
 const SCHEMA_V6: &str = include_str!("../migrations/0006.sql");
 const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
 const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
+const SCHEMA_VERSION: i64 = 9;
 
-/// A tenant as stored in the panel database.
+/// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Tenant {
-    /// Immutable tenant id; also the Unix uid and gid.
+pub struct User {
+    /// Immutable user id; also the Unix uid and gid.
     pub id: i64,
-    /// Changeable display label.
+    /// Changeable login/display label.
     pub username: String,
-    /// Absolute path of the tenant tree.
+    /// `root` (all users) or `user` (own account only).
+    pub role: String,
+    /// Disabled users cannot log in and lose their sessions.
+    pub disabled: bool,
+    /// Absolute path of the user's home tree.
     pub root: String,
     /// PHP version, for example `8.2`.
     pub php: String,
-    /// Lifecycle state, see [`tenants::State`].
+    /// Lifecycle state, see [`hosting::State`].
     pub state: String,
     /// Soft quota in MiB; zero means unlimited.
     pub quota_mb: u64,
     /// Inode quota; zero means unlimited.
     pub quota_inodes: u64,
-    /// When the tenant entered `deleted`; absent in every other state.
+    /// When the user entered `deleted`; absent in every other state.
     pub deleted_at: Option<i64>,
+    /// When the user was created.
+    pub created_at: i64,
+}
+
+/// A hosting user to insert.
+#[derive(Debug, Clone)]
+pub struct NewUser {
+    /// Changeable login label.
+    pub username: String,
+    /// `root` or `user`.
+    pub role: String,
+    /// PHP version.
+    pub php: String,
+    /// Soft quota in MiB.
+    pub quota_mb: u64,
 }
 
 /// A hostname binding and its verification state.
@@ -50,11 +71,13 @@ pub struct Tenant {
 pub struct Domain {
     /// Canonical hostname.
     pub host: String,
-    /// Tenant that claims the hostname.
-    pub tenant_id: i64,
+    /// User that owns the hostname.
+    pub user_id: i64,
+    /// Web root relative to the user's home, for example `public_html`.
+    pub web_path: String,
     /// Public DNS TXT token.
     pub token: String,
-    /// `pending` or `verified`; advisory only, the map trusts the helper store.
+    /// `pending`, `verified` or `failing`; advisory only, the map trusts root.
     pub status: String,
     /// When the helper last verified the token.
     pub verified_at: Option<i64>,
@@ -64,14 +87,29 @@ pub struct Domain {
     pub failed_at: Option<i64>,
 }
 
-/// One tenant SSH public key.
+/// One user-owned MariaDB database.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TenantKey {
+pub struct UserDatabase {
+    /// Immutable database row id.
+    pub id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// Custom MariaDB database name.
+    pub name: String,
+    /// `active` or `deleting` (waiting for the helper to drop it).
+    pub state: String,
+    /// When the database was requested.
+    pub created_at: i64,
+}
+
+/// One user SSH public key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserKey {
     /// Immutable key id.
     pub id: i64,
-    /// Tenant that owns the key.
-    pub tenant_id: i64,
-    /// Changeable label, unique per tenant.
+    /// User that owns the key.
+    pub user_id: i64,
+    /// Changeable label, unique per user.
     pub name: String,
     /// Canonical OpenSSH public-key line.
     pub public_key: String,
@@ -81,15 +119,23 @@ pub struct TenantKey {
     pub created_at: i64,
 }
 
-/// A tenant to insert.
-#[derive(Debug, Clone)]
-pub struct NewTenant {
-    /// Changeable display label.
-    pub username: String,
-    /// PHP version.
-    pub php: String,
-    /// Soft quota in MiB.
-    pub quota_mb: u64,
+/// One user cron job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// User that owns the job.
+    pub user_id: i64,
+    /// Canonical five-field cron schedule.
+    pub schedule: String,
+    /// Shell command, run as the user by cron.
+    pub command: String,
+    /// Disabled jobs are retained in SQLite but not written to the crontab.
+    pub enabled: bool,
+    /// When the job was created.
+    pub created_at: i64,
+    /// When the job was last changed.
+    pub updated_at: i64,
 }
 
 /// Store error.
@@ -99,19 +145,19 @@ pub enum StoreError {
     Sqlite(rusqlite::Error),
     /// No id is available in the configured range.
     IdExhausted,
-    /// The tenant id already exists.
-    DuplicateId(i64),
     /// The username is already taken.
     DuplicateUsername(String),
-    /// The hostname is already bound to a tenant.
+    /// The hostname is already bound to a user.
     DuplicateDomain(String),
-    /// The key name is already used by this tenant.
+    /// The database name is already taken.
+    DuplicateDatabaseName(String),
+    /// The key name is already used by this user.
     DuplicateKeyName(String),
-    /// The public key is already installed for this tenant.
+    /// The public key is already installed for this user.
     DuplicateKey(String),
-    /// The tenant does not exist.
+    /// The user does not exist.
     NotFound(i64),
-    /// The tenant root path could not be represented as UTF-8.
+    /// The user's home path could not be represented as UTF-8.
     InvalidRoot,
     /// The database was written by a newer binary.
     NewerSchema(i64),
@@ -121,16 +167,18 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sqlite(e) => write!(f, "store: {e}"),
-            Self::IdExhausted => write!(f, "store: no free tenant id in the configured range"),
-            Self::DuplicateId(id) => write!(f, "store: tenant id {id} already exists"),
+            Self::IdExhausted => write!(f, "store: no free user id in the configured range"),
             Self::DuplicateUsername(name) => write!(f, "store: username `{name}` already exists"),
             Self::DuplicateDomain(host) => write!(f, "store: domain `{host}` already exists"),
+            Self::DuplicateDatabaseName(name) => {
+                write!(f, "store: database `{name}` already exists")
+            }
             Self::DuplicateKeyName(name) => write!(f, "store: key name `{name}` already exists"),
             Self::DuplicateKey(fingerprint) => {
                 write!(f, "store: key {fingerprint} is already installed")
             }
-            Self::NotFound(id) => write!(f, "store: tenant {id} does not exist"),
-            Self::InvalidRoot => write!(f, "store: tenant root is not valid UTF-8"),
+            Self::NotFound(id) => write!(f, "store: user {id} does not exist"),
+            Self::InvalidRoot => write!(f, "store: user home is not valid UTF-8"),
             Self::NewerSchema(v) => {
                 write!(f, "store: database schema {v} is newer than this binary")
             }
@@ -169,8 +217,9 @@ impl Store {
             return Err(StoreError::NewerSchema(version));
         }
         if version == 0 {
-            self.conn.execute_batch(SCHEMA_V1)?;
-            version = 1;
+            // New databases start directly at the current consolidated schema.
+            self.conn.execute_batch(SCHEMA_V9)?;
+            return self.schema_version();
         }
         if version == 1 {
             self.conn.execute_batch(SCHEMA_V2)?;
@@ -198,6 +247,10 @@ impl Store {
         }
         if version == 7 {
             self.conn.execute_batch(SCHEMA_V8)?;
+            version = 8;
+        }
+        if version == 8 {
+            self.conn.execute_batch(SCHEMA_V9)?;
         }
         self.schema_version()
     }
@@ -209,40 +262,47 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    /// Insert a tenant, allocating the next immutable id.
-    pub fn add_tenant(
+    /// Insert a user, allocating the next immutable id in the hosting range.
+    pub fn add_user(
         &mut self,
-        new: &NewTenant,
+        new: &NewUser,
+        password_hash: &str,
         now: i64,
         id_floor: i64,
-        tenant_root: &Path,
-    ) -> Result<Tenant, StoreError> {
+        user_root: &Path,
+    ) -> Result<User, StoreError> {
         let tx = self.conn.transaction()?;
-
         let stored: String =
             tx.query_row("SELECT value FROM meta WHERE key = 'next_id'", [], |row| {
                 row.get(0)
             })?;
-        let next: i64 = stored.parse().unwrap_or(tenants::ID_MIN);
+        let next: i64 = stored.parse().unwrap_or(hosting::ID_MIN);
         let id = next.max(id_floor);
-        tenants::validate_id(id).map_err(|_| StoreError::IdExhausted)?;
-        let root = crate::names::tree(tenant_root, id)
+        hosting::validate_id(id).map_err(|_| StoreError::IdExhausted)?;
+        let root = crate::names::home(user_root, id)
             .to_str()
             .ok_or(StoreError::InvalidRoot)?
             .to_string();
-
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'next_id'",
             params![(id + 1).to_string()],
         )?;
-
         let inserted = tx.execute(
-            "INSERT INTO tenants
-                 (id, username, root, php, state, quota_mb, quota_inodes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'stopped', ?5, 0, ?6, ?6)",
-            params![id, new.username, root, new.php, new.quota_mb as i64, now],
+            "INSERT INTO users
+                 (id, username, password_hash, role, disabled, root, php, state,
+                  quota_mb, quota_inodes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 'stopped', ?7, 0, ?8, ?8)",
+            params![
+                id,
+                new.username,
+                password_hash,
+                new.role,
+                root,
+                new.php,
+                new.quota_mb as i64,
+                now
+            ],
         );
-
         match inserted {
             Ok(_) => {}
             Err(rusqlite::Error::SqliteFailure(error, _))
@@ -252,43 +312,59 @@ impl Store {
             }
             Err(error) => return Err(error.into()),
         }
-
         tx.commit()?;
-        self.tenant(id)?.ok_or(StoreError::NotFound(id))
+        self.user(id)?.ok_or(StoreError::NotFound(id))
     }
 
-    /// Look up one tenant by id.
-    pub fn tenant(&self, id: i64) -> Result<Option<Tenant>, StoreError> {
-        let tenant = self
+    /// Look up one hosting user by id.
+    pub fn user(&self, id: i64) -> Result<Option<User>, StoreError> {
+        let user = self
             .conn
             .query_row(
-                "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
-                   FROM tenants WHERE id = ?1",
+                "SELECT id, username, role, disabled, root, php, state, quota_mb,
+                        quota_inodes, deleted_at, created_at
+                   FROM users WHERE id = ?1",
                 params![id],
-                row_to_tenant,
+                row_to_user,
             )
             .optional()?;
-        Ok(tenant)
+        Ok(user)
     }
 
-    /// List all tenants ordered by id.
-    pub fn tenants(&self) -> Result<Vec<Tenant>, StoreError> {
+    /// Look up one hosting user by login name (without password material).
+    pub fn user_by_login(&self, username: &str) -> Result<Option<User>, StoreError> {
+        let user = self
+            .conn
+            .query_row(
+                "SELECT id, username, role, disabled, root, php, state, quota_mb,
+                        quota_inodes, deleted_at, created_at
+                   FROM users WHERE username = ?1",
+                params![username],
+                row_to_user,
+            )
+            .optional()?;
+        Ok(user)
+    }
+
+    /// List all hosting users ordered by id.
+    pub fn users(&self) -> Result<Vec<User>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
-               FROM tenants ORDER BY id",
+            "SELECT id, username, role, disabled, root, php, state, quota_mb,
+                    quota_inodes, deleted_at, created_at
+               FROM users ORDER BY id",
         )?;
-        let rows = statement.query_map([], row_to_tenant)?;
-        let mut tenants = Vec::new();
+        let rows = statement.query_map([], row_to_user)?;
+        let mut users = Vec::new();
         for row in rows {
-            tenants.push(row?);
+            users.push(row?);
         }
-        Ok(tenants)
+        Ok(users)
     }
 
-    /// Change the display label of a tenant.
+    /// Change the display/login label of a user.
     pub fn rename(&mut self, id: i64, username: &str, now: i64) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE tenants SET username = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE users SET username = ?1, updated_at = ?2 WHERE id = ?3",
             params![username, now, id],
         );
         match changed {
@@ -303,15 +379,15 @@ impl Store {
         }
     }
 
-    /// Change a tenant's lifecycle state.
+    /// Change a user's lifecycle state.
     pub fn set_state(
         &mut self,
         id: i64,
-        state: tenants::State,
+        state: hosting::State,
         now: i64,
     ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE tenants
+            "UPDATE users
                 SET state = ?1,
                     deleted_at = CASE WHEN ?1 = 'deleted' THEN ?2 ELSE NULL END,
                     updated_at = ?2
@@ -324,120 +400,47 @@ impl Store {
         Ok(())
     }
 
-    /// Tenants whose retention period has expired.
-    pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<Tenant>, StoreError> {
+    /// Users whose retention period has expired.
+    pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<User>, StoreError> {
         let cutoff = now - retention_days.max(0) * 86_400;
         let mut statement = self.conn.prepare(
-            "SELECT id, username, root, php, state, quota_mb, quota_inodes, deleted_at
-               FROM tenants
+            "SELECT id, username, role, disabled, root, php, state, quota_mb,
+                    quota_inodes, deleted_at, created_at
+               FROM users
               WHERE state = 'deleted' AND deleted_at <= ?1
               ORDER BY deleted_at",
         )?;
-        let rows = statement.query_map(params![cutoff], row_to_tenant)?;
-        let mut tenants = Vec::new();
+        let rows = statement.query_map(params![cutoff], row_to_user)?;
+        let mut users = Vec::new();
         for row in rows {
-            tenants.push(row?);
+            users.push(row?);
         }
-        Ok(tenants)
+        Ok(users)
     }
 
-    /// Remove a purged tenant row. Ids are never reused.
+    /// Remove a purged user row. Ids are never reused.
     pub fn remove(&mut self, id: i64) -> Result<bool, StoreError> {
         let changed = self
             .conn
-            .execute("DELETE FROM tenants WHERE id = ?1", params![id])?;
+            .execute("DELETE FROM users WHERE id = ?1", params![id])?;
         Ok(changed == 1)
     }
 
-    /// All SSH keys for a tenant, ordered by id.
-    pub fn tenant_keys(&self, tenant_id: i64) -> Result<Vec<TenantKey>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT id, tenant_id, name, public_key, fingerprint, created_at
-               FROM tenant_keys WHERE tenant_id = ?1 ORDER BY id",
-        )?;
-        let rows = statement.query_map(params![tenant_id], row_to_key)?;
-        let mut keys = Vec::new();
-        for row in rows {
-            keys.push(row?);
-        }
-        Ok(keys)
-    }
-
-    /// Install one validated SSH key for a tenant.
-    pub fn add_tenant_key(
-        &mut self,
-        tenant_id: i64,
-        name: &str,
-        public_key: &str,
-        fingerprint: &str,
-        now: i64,
-    ) -> Result<TenantKey, StoreError> {
-        if self.tenant(tenant_id)?.is_none() {
-            return Err(StoreError::NotFound(tenant_id));
-        }
-        let inserted = self.conn.execute(
-            "INSERT INTO tenant_keys
-                 (tenant_id, name, public_key, fingerprint, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![tenant_id, name, public_key, fingerprint, now],
-        );
-        match inserted {
-            Ok(_) => {}
-            Err(rusqlite::Error::SqliteFailure(error, _))
-                if error.code == ErrorCode::ConstraintViolation =>
-            {
-                let name_taken: Option<i64> = self
-                    .conn
-                    .query_row(
-                        "SELECT 1 FROM tenant_keys WHERE tenant_id = ?1 AND name = ?2",
-                        params![tenant_id, name],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if name_taken.is_some() {
-                    return Err(StoreError::DuplicateKeyName(name.to_string()));
-                }
-                return Err(StoreError::DuplicateKey(fingerprint.to_string()));
-            }
-            Err(error) => return Err(error.into()),
-        }
-        let id: i64 = self.conn.query_row(
-            "SELECT id FROM tenant_keys WHERE tenant_id = ?1 AND name = ?2",
-            params![tenant_id, name],
-            |row| row.get(0),
-        )?;
-        Ok(TenantKey {
-            id,
-            tenant_id,
-            name: name.to_string(),
-            public_key: public_key.to_string(),
-            fingerprint: fingerprint.to_string(),
-            created_at: now,
-        })
-    }
-
-    /// Remove one key from a tenant. Returns whether a row was removed.
-    pub fn remove_tenant_key(&mut self, tenant_id: i64, key_id: i64) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
-            "DELETE FROM tenant_keys WHERE tenant_id = ?1 AND id = ?2",
-            params![tenant_id, key_id],
-        )?;
-        Ok(changed == 1)
-    }
-
-    /// Bind a hostname to a tenant in the pending state.
+    /// Bind a hostname (with web path) to a user in the pending state.
     pub fn add_domain(
         &mut self,
         host: &str,
-        tenant_id: i64,
+        user_id: i64,
+        web_path: &str,
         token: &str,
     ) -> Result<(), StoreError> {
-        if self.tenant(tenant_id)?.is_none() {
-            return Err(StoreError::NotFound(tenant_id));
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
         }
         let inserted = self.conn.execute(
-            "INSERT INTO domains (host, tenant_id, verify_token) VALUES (?1, ?2, ?3)",
-            params![host, tenant_id, token],
+            "INSERT INTO domains (host, user_id, web_path, verify_token)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![host, user_id, web_path, token],
         );
         match inserted {
             Ok(_) => Ok(()),
@@ -450,12 +453,12 @@ impl Store {
         }
     }
 
-    /// Remove a hostname, returning the tenant that owned it.
+    /// Remove a hostname, returning the user that owned it.
     pub fn remove_domain(&mut self, host: &str) -> Result<Option<i64>, StoreError> {
         let owner: Option<i64> = self
             .conn
             .query_row(
-                "SELECT tenant_id FROM domains WHERE host = ?1",
+                "SELECT user_id FROM domains WHERE host = ?1",
                 params![host],
                 |row| row.get(0),
             )
@@ -467,43 +470,33 @@ impl Store {
         Ok(owner)
     }
 
-    /// Tenant that owns a hostname, if any.
+    /// User that owns a hostname, if any.
     pub fn domain_owner(&self, host: &str) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT tenant_id FROM domains WHERE host = ?1",
+                "SELECT user_id FROM domains WHERE host = ?1",
                 params![host],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// Remove every hostname bound to a tenant; returns how many were removed.
-    pub fn remove_domains_for(&mut self, tenant_id: i64) -> Result<usize, StoreError> {
-        Ok(self.conn.execute(
-            "DELETE FROM domains WHERE tenant_id = ?1",
-            params![tenant_id],
-        )?)
+    /// Remove every hostname bound to a user; returns how many were removed.
+    pub fn remove_domains_for(&mut self, user_id: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM domains WHERE user_id = ?1", params![user_id])?)
     }
 
     /// Every hostname binding, ordered by host.
     pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at, failed_at
+            "SELECT host, user_id, web_path, verify_token, verify_status,
+                    verified_at, checked_at, failed_at
                FROM domains ORDER BY host",
         )?;
-        let rows = statement.query_map([], |row| {
-            Ok(Domain {
-                host: row.get(0)?,
-                tenant_id: row.get(1)?,
-                token: row.get(2)?,
-                status: row.get(3)?,
-                verified_at: row.get(4)?,
-                checked_at: row.get(5)?,
-                failed_at: row.get(6)?,
-            })
-        })?;
+        let rows = statement.query_map([], row_to_domain)?;
         let mut domains = Vec::new();
         for row in rows {
             domains.push(row?);
@@ -516,20 +509,11 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT host, tenant_id, verify_token, verify_status, verified_at, checked_at, failed_at
+                "SELECT host, user_id, web_path, verify_token, verify_status,
+                        verified_at, checked_at, failed_at
                    FROM domains WHERE host = ?1",
                 params![host],
-                |row| {
-                    Ok(Domain {
-                        host: row.get(0)?,
-                        tenant_id: row.get(1)?,
-                        token: row.get(2)?,
-                        status: row.get(3)?,
-                        verified_at: row.get(4)?,
-                        checked_at: row.get(5)?,
-                        failed_at: row.get(6)?,
-                    })
-                },
+                row_to_domain,
             )
             .optional()?)
     }
@@ -569,12 +553,306 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// All databases for a user (including rows waiting to be dropped).
+    pub fn user_databases(&self, user_id: i64) -> Result<Vec<UserDatabase>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, state, created_at
+               FROM databases WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_database)?;
+        let mut databases = Vec::new();
+        for row in rows {
+            databases.push(row?);
+        }
+        Ok(databases)
+    }
+
+    /// Look up one database row.
+    pub fn user_database(&self, id: i64) -> Result<Option<UserDatabase>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, name, state, created_at
+                   FROM databases WHERE id = ?1",
+                params![id],
+                row_to_database,
+            )
+            .optional()?)
+    }
+
+    /// Request a new custom-named database for a user.
+    pub fn add_user_database(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        now: i64,
+    ) -> Result<UserDatabase, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO databases (user_id, name, state, created_at)
+             VALUES (?1, ?2, 'active', ?3)",
+            params![user_id, name, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateDatabaseName(name.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM databases WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(UserDatabase {
+            id,
+            user_id,
+            name: name.to_string(),
+            state: "active".to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Mark a database row for helper-driven deletion. Returns whether it was active.
+    pub fn mark_database_deleting(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE databases SET state = 'deleting'
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Remove a database row after the helper has dropped it.
+    pub fn remove_user_database(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM databases WHERE id = ?1 AND user_id = ?2",
+            params![database_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Remove all database rows for a user after their MariaDB databases are dropped.
+    pub fn remove_user_databases(&mut self, user_id: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM databases WHERE user_id = ?1", params![user_id])?)
+    }
+
+    /// All SSH keys for a user, ordered by id.
+    pub fn user_keys(&self, user_id: i64) -> Result<Vec<UserKey>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, public_key, fingerprint, created_at
+               FROM user_keys WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_key)?;
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row?);
+        }
+        Ok(keys)
+    }
+
+    /// Install one validated SSH key for a user.
+    pub fn add_user_key(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        public_key: &str,
+        fingerprint: &str,
+        now: i64,
+    ) -> Result<UserKey, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO user_keys
+                 (user_id, name, public_key, fingerprint, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user_id, name, public_key, fingerprint, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                let name_taken: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM user_keys WHERE user_id = ?1 AND name = ?2",
+                        params![user_id, name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if name_taken.is_some() {
+                    return Err(StoreError::DuplicateKeyName(name.to_string()));
+                }
+                return Err(StoreError::DuplicateKey(fingerprint.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM user_keys WHERE user_id = ?1 AND name = ?2",
+            params![user_id, name],
+            |row| row.get(0),
+        )?;
+        Ok(UserKey {
+            id,
+            user_id,
+            name: name.to_string(),
+            public_key: public_key.to_string(),
+            fingerprint: fingerprint.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Remove one key from a user. Returns whether a row was removed.
+    pub fn remove_user_key(&mut self, user_id: i64, key_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM user_keys WHERE user_id = ?1 AND id = ?2",
+            params![user_id, key_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// All cron jobs for a user, ordered by id.
+    pub fn cron_jobs(&self, user_id: i64) -> Result<Vec<CronJob>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, schedule, command, enabled, created_at, updated_at
+               FROM cron_jobs WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_cron)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
+    /// Look up one cron job for a user.
+    pub fn cron_job(&self, user_id: i64, job_id: i64) -> Result<Option<CronJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, schedule, command, enabled, created_at, updated_at
+                   FROM cron_jobs WHERE user_id = ?1 AND id = ?2",
+                params![user_id, job_id],
+                row_to_cron,
+            )
+            .optional()?)
+    }
+
+    /// Add a validated cron job.
+    pub fn add_cron_job(
+        &mut self,
+        user_id: i64,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+        now: i64,
+    ) -> Result<CronJob, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        self.conn.execute(
+            "INSERT INTO cron_jobs (user_id, schedule, command, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![user_id, schedule, command, enabled as i64, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.cron_job(user_id, id)?
+            .ok_or(StoreError::NotFound(user_id))
+    }
+
+    /// Update a user's cron job, returning the updated row.
+    pub fn update_cron_job(
+        &mut self,
+        user_id: i64,
+        job_id: i64,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+        now: i64,
+    ) -> Result<Option<CronJob>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE cron_jobs
+                SET schedule = ?1, command = ?2, enabled = ?3, updated_at = ?4
+              WHERE id = ?5 AND user_id = ?6",
+            params![schedule, command, enabled as i64, now, job_id, user_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.cron_job(user_id, job_id)
+    }
+
+    /// Remove a cron job from a user. Returns whether a row was removed.
+    pub fn remove_cron_job(&mut self, user_id: i64, job_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM cron_jobs WHERE id = ?1 AND user_id = ?2",
+            params![job_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
 }
 
-fn row_to_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<TenantKey> {
-    Ok(TenantKey {
+pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
         id: row.get(0)?,
-        tenant_id: row.get(1)?,
+        username: row.get(1)?,
+        role: row.get(2)?,
+        disabled: row.get::<_, i64>(3)? != 0,
+        root: row.get(4)?,
+        php: row.get(5)?,
+        state: row.get(6)?,
+        quota_mb: row.get::<_, i64>(7)? as u64,
+        quota_inodes: row.get::<_, i64>(8)? as u64,
+        deleted_at: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
+    Ok(Domain {
+        host: row.get(0)?,
+        user_id: row.get(1)?,
+        web_path: row.get(2)?,
+        token: row.get(3)?,
+        status: row.get(4)?,
+        verified_at: row.get(5)?,
+        checked_at: row.get(6)?,
+        failed_at: row.get(7)?,
+    })
+}
+
+fn row_to_database(row: &Row<'_>) -> rusqlite::Result<UserDatabase> {
+    Ok(UserDatabase {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        state: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+fn row_to_key(row: &Row<'_>) -> rusqlite::Result<UserKey> {
+    Ok(UserKey {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
         name: row.get(2)?,
         public_key: row.get(3)?,
         fingerprint: row.get(4)?,
@@ -582,16 +860,15 @@ fn row_to_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<TenantKey> {
     })
 }
 
-fn row_to_tenant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tenant> {
-    Ok(Tenant {
+fn row_to_cron(row: &Row<'_>) -> rusqlite::Result<CronJob> {
+    Ok(CronJob {
         id: row.get(0)?,
-        username: row.get(1)?,
-        root: row.get(2)?,
-        php: row.get(3)?,
-        state: row.get(4)?,
-        quota_mb: row.get::<_, i64>(5)? as u64,
-        quota_inodes: row.get::<_, i64>(6)? as u64,
-        deleted_at: row.get(7)?,
+        user_id: row.get(1)?,
+        schedule: row.get(2)?,
+        command: row.get(3)?,
+        enabled: row.get::<_, i64>(4)? != 0,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
     })
 }
 

@@ -7,16 +7,20 @@
 - SHA-256: `ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3`
 - License: Apache-2.0 or GPL-2.0 (see the header in `adminer.php`)
 
-Install it root-owned outside every tenant tree:
+Install both Adminer and the root-owned wrapper outside every user home:
 
 ```sh
 install -d -m 0755 /usr/share/r3panel
 install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
+install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
 ```
 
-It is served by the tenant's PHP-FPM pool (the tenant uid), after the panel
-API has authorized the request. No database password is needed: MariaDB's
-`unix_socket` authentication maps the FPM uid to `r3panel_<id>`.
+It is served by the user's PHP-FPM pool (the user uid), after the panel
+API has authorized the session/Basic credentials and account ownership. The
+wrapper receives `R3PANEL_DB_USER=r3panel_<id>` from nginx, pins Adminer to that
+account, and auto-submits the passwordless login form. No database password is
+needed: MariaDB's `unix_socket` authentication maps the FPM uid to
+`r3panel_<id>`. The user sees all databases granted to their account.
 
 Open:
 
@@ -24,8 +28,8 @@ Open:
 https://panel.example.com/adminer/<id>/
 ```
 
-Use server `localhost`, username `r3panel_<id>`, database `r3panel_<id>`, and
-leave the password blank.
+The wrapper logs in automatically as server `localhost`, username
+`r3panel_<id>`, with a blank password; add `?db=<name>` to open a database.
 
 ## Theme
 
