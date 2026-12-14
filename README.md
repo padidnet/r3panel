@@ -50,6 +50,11 @@ Add `--json` to `init`, `doctor`, or any `tenant`/`domain` command for
 automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
 present. `doctor` exits non-zero if any check fails.
 
+`doctor --fix` creates missing panel-owned paths (state, runtime, queue) and the
+database with the current schema. It deliberately does not create the tenant
+root, the nginx map, or any other routing configuration; a missing map still
+fails the run until an operator installs it.
+
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
 user, tree, quota, database account, pool and timer. Domains are routed only after the helper proves a `_r3panel.<host>` DNS TXT

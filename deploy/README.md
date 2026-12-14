@@ -288,10 +288,19 @@ r3panel domain add 30000 shop.example.com --json
 r3panel domain list --json
 ```
 
-`doctor --json` returns `{"config": …, "ok": true|false, "checks": [...]}` with
-one entry per path, status `ok`, `missing` or `not_a_directory`, and the schema
-for the database. `doctor` exits non-zero when `ok` is false (the report is
-still printed), in both human and JSON modes.
+`doctor --json` returns `{"config": …, "fix": true|false, "ok": true|false,
+"checks": [...]}` with one entry per path, status `ok`, `missing`,
+`not_a_directory` or `error`, the schema for the database, and `fixed`/`error`
+fields describing what `--fix` did. `doctor` exits non-zero when `ok` is false
+(the report is still printed), in both human and JSON modes.
+
+`doctor --fix` repairs panel-owned state only: it creates a missing state
+directory (`0750`), runtime directory (`0751`), queue (`0700`), and the SQLite
+database at the current schema. It does **not** create the tenant root — that
+is an operator-provided mount point, and silently creating it could hide an
+unmounted filesystem — and it never creates or edits the nginx map or any
+other routing configuration. If the map is missing, `--fix` still exits
+non-zero; install `deploy/nginx/empty.map` as described in section 3.
 
 Output is one JSON document per invocation; with `--json`, errors are emitted as
 `{"error": "..."}` on stderr and the exit status is non-zero. This is the
