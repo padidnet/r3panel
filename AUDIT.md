@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.48`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.49`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from

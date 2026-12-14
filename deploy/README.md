@@ -45,7 +45,8 @@ install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer 
     deploy/systemd/r3panel-*.path deploy/systemd/r3panel-*.socket /etc/systemd/system/
 install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
 install -d -m 0755 /usr/share/r3panel
-install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
+install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
+deploy/adminer/fetch.sh /usr/share/r3panel/adminer.php
 # Dufs is a separate static binary; see section 12.
 systemctl daemon-reload
 ```
@@ -508,13 +509,19 @@ Forward migrations from older schemas still run to v9, and v9 is current.
 
 Adminer is provided root-owned and served through the user's own PHP-FPM pool,
 after the panel API authorizes the panel session/Basic credentials and account
-ownership. Install both the pinned Adminer and the root-owned wrapper:
+ownership. The repo keeps only the root-owned wrapper; the pinned upstream
+Adminer 6.3.2 file is downloaded and SHA-256 verified at install time:
 
 ```sh
-install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
+install -d -m 0755 /usr/share/r3panel
 install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
+deploy/adminer/fetch.sh /usr/share/r3panel/adminer.php
 install -m 0644 deploy/nginx/r3panel-adminer.conf /etc/nginx/r3panel/adminer.conf
 ```
+
+`fetch.sh` requires `curl` or `wget` and `sha256sum`; see
+[`deploy/adminer/README.md`](adminer/README.md) for the pinned URL/checksum and
+upgrade procedure. It installs Adminer root-owned `0644`.
 
 Inside the dedicated panel HTTPS server block, include the API, Adminer and
 file routes:

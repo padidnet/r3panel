@@ -1,19 +1,29 @@
 # Adminer
 
-`adminer.php` is Adminer 6.3.2, the single-file database manager.
+Adminer is an external, pinned upstream dependency, not vendored in this
+repository. The repo contains only the root-owned 61-line `index.php` wrapper
+and the fetch/verify installer.
 
+- Pinned version: Adminer 6.3.2
 - Source: https://github.com/vrana/adminer/releases/tag/v6.3.2
 - File: `adminer-6.3.2.php`
 - SHA-256: `ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3`
-- License: Apache-2.0 or GPL-2.0 (see the header in `adminer.php`)
+- License: Apache-2.0 or GPL-2.0 (see the header in the downloaded file)
+- Fetcher: [`fetch.sh`](fetch.sh) downloads the pinned URL, verifies the
+  SHA-256, and installs it root-owned `0644`.
 
-Install both Adminer and the root-owned wrapper outside every user home:
+Install the wrapper and fetch Adminer as root, outside every user home:
 
 ```sh
 install -d -m 0755 /usr/share/r3panel
-install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
 install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
+deploy/adminer/fetch.sh /usr/share/r3panel/adminer.php
 ```
+
+`fetch.sh` requires `curl` or `wget` plus `sha256sum`. It refuses to run as
+non-root because the installed script must stay root-owned. To upgrade,
+update `VERSION`, `URL` and `SHA256` in `fetch.sh` after reviewing the upstream
+release, then re-run it and verify `php -l /usr/share/r3panel/adminer.php`.
 
 It is served by the user's PHP-FPM pool (the user uid), after the panel
 API has authorized the session/Basic credentials and account ownership. The

@@ -372,3 +372,15 @@ auto-submits the prefilled form once. MariaDB authenticates the PHP-FPM worker
 by unix_socket uid; multiple user databases appear in Adminer's database list.
 Rejected: Adminer password auth, passing credentials in the URL, panel-side
 database CRUD endpoints.
+
+
+## ADR-046 — Adminer is fetched and verified, not vendored
+
+The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
+third-party code, so it is not tracked in this repository. `deploy/adminer/`
+contains only the 61-line r3panel wrapper and a root-only `fetch.sh` that
+downloads the pinned upstream release URL, verifies its SHA-256, and installs
+it root-owned `/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
+minified upstream file in the audit surface (first tried in rc.46), or running
+Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP and
+breaks per-user uid/unix_socket authentication).
