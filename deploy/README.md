@@ -341,6 +341,7 @@ printf '%s\n' "$PW" | r3panel user add admin --role root
 unset PW
 r3panel user add alice
 r3panel user grant alice 30000
+printf '%s\n' "$NEW_PASSWORD" | r3panel user password alice
 ```
 
 The first root user is the API bootstrap. A normal user sees only assigned

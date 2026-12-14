@@ -163,14 +163,14 @@ that tenant's database. That is the isolation boundary.
 8. Only root writes routing policy; the panel writes intent to SQLite.
 9. Routing targets are derived from the tenant id, never stored or accepted.
 10. Only hosts with a DNS proof in the root-owned verified store are routed.
-8. The queue carries tenant ids, never commands; the helper derives the action
-   from the database.
-9. Hostnames are validated DNS names; they become map keys, never directives.
-11. Secrets never enter SQLite, logs or error messages.
-12. Every generated file is validated before a reload, with the previous one kept.
-13. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
+11. The queue carries tenant ids, never commands; the helper derives the action
+    from the database.
+12. Hostnames are validated DNS names; they become map keys, never directives.
+13. Secrets never enter SQLite, logs or error messages.
+14. Every generated file is validated before a reload, with the previous one kept.
+15. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
     the session cookie is `__Host-` and mutations require the CSRF token.
-14. Tenant access is one assignment check; only the `root` role is global.
+16. Tenant access is one assignment check; only the `root` role is global.
 
 ## Risk register
 
