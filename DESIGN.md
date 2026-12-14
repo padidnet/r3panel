@@ -357,7 +357,11 @@ before applying a migration.
 ## Engineering rules
 
 - Flat modules: one responsibility each, no traits for indirection.
-- A module stays under 800 lines (tests included); production code stays under 6500 lines. The full tree is reported separately.
+- Module dependencies are layered and acyclic; `scripts/architecture.py`
+  enforces the direction (`api -> control -> store`, with `serve` above `api`).
+- Clippy denies warnings, cognitive-complexity findings, `todo!`,
+  `unimplemented!` and `dbg!`.
+- Line counts are recorded during review, not used as a CI gate.
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.
 - Fail closed: unknown config key, unknown state, invalid input are errors.

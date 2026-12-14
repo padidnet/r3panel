@@ -117,7 +117,7 @@ Residual risks, accepted for now:
 |---|---|---|
 | nginx master | root, worker `r3panel-web` | binds 80/443; standard distro component |
 | php-fpm master | root | distro component; drops to the pool user |
-| **r3panel-helper** | root | the only privileged code we write: fixed argv, no network, ~300 lines |
+| **r3panel-helper** | root | the only privileged code we write: fixed argv, no network, one reviewed file |
 | purge timer | root | deletes expired tenant trees and databases |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
 | MariaDB `root@localhost` | socket only | used only by r3panel-helper for grants |
