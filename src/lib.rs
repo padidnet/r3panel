@@ -8,6 +8,7 @@
 //!
 //! - [`config`] parses the one configuration file.
 //! - [`store`] owns SQLite state; [`accounts`] owns users and sessions.
+//! - [`control`] holds tenant/domain mutations shared by the CLI and API.
 //! - [`tenants`], [`quota`] and [`files`] hold the policy rules.
 //! - [`auth`], [`http`], [`api`] and [`serve`] implement the unix-socket API.
 //!
@@ -21,6 +22,7 @@ pub mod accounts;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod control;
 pub mod domains;
 pub mod files;
 pub mod http;

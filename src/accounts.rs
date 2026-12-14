@@ -137,19 +137,6 @@ impl Store {
         Ok(row)
     }
 
-    /// Look up a user by id.
-    pub fn user(&self, id: i64) -> Result<Option<User>, AccountError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT id, username, role, disabled FROM users WHERE id = ?1",
-                params![id],
-                row_user,
-            )
-            .optional()?;
-        Ok(row)
-    }
-
     /// All panel users, ordered by login name.
     pub fn users(&self) -> Result<Vec<User>, AccountError> {
         let mut statement = self
@@ -305,9 +292,8 @@ impl Store {
         )?;
         self.conn.execute(
             "INSERT INTO sessions
-                 (token_hash, user_id, csrf, created_at, last_seen_at, expires_at,
-                  absolute_expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                 (token_hash, user_id, csrf, created_at, expires_at, absolute_expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 token_hash,
                 user_id,
@@ -378,12 +364,11 @@ impl Store {
     pub fn touch_session(
         &mut self,
         token_hash: &[u8],
-        now: i64,
         expires_at: i64,
     ) -> Result<(), AccountError> {
         self.conn.execute(
-            "UPDATE sessions SET last_seen_at = ?2, expires_at = ?3 WHERE token_hash = ?1",
-            params![token_hash, now, expires_at],
+            "UPDATE sessions SET expires_at = ?2 WHERE token_hash = ?1",
+            params![token_hash, expires_at],
         )?;
         Ok(())
     }
@@ -406,10 +391,10 @@ impl Store {
         Ok(())
     }
 
-    /// Is this login name inside an active failure window?
-    pub fn login_blocked(
+    fn throttle_blocked(
         &self,
-        username: &str,
+        scope: &str,
+        subject: &str,
         now: i64,
         window: i64,
         limit: u32,
@@ -417,8 +402,9 @@ impl Store {
         let row: Option<(i64, i64)> = self
             .conn
             .query_row(
-                "SELECT failures, window_start FROM login_throttle WHERE username = ?1",
-                params![username],
+                "SELECT failures, window_start FROM login_throttle
+                  WHERE scope = ?1 AND subject = ?2",
+                params![scope, subject],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -428,10 +414,10 @@ impl Store {
         })
     }
 
-    /// Count a failed login, resetting an expired window.
-    pub fn login_failed(
+    fn throttle_failed(
         &mut self,
-        username: &str,
+        scope: &str,
+        subject: &str,
         now: i64,
         window: i64,
     ) -> Result<(), AccountError> {
@@ -440,20 +426,62 @@ impl Store {
             params![now - window],
         )?;
         self.conn.execute(
-            "INSERT INTO login_throttle (username, failures, window_start)
-             VALUES (?1, 1, ?2)
-             ON CONFLICT(username) DO UPDATE SET
-                 failures = CASE WHEN ?2 - window_start > ?3 THEN 1 ELSE failures + 1 END,
-                 window_start = CASE WHEN ?2 - window_start > ?3 THEN ?2 ELSE window_start END",
-            params![username, now, window],
+            "INSERT INTO login_throttle (scope, subject, failures, window_start)
+             VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(scope, subject) DO UPDATE SET
+                 failures = CASE WHEN ?3 - window_start > ?4 THEN 1 ELSE failures + 1 END,
+                 window_start = CASE WHEN ?3 - window_start > ?4 THEN ?3 ELSE window_start END",
+            params![scope, subject, now, window],
         )?;
         Ok(())
+    }
+
+    fn throttle_metrics_for(
+        &self,
+        scope: &str,
+        cutoff: i64,
+        limit: u32,
+    ) -> Result<ThrottleCounters, AccountError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(failures), 0),
+                    COALESCE(SUM(CASE WHEN failures >= ?1 THEN 1 ELSE 0 END), 0)
+               FROM login_throttle WHERE scope = ?2 AND window_start >= ?3",
+            params![limit as i64, scope, cutoff],
+            |row| {
+                Ok(ThrottleCounters {
+                    tracked: row.get(0)?,
+                    failures: row.get(1)?,
+                    blocked: row.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    /// Is this login name inside an active failure window?
+    pub fn login_blocked(
+        &self,
+        username: &str,
+        now: i64,
+        window: i64,
+        limit: u32,
+    ) -> Result<bool, AccountError> {
+        self.throttle_blocked("username", username, now, window, limit)
+    }
+
+    /// Count a failed login, resetting an expired window.
+    pub fn login_failed(
+        &mut self,
+        username: &str,
+        now: i64,
+        window: i64,
+    ) -> Result<(), AccountError> {
+        self.throttle_failed("username", username, now, window)
     }
 
     /// Clear a login name's failures after a successful login.
     pub fn login_succeeded(&mut self, username: &str) -> Result<(), AccountError> {
         self.conn.execute(
-            "DELETE FROM login_throttle WHERE username = ?1",
+            "DELETE FROM login_throttle WHERE scope = 'username' AND subject = ?1",
             params![username],
         )?;
         Ok(())
@@ -468,7 +496,7 @@ impl Store {
         Ok(())
     }
 
-    /// Is this source IP inside an active failure window?
+    /// Is this source address inside an active failure window?
     pub fn login_ip_blocked(
         &self,
         ip: &str,
@@ -476,44 +504,12 @@ impl Store {
         window: i64,
         limit: u32,
     ) -> Result<bool, AccountError> {
-        let row: Option<(i64, i64)> = self
-            .conn
-            .query_row(
-                "SELECT failures, window_start FROM login_throttle_ip WHERE ip = ?1",
-                params![ip],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(match row {
-            Some((failures, start)) if now - start <= window => failures >= limit as i64,
-            _ => false,
-        })
+        self.throttle_blocked("ip", ip, now, window, limit)
     }
 
-    /// Count a failed login from a source IP, resetting an expired window.
+    /// Count a failed login from a source address, resetting an expired window.
     pub fn login_ip_failed(&mut self, ip: &str, now: i64, window: i64) -> Result<(), AccountError> {
-        self.conn.execute(
-            "DELETE FROM login_throttle_ip WHERE window_start < ?1",
-            params![now - window],
-        )?;
-        self.conn.execute(
-            "INSERT INTO login_throttle_ip (ip, failures, window_start)
-             VALUES (?1, 1, ?2)
-             ON CONFLICT(ip) DO UPDATE SET
-                 failures = CASE WHEN ?2 - window_start > ?3 THEN 1 ELSE failures + 1 END,
-                 window_start = CASE WHEN ?2 - window_start > ?3 THEN ?2 ELSE window_start END",
-            params![ip, now, window],
-        )?;
-        Ok(())
-    }
-
-    /// Delete IP throttle rows whose window ended before `before`.
-    pub fn prune_login_ip(&mut self, before: i64) -> Result<(), AccountError> {
-        self.conn.execute(
-            "DELETE FROM login_throttle_ip WHERE window_start < ?1",
-            params![before],
-        )?;
-        Ok(())
+        self.throttle_failed("ip", ip, now, window)
     }
 
     /// Aggregate counters for active username throttle rows.
@@ -522,19 +518,7 @@ impl Store {
         cutoff: i64,
         limit: u32,
     ) -> Result<ThrottleCounters, AccountError> {
-        Ok(self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(failures), 0),
-                    COALESCE(SUM(CASE WHEN failures >= ?1 THEN 1 ELSE 0 END), 0)
-               FROM login_throttle WHERE window_start >= ?2",
-            params![limit as i64, cutoff],
-            |row| {
-                Ok(ThrottleCounters {
-                    tracked: row.get(0)?,
-                    failures: row.get(1)?,
-                    blocked: row.get(2)?,
-                })
-            },
-        )?)
+        self.throttle_metrics_for("username", cutoff, limit)
     }
 
     /// Aggregate counters for active source-address throttle rows.
@@ -543,19 +527,7 @@ impl Store {
         cutoff: i64,
         limit: u32,
     ) -> Result<ThrottleCounters, AccountError> {
-        Ok(self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(failures), 0),
-                    COALESCE(SUM(CASE WHEN failures >= ?1 THEN 1 ELSE 0 END), 0)
-               FROM login_throttle_ip WHERE window_start >= ?2",
-            params![limit as i64, cutoff],
-            |row| {
-                Ok(ThrottleCounters {
-                    tracked: row.get(0)?,
-                    failures: row.get(1)?,
-                    blocked: row.get(2)?,
-                })
-            },
-        )?)
+        self.throttle_metrics_for("ip", cutoff, limit)
     }
 
     /// Append an audit record.

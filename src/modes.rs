@@ -17,7 +17,7 @@ pub fn octal(mode: u32) -> String {
 }
 
 /// Apply `mode` to `path`, with a path-rich error.
-pub fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
         format!(
             "cannot set mode {} on {}: {error}",

@@ -229,7 +229,7 @@ that tenant's database. That is the isolation boundary.
 3. `store.rs` — state transitions and constraints.
 4. `r3panel-helper` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
-6. `auth.rs`, `accounts.rs`, `http.rs`, `api.rs` and the single authorization check.
+6. `auth.rs`, `accounts.rs`, `http.rs`, `api.rs`, `control.rs` and the single authorization check.
 
 ## Reporting
 

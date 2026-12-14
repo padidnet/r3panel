@@ -17,9 +17,11 @@ use crate::config::Config;
 use crate::http::{Request, Response};
 use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
-use crate::{domains, queue, quota, store, tenants, token};
+use crate::{control, domains, store, tenants, token};
 
+mod domain_handlers;
 mod metrics;
+mod tenant_handlers;
 mod users;
 
 /// Served OpenAPI document.
@@ -104,7 +106,6 @@ impl App {
         store.prune_audit(now - AUDIT_RETENTION)?;
         store.prune_idempotency(now - IDEMPOTENCY_RETENTION)?;
         store.prune_login_throttle(now - LOGIN_WINDOW)?;
-        store.prune_login_ip(now - LOGIN_WINDOW)?;
         let dummy = token::random_hex(32)?;
         let dummy_hash = auth::hash_password(&dummy).map_err(|error| format!("api: {error}"))?;
         Ok(Self {
@@ -298,263 +299,13 @@ impl App {
         }
         let expires = (now + auth::IDLE_SECONDS).min(session.absolute_expires_at);
         self.store
-            .touch_session(&token_hash, now, expires)
+            .touch_session(&token_hash, expires)
             .map_err(ApiError::internal)?;
         Ok(Auth {
             user: session.user,
             csrf: session.csrf,
             token_hash,
         })
-    }
-
-    fn list_tenants(&mut self, request: &Request) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        let tenants = self.visible_tenants(&auth)?;
-        Ok(Response::json(
-            200,
-            json!(tenants.iter().map(present::tenant).collect::<Vec<_>>()),
-        ))
-    }
-
-    fn get_tenant(&mut self, request: &Request, id: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        let tenant = self.tenant(&auth, parse_tenant_id(id)?)?;
-        Ok(Response::json(200, present::tenant(&tenant)))
-    }
-
-    fn create_tenant(&mut self, request: &Request) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        self.require_root(&auth)?;
-        require_csrf(&auth, request)?;
-        let key = idempotency_key(request)?;
-        if let Some((status, body)) = self
-            .store
-            .idempotent(auth.user.id, key)
-            .map_err(ApiError::internal)?
-        {
-            return Ok(Response {
-                status: u16::try_from(status).map_err(ApiError::internal)?,
-                body,
-                content_type: None,
-                set_cookie: None,
-            });
-        }
-
-        let body = object(request)?;
-        only(&body, &["username", "php", "quota_mb"])?;
-        self.store
-            .prune_idempotency(now() - IDEMPOTENCY_RETENTION)
-            .map_err(ApiError::internal)?;
-        let username = field_str(&body, "username")?.to_string();
-        tenants::validate_username(&username).map_err(|error| ApiError::bad(error.to_string()))?;
-        let php = match body.get("php") {
-            Some(value) => field_str_value(value, "php")?.to_string(),
-            None => "8.2".to_string(),
-        };
-        tenants::validate_php(&php).map_err(|error| ApiError::bad(error.to_string()))?;
-        let quota_mb = match body.get("quota_mb") {
-            Some(value) => field_u64_value(value, "quota_mb")?,
-            None => 0,
-        };
-        quota::validate(quota_mb).map_err(|error| ApiError::bad(error.to_string()))?;
-
-        let now = now();
-        let tenant = self
-            .store
-            .add_tenant(
-                &store::NewTenant {
-                    username,
-                    php,
-                    quota_mb,
-                },
-                now,
-                self.config.id_base,
-                &self.config.tenant_root,
-            )
-            .map_err(map_store)?;
-        self.store
-            .set_state(tenant.id, tenants::State::Starting, now)
-            .map_err(map_store)?;
-        queue::enqueue(&self.config.run_dir, tenant.id).map_err(ApiError::internal)?;
-        let tenant = self
-            .store
-            .tenant(tenant.id)
-            .map_err(map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.store
-            .audit(
-                Some(auth.user.id),
-                Some(tenant.id),
-                "tenant.create",
-                "",
-                now,
-            )
-            .map_err(ApiError::internal)?;
-        let response = Response::json(201, present::tenant(&tenant));
-        self.store
-            .remember_idempotent(auth.user.id, key, now, 201, &response.body)
-            .map_err(ApiError::internal)?;
-        Ok(response)
-    }
-
-    fn rename_tenant(&mut self, request: &Request, id: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        self.require_root(&auth)?;
-        require_csrf(&auth, request)?;
-        let id = parse_tenant_id(id)?;
-        let body = object(request)?;
-        only(&body, &["username"])?;
-        let username = field_str(&body, "username")?;
-        tenants::validate_username(username).map_err(|error| ApiError::bad(error.to_string()))?;
-        let now = now();
-        self.store.rename(id, username, now).map_err(map_store)?;
-        let tenant = self
-            .store
-            .tenant(id)
-            .map_err(map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.store
-            .audit(Some(auth.user.id), Some(id), "tenant.rename", username, now)
-            .map_err(ApiError::internal)?;
-        Ok(Response::json(200, present::tenant(&tenant)))
-    }
-
-    fn tenant_action(&mut self, request: &Request, id: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        require_csrf(&auth, request)?;
-        let id = parse_tenant_id(id)?;
-        let body = object(request)?;
-        only(&body, &["action", "confirm"])?;
-        let action = field_str(&body, "action")?;
-        let state = match action {
-            "start" => tenants::State::Starting,
-            "stop" => tenants::State::Stopping,
-            "delete" => {
-                self.require_root(&auth)?;
-                if body.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    return Err(ApiError::bad("delete requires `confirm: true`"));
-                }
-                tenants::State::Deleting
-            }
-            _ => return Err(ApiError::bad("action must be start, stop or delete")),
-        };
-        let tenant = self.tenant(&auth, id)?;
-        if action == "delete" {
-            self.store
-                .remove_domains_for(tenant.id)
-                .map_err(map_store)?;
-        }
-        let now = now();
-        self.store
-            .set_state(tenant.id, state, now)
-            .map_err(map_store)?;
-        queue::enqueue(&self.config.run_dir, tenant.id).map_err(ApiError::internal)?;
-        let tenant = self
-            .store
-            .tenant(tenant.id)
-            .map_err(map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.store
-            .audit(
-                Some(auth.user.id),
-                Some(tenant.id),
-                "tenant.action",
-                action,
-                now,
-            )
-            .map_err(ApiError::internal)?;
-        Ok(Response::json(200, present::tenant(&tenant)))
-    }
-
-    fn list_domains(&mut self, request: &Request) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        let domains = self.visible_domains(&auth)?;
-        Ok(Response::json(
-            200,
-            json!(domains.iter().map(present::domain).collect::<Vec<_>>()),
-        ))
-    }
-
-    fn get_domain(&mut self, request: &Request, host: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        let domain = self.domain(&auth, &parse_domain(host)?)?;
-        Ok(Response::json(200, present::domain(&domain)))
-    }
-
-    fn create_domain(&mut self, request: &Request) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        require_csrf(&auth, request)?;
-        let body = object(request)?;
-        only(&body, &["tenant_id", "host"])?;
-        let tenant_id = field_i64(&body, "tenant_id")?;
-        let host = domains::normalize(field_str(&body, "host")?)
-            .map_err(|error| ApiError::bad(error.to_string()))?;
-        self.tenant(&auth, tenant_id)?;
-        let token = token::random_hex(32).map_err(ApiError::internal)?;
-        match self.store.add_domain(&host, tenant_id, &token) {
-            Ok(()) => {}
-            Err(store::StoreError::DuplicateDomain(_))
-                if self.store.domain_owner(&host).map_err(map_store)? == Some(tenant_id) => {}
-            Err(error) => return Err(map_store(error)),
-        }
-        queue::enqueue(&self.config.run_dir, tenant_id).map_err(ApiError::internal)?;
-        let domain = self
-            .store
-            .domain(&host)
-            .map_err(map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.store
-            .audit(
-                Some(auth.user.id),
-                Some(tenant_id),
-                "domain.add",
-                &host,
-                now(),
-            )
-            .map_err(ApiError::internal)?;
-        Ok(Response::json(201, present::domain(&domain)))
-    }
-
-    fn verify_domain(&mut self, request: &Request, host: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        require_csrf(&auth, request)?;
-        let domain = self.domain(&auth, &parse_domain(host)?)?;
-        queue::enqueue(&self.config.run_dir, domain.tenant_id).map_err(ApiError::internal)?;
-        self.store
-            .audit(
-                Some(auth.user.id),
-                Some(domain.tenant_id),
-                "domain.verify",
-                &domain.host,
-                now(),
-            )
-            .map_err(ApiError::internal)?;
-        Ok(Response::json(
-            200,
-            json!({ "host": domain.host, "tenant_id": domain.tenant_id, "queued": true }),
-        ))
-    }
-
-    fn delete_domain(&mut self, request: &Request, host: &str) -> Result<Response, ApiError> {
-        let auth = self.authenticate(request)?;
-        require_csrf(&auth, request)?;
-        let host = parse_domain(host)?;
-        let domain = self.domain(&auth, &host)?;
-        self.store.remove_domain(&domain.host).map_err(map_store)?;
-        queue::enqueue(&self.config.run_dir, domain.tenant_id).map_err(ApiError::internal)?;
-        self.store
-            .audit(
-                Some(auth.user.id),
-                Some(domain.tenant_id),
-                "domain.remove",
-                &domain.host,
-                now(),
-            )
-            .map_err(ApiError::internal)?;
-        Ok(Response::json(
-            200,
-            json!({ "host": domain.host, "removed": true }),
-        ))
     }
 
     fn tenant(&self, auth: &Auth, id: i64) -> Result<store::Tenant, ApiError> {
@@ -760,6 +511,20 @@ fn parse_tenant_id(value: &str) -> Result<i64, ApiError> {
 
 fn parse_domain(value: &str) -> Result<String, ApiError> {
     domains::normalize(value).map_err(|_| ApiError::not_found())
+}
+
+fn map_control(error: control::ControlError) -> ApiError {
+    match error {
+        control::ControlError::Tenant(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Domain(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Quota(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Store(error) => map_store(error),
+        control::ControlError::Accounts(error) => ApiError::internal(error),
+        control::ControlError::Io(error) => ApiError::internal(error),
+        control::ControlError::MissingTenant(_) | control::ControlError::MissingDomain(_) => {
+            ApiError::not_found()
+        }
+    }
 }
 
 fn map_store(error: store::StoreError) -> ApiError {

@@ -48,14 +48,14 @@ fn users_are_created_and_looked_up() {
 #[test]
 fn the_last_root_cannot_be_disabled() {
     let mut store = open("last-root");
-    let first = root(&mut store, "admin");
+    root(&mut store, "admin");
     assert!(matches!(
         store.set_disabled("admin", true),
         Err(AccountError::LastRoot)
     ));
     root(&mut store, "backup");
     store.set_disabled("admin", true).unwrap();
-    assert!(store.user(first.id).unwrap().unwrap().disabled);
+    assert!(store.user_by_name("admin").unwrap().unwrap().0.disabled);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn sessions_are_capped_and_expire() {
     assert_eq!(session.user, user);
     assert_eq!(session.csrf, vec![6; 32]);
 
-    store.touch_session(&[6; 32], 20, 200).unwrap();
+    store.touch_session(&[6; 32], 200).unwrap();
     assert_eq!(store.session(&[6; 32]).unwrap().unwrap().expires_at, 200);
     store.delete_session(&[6; 32]).unwrap();
     assert!(store.session(&[6; 32]).unwrap().is_none());
@@ -193,7 +193,7 @@ fn ip_login_throttle_is_persistent_and_expires() {
     assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
     assert!(!store.login_ip_blocked("203.0.113.5", 911, 900, 30).unwrap());
     assert!(!store.login_ip_blocked("203.0.113.6", 10, 900, 30).unwrap());
-    store.prune_login_ip(100).unwrap();
+    store.prune_login_throttle(100).unwrap();
     assert!(!store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
 }
 
@@ -210,16 +210,16 @@ fn throttle_metrics_count_only_active_keys() {
     store
         .conn
         .execute(
-            "INSERT INTO login_throttle (username, failures, window_start)
-             VALUES ('expired', 1, 0)",
+            "INSERT INTO login_throttle (scope, subject, failures, window_start)
+             VALUES ('username', 'expired', 1, 0)",
             [],
         )
         .unwrap();
     store
         .conn
         .execute(
-            "INSERT INTO login_throttle_ip (ip, failures, window_start)
-             VALUES ('2001:db8::/64', 1, 0)",
+            "INSERT INTO login_throttle (scope, subject, failures, window_start)
+             VALUES ('ip', '2001:db8::/64', 1, 0)",
             [],
         )
         .unwrap();

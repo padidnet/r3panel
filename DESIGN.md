@@ -357,7 +357,7 @@ before applying a migration.
 ## Engineering rules
 
 - Flat modules: one responsibility each, no traits for indirection.
-- A module stays under 800 lines; the whole `src/` under 7500 (tests included).
+- A module stays under 800 lines (tests included); production code stays under 6500 lines. The full tree is reported separately.
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.
 - Fail closed: unknown config key, unknown state, invalid input are errors.

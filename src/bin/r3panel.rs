@@ -9,7 +9,7 @@
 use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
-use r3panel::{config, domains, names, present, queue, quota, store, tenants, token};
+use r3panel::{config, control, domains, names, present, store, tenants};
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -543,25 +543,22 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("add") => add_tenant(&config, &mut store, args),
-        Some("start") => transition(&config, &mut store, args, tenants::State::Starting),
-        Some("stop") => transition(&config, &mut store, args, tenants::State::Stopping),
+        Some("start") => transition(&config, &mut store, args, control::TenantAction::Start),
+        Some("stop") => transition(&config, &mut store, args, control::TenantAction::Stop),
         Some("delete") => {
             if !args.iter().any(|arg| arg == "--yes") {
                 return Err("tenant delete requires --yes".into());
             }
-            let id = parse_id(args.get(1).ok_or("tenant delete needs an id")?)?;
-            store.remove_domains_for(id)?;
-            transition(&config, &mut store, args, tenants::State::Deleting)
+            transition(&config, &mut store, args, control::TenantAction::Delete)
         }
         Some("rename") => {
             let id = parse_id(args.get(1).ok_or("tenant rename needs an id")?)?;
             let username = args.get(2).ok_or("tenant rename needs a username")?;
-            tenants::validate_username(username)?;
-            store.rename(id, username, now()?)?;
+            let tenant = control::rename_tenant(&mut store, id, username, None, now()?)?;
             if json_flag(args) {
-                print_json(json!({ "id": id, "username": username }));
+                print_json(json!({ "id": tenant.id, "username": tenant.username }));
             } else {
-                println!("tenant {id} username={username}");
+                println!("tenant {} username={}", tenant.id, tenant.username);
             }
             Ok(())
         }
@@ -605,24 +602,17 @@ fn add_tenant(
             other => return Err(format!("unknown option `{other}`").into()),
         }
     }
-    tenants::validate_php(&php)?;
-    quota::validate(quota_mb)?;
-
-    let tenant = store.add_tenant(
+    let tenant = control::create_tenant(
+        store,
+        config,
         &store::NewTenant {
             username,
             php,
             quota_mb,
         },
+        None,
         now()?,
-        config.id_base,
-        &config.tenant_root,
     )?;
-    store.set_state(tenant.id, tenants::State::Starting, now()?)?;
-    queue::enqueue(&config.run_dir, tenant.id)?;
-    let tenant = store
-        .tenant(tenant.id)?
-        .ok_or("tenant vanished after insert")?;
 
     if json {
         print_json(present::tenant(&tenant));
@@ -647,19 +637,8 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     match args.first().map(String::as_str) {
         Some("add") => {
             let id = parse_id(args.get(1).ok_or("domain add needs a tenant id")?)?;
-            let host = domains::normalize(args.get(2).ok_or("domain add needs a host")?)?;
-            if store.tenant(id)?.is_none() {
-                return Err(format!("tenant {id} does not exist").into());
-            }
-            let new_token = token::random_hex(32)?;
-            match store.add_domain(&host, id, &new_token) {
-                Ok(()) => {}
-                Err(store::StoreError::DuplicateDomain(_))
-                    if store.domain_owner(&host)? == Some(id) => {}
-                Err(error) => return Err(error.into()),
-            }
-            queue::enqueue(&config.run_dir, id)?;
-            let domain = store.domain(&host)?.ok_or("domain vanished after insert")?;
+            let host = args.get(2).ok_or("domain add needs a host")?;
+            let domain = control::create_domain(&mut store, &config, id, host, None, now()?)?;
             if json_flag(args) {
                 print_json(present::domain(&domain));
             } else {
@@ -676,24 +655,18 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("verify") => {
-            let host = domains::normalize(args.get(1).ok_or("domain verify needs a host")?)?;
-            let Some(id) = store.domain_owner(&host)? else {
-                return Err(format!("domain {host} does not exist").into());
-            };
-            queue::enqueue(&config.run_dir, id)?;
+            let host = args.get(1).ok_or("domain verify needs a host")?;
+            let (host, tenant_id) = control::verify_domain(&mut store, &config, host, None, now()?)?;
             if json_flag(args) {
-                print_json(json!({ "host": host, "tenant_id": id, "queued": true }));
+                print_json(json!({ "host": host, "tenant_id": tenant_id, "queued": true }));
             } else {
                 println!("verification queued for {host}");
             }
             Ok(())
         }
         Some("remove") => {
-            let host = domains::normalize(args.get(1).ok_or("domain remove needs a host")?)?;
-            let Some(id) = store.remove_domain(&host)? else {
-                return Err(format!("domain {host} does not exist").into());
-            };
-            queue::enqueue(&config.run_dir, id)?;
+            let host = args.get(1).ok_or("domain remove needs a host")?;
+            let (host, _) = control::delete_domain(&mut store, &config, host, None, now()?)?;
             if json_flag(args) {
                 print_json(json!({ "host": host, "removed": true }));
             } else {
@@ -739,15 +712,14 @@ fn transition(
     config: &config::Config,
     store: &mut store::Store,
     args: &[String],
-    state: tenants::State,
+    action: control::TenantAction,
 ) -> Result<(), Box<dyn Error>> {
     let id = parse_id(args.get(1).ok_or("this command needs a tenant id")?)?;
-    store.set_state(id, state, now()?)?;
-    queue::enqueue(&config.run_dir, id)?;
+    let tenant = control::tenant_action(store, config, id, action, None, now()?)?;
     if json_flag(args) {
-        print_json(json!({ "id": id, "state": state.as_str() }));
+        print_json(json!({ "id": tenant.id, "state": tenant.state }));
     } else {
-        println!("tenant {id} state={}", state.as_str());
+        println!("tenant {} state={}", tenant.id, tenant.state);
     }
     Ok(())
 }

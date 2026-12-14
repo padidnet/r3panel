@@ -25,8 +25,8 @@ fn new_tenant(name: &str) -> NewTenant {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 6);
-    assert_eq!(store.migrate().unwrap(), 6);
+    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.migrate().unwrap(), 7);
 }
 
 #[test]
@@ -37,13 +37,71 @@ fn v1_database_migrates_to_current() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 6);
+    assert_eq!(store.migrate().unwrap(), 7);
     let tenant = store
         .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
         .unwrap();
     store
         .add_domain("shop.example.com", tenant.id, &"a".repeat(64))
         .unwrap();
+}
+
+#[test]
+fn v6_throttles_and_sessions_migrate_to_v7() {
+    let path = temp_db("migrate-v6");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO users (id, username, password_hash, role, created_at)
+                 VALUES (1, 'admin', 'x', 'root', 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO sessions
+                     (token_hash, user_id, csrf, created_at, expires_at, last_seen_at,
+                      absolute_expires_at)
+                 VALUES (?1, 1, ?2, 1, 1000, 1, 2000)",
+                params![vec![1u8; 32], vec![2u8; 32]],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO login_throttle (username, failures, window_start)
+                 VALUES ('admin', 10, 10)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO login_throttle_ip (ip, failures, window_start)
+                 VALUES ('203.0.113.5', 30, 10)",
+                [],
+            )
+            .unwrap();
+    }
+
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 7);
+    assert!(store.login_blocked("admin", 10, 900, 10).unwrap());
+    assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
+    assert_eq!(store.session(&[1; 32]).unwrap().unwrap().csrf, vec![2; 32]);
+    let last_seen: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'last_seen_at'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(last_seen, 0);
 }
 
 #[test]
@@ -56,7 +114,7 @@ fn add_and_read_tenant() {
     assert_eq!(tenant.username, "shop");
     assert_eq!(tenant.state, "stopped");
     assert_eq!(tenant.quota_mb, 512);
-    assert_eq!(store.count().unwrap(), 1);
+    assert_eq!(store.tenants().unwrap().len(), 1);
 }
 
 #[test]

@@ -20,7 +20,8 @@ const SCHEMA_V3: &str = include_str!("../migrations/0003.sql");
 const SCHEMA_V4: &str = include_str!("../migrations/0004.sql");
 const SCHEMA_V5: &str = include_str!("../migrations/0005.sql");
 const SCHEMA_V6: &str = include_str!("../migrations/0006.sql");
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
+const SCHEMA_VERSION: i64 = 7;
 
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +164,10 @@ impl Store {
         }
         if version == 5 {
             self.conn.execute_batch(SCHEMA_V6)?;
+            version = 6;
+        }
+        if version == 6 {
+            self.conn.execute_batch(SCHEMA_V7)?;
         }
         self.schema_version()
     }
@@ -457,14 +462,6 @@ impl Store {
             params![host, now],
         )?;
         Ok(())
-    }
-
-    /// Number of tenants.
-    pub fn count(&self) -> Result<u64, StoreError> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM tenants", [], |row| row.get(0))?;
-        Ok(count as u64)
     }
 }
 
