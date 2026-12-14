@@ -176,6 +176,8 @@ that tenant's database. That is the isolation boundary.
     windows live in SQLite, so a restart does not reset them; the source-address
     window groups IPv6 by /64 and trusts nginx's `X-Real-IP`, with the socket
     group as the boundary.
+17. Throttle counters are root-only aggregates; they expose counts, never
+    usernames or source addresses.
 
 ## Risk register
 

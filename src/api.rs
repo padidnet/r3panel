@@ -19,6 +19,7 @@ use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
 use crate::{domains, queue, quota, store, tenants, token};
 
+mod metrics;
 mod users;
 
 /// Served OpenAPI document.
@@ -138,6 +139,7 @@ impl App {
             ("POST", ["v1", "auth", "logout"]) => self.logout(request),
             ("GET", ["v1", "auth", "me"]) => self.me(request),
             ("POST", ["v1", "auth", "password"]) => self.change_password(request),
+            ("GET", ["v1", "metrics"]) => self.metrics(request),
             ("GET", ["v1", "users"]) => self.list_users(request),
             ("POST", ["v1", "users"]) => self.create_user(request),
             ("GET", ["v1", "users", username]) => self.get_user(request, username),

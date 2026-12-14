@@ -36,6 +36,17 @@ pub struct Session {
     pub absolute_expires_at: i64,
 }
 
+/// Aggregate counters for one throttle table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThrottleCounters {
+    /// Active keys inside the window.
+    pub tracked: i64,
+    /// Active keys at or above the limit.
+    pub blocked: i64,
+    /// Sum of failures across active keys.
+    pub failures: i64,
+}
+
 /// Account store error.
 #[derive(Debug)]
 pub enum AccountError {
@@ -503,6 +514,48 @@ impl Store {
             params![before],
         )?;
         Ok(())
+    }
+
+    /// Aggregate counters for active username throttle rows.
+    pub fn user_throttle_metrics(
+        &self,
+        cutoff: i64,
+        limit: u32,
+    ) -> Result<ThrottleCounters, AccountError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(failures), 0),
+                    COALESCE(SUM(CASE WHEN failures >= ?1 THEN 1 ELSE 0 END), 0)
+               FROM login_throttle WHERE window_start >= ?2",
+            params![limit as i64, cutoff],
+            |row| {
+                Ok(ThrottleCounters {
+                    tracked: row.get(0)?,
+                    failures: row.get(1)?,
+                    blocked: row.get(2)?,
+                })
+            },
+        )?)
+    }
+
+    /// Aggregate counters for active source-address throttle rows.
+    pub fn ip_throttle_metrics(
+        &self,
+        cutoff: i64,
+        limit: u32,
+    ) -> Result<ThrottleCounters, AccountError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(failures), 0),
+                    COALESCE(SUM(CASE WHEN failures >= ?1 THEN 1 ELSE 0 END), 0)
+               FROM login_throttle_ip WHERE window_start >= ?2",
+            params![limit as i64, cutoff],
+            |row| {
+                Ok(ThrottleCounters {
+                    tracked: row.get(0)?,
+                    failures: row.get(1)?,
+                    blocked: row.get(2)?,
+                })
+            },
+        )?)
     }
 
     /// Append an audit record.

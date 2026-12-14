@@ -822,6 +822,31 @@
           }
         }
       }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "Login throttle counters (root only)",
+        "description": "Aggregate, identity-free counters for active username and source-address throttle buckets.",
+        "responses": {
+          "200": {
+            "description": "Throttle counters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThrottleMetrics"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1409,6 +1434,49 @@
           },
           "granted": {
             "type": "boolean"
+          }
+        }
+      },
+      "ThrottleCounters": {
+        "type": "object",
+        "required": [
+          "limit",
+          "tracked",
+          "blocked",
+          "failures"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "tracked": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "failures": {
+            "type": "integer"
+          }
+        }
+      },
+      "ThrottleMetrics": {
+        "type": "object",
+        "required": [
+          "window_seconds",
+          "username",
+          "ip"
+        ],
+        "properties": {
+          "window_seconds": {
+            "type": "integer",
+            "example": 900
+          },
+          "username": {
+            "$ref": "#/components/schemas/ThrottleCounters"
+          },
+          "ip": {
+            "$ref": "#/components/schemas/ThrottleCounters"
           }
         }
       }

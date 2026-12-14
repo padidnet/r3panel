@@ -198,6 +198,43 @@ fn ip_login_throttle_is_persistent_and_expires() {
 }
 
 #[test]
+fn throttle_metrics_count_only_active_keys() {
+    let mut store = open("throttle-metrics");
+    for _ in 0..10 {
+        store.login_failed("admin", 1000, 900).unwrap();
+    }
+    store.login_failed("other", 1000, 900).unwrap();
+    for _ in 0..30 {
+        store.login_ip_failed("203.0.113.5", 1000, 900).unwrap();
+    }
+    store
+        .conn
+        .execute(
+            "INSERT INTO login_throttle (username, failures, window_start)
+             VALUES ('expired', 1, 0)",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO login_throttle_ip (ip, failures, window_start)
+             VALUES ('2001:db8::/64', 1, 0)",
+            [],
+        )
+        .unwrap();
+
+    let users = store.user_throttle_metrics(100, 10).unwrap();
+    assert_eq!(users.tracked, 2);
+    assert_eq!(users.blocked, 1);
+    assert_eq!(users.failures, 11);
+    let ips = store.ip_throttle_metrics(100, 30).unwrap();
+    assert_eq!(ips.tracked, 1);
+    assert_eq!(ips.blocked, 1);
+    assert_eq!(ips.failures, 30);
+}
+
+#[test]
 fn idempotency_and_audit_are_pruned() {
     let mut store = open("idempotency");
     let user = store.create_user("admin", "x", "root", 1).unwrap();

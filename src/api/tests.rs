@@ -421,6 +421,45 @@ fn root_manages_users_and_assignments() {
 }
 
 #[test]
+fn metrics_are_root_only_and_count_active_throttles() {
+    let mut fixture = fixture("metrics");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, _) = login(app, "admin", "correct horse battery");
+    let now = now();
+    for _ in 0..LOGIN_ATTEMPTS {
+        app.store.login_failed("admin", now, LOGIN_WINDOW).unwrap();
+    }
+    app.store.login_failed("other", now, LOGIN_WINDOW).unwrap();
+    for _ in 0..LOGIN_IP_ATTEMPTS {
+        app.store
+            .login_ip_failed("203.0.113.5", now, LOGIN_WINDOW)
+            .unwrap();
+    }
+
+    let response = app.handle(authed("GET", "/v1/metrics", &root_cookie, "", None));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = value(&response);
+    assert_eq!(body["window_seconds"], json!(LOGIN_WINDOW));
+    assert_eq!(body["username"]["limit"], json!(LOGIN_ATTEMPTS));
+    assert_eq!(body["username"]["tracked"], json!(2));
+    assert_eq!(body["username"]["blocked"], json!(1));
+    assert_eq!(body["username"]["failures"], json!(11));
+    assert_eq!(body["ip"]["limit"], json!(LOGIN_IP_ATTEMPTS));
+    assert_eq!(body["ip"]["tracked"], json!(1));
+    assert_eq!(body["ip"]["blocked"], json!(1));
+    assert_eq!(body["ip"]["failures"], json!(30));
+
+    let (alice_cookie, _) = login(app, "alice", "correct horse battery");
+    assert_eq!(
+        app.handle(authed("GET", "/v1/metrics", &alice_cookie, "", None))
+            .status,
+        403
+    );
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let spec: Value = serde_json::from_str(OPENAPI).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
@@ -431,6 +470,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/auth/logout",
         "/v1/auth/me",
         "/v1/auth/password",
+        "/v1/metrics",
         "/v1/users",
         "/v1/users/{username}",
         "/v1/users/{username}/tenants/{tenant_id}",

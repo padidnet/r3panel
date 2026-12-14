@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.31`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.32`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -48,6 +48,7 @@ without a test is a finding, not a note.
 | I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `accounts::tests::password_change_can_keep_one_session`, `api::tests::login_sessions_and_csrf`, `api::tests::password_change_keeps_current_session_and_revokes_others`, `accounts::tests::login_throttle_is_persistent_and_expires`, `accounts::tests::ip_login_throttle_is_persistent_and_expires`, `api::tests::login_throttle_returns_429_and_is_cleared_by_success`, `api::tests::ip_login_throttle_is_enforced`, `api::tests::client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4` |
 | I18 | Non-root users see only assigned tenants | `api.rs` `authorize_tenant`; `accounts.rs` `can_access`, `tenant_ids` | `api::tests::tenant_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_tenant_scope` |
 | I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_tenant` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
+| I20 | Throttle counters are root-only aggregates | `api/metrics.rs` `require_root`; `accounts.rs` `user_throttle_metrics`, `ip_throttle_metrics` | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys` |
 
 ## Trust boundaries
 

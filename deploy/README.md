@@ -392,6 +392,7 @@ Endpoints:
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/v1/openapi.json` | OpenAPI 3.0 document; no authentication |
+| `GET` | `/v1/metrics` | root; aggregate username/IP throttle counters |
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
@@ -412,6 +413,14 @@ Endpoints:
 | `GET` | `/v1/domains/<host>` | scoped |
 | `POST` | `/v1/domains/<host>/verify` | queue verification |
 | `DELETE` | `/v1/domains/<host>` | unbind |
+
+`GET /v1/metrics` returns identity-free counters for the active window:
+
+```json
+{"window_seconds":900,
+ "username":{"limit":10,"tracked":2,"blocked":1,"failures":11},
+ "ip":{"limit":30,"tracked":4,"blocked":1,"failures":37}}
+```
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures) and per source address (thirty failures) in
