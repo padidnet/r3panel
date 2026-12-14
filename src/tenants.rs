@@ -33,7 +33,7 @@ pub enum State {
     Running,
     /// Shutting down; new requests must be refused.
     Stopping,
-    /// Fully stopped; no requests, no cron.
+    /// Web requests stopped and cron disabled; file access remains available.
     Stopped,
     /// Deletion in progress.
     Deleting,

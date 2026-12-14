@@ -47,6 +47,8 @@ pub struct Response {
     pub content_type: Option<&'static str>,
     /// Optional `Set-Cookie`.
     pub set_cookie: Option<String>,
+    /// Optional `WWW-Authenticate` challenge.
+    pub www_authenticate: Option<&'static str>,
 }
 
 impl Response {
@@ -57,6 +59,7 @@ impl Response {
             body: body.to_string(),
             content_type: None,
             set_cookie: None,
+            www_authenticate: None,
         }
     }
 
@@ -67,6 +70,7 @@ impl Response {
             body,
             content_type: Some("text/plain; version=0.0.4; charset=utf-8"),
             set_cookie: None,
+            www_authenticate: None,
         }
     }
 
@@ -78,6 +82,12 @@ impl Response {
     /// Add a `Set-Cookie` header.
     pub fn cookie(mut self, cookie: String) -> Self {
         self.set_cookie = Some(cookie);
+        self
+    }
+
+    /// Add a Basic `WWW-Authenticate` challenge.
+    pub fn challenge(mut self) -> Self {
+        self.www_authenticate = Some("Basic realm=\"r3panel\", charset=\"UTF-8\"");
         self
     }
 }
@@ -262,6 +272,11 @@ pub fn write_response<W: Write>(writer: &mut W, response: &Response) -> io::Resu
         head.push_str(cookie);
         head.push_str("\r\n");
     }
+    if let Some(challenge) = response.www_authenticate {
+        head.push_str("WWW-Authenticate: ");
+        head.push_str(challenge);
+        head.push_str("\r\n");
+    }
     head.push_str("\r\n");
     writer.write_all(head.as_bytes())?;
     writer.write_all(response.body.as_bytes())?;
@@ -354,5 +369,15 @@ mod tests {
         assert!(text.contains("Connection: close\r\n"));
         assert!(text.contains("Set-Cookie: __Host-r3panel=x; Secure\r\n"));
         assert!(text.ends_with("{\"code\":\"unauthenticated\",\"message\":\"login required\"}"));
+        assert!(!text.contains("WWW-Authenticate"));
+
+        let mut output = Vec::new();
+        write_response(
+            &mut output,
+            &Response::error(401, "unauthenticated", "login required").challenge(),
+        )
+        .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("WWW-Authenticate: Basic realm=\"r3panel\", charset=\"UTF-8\"\r\n"));
     }
 }

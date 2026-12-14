@@ -34,6 +34,26 @@ pub fn socket(run: &Path, id: i64) -> PathBuf {
     run_dir(run, id).join("web.sock")
 }
 
+/// Public file-access socket: `<run>/<id>/files.sock`.
+pub fn files_socket(run: &Path, id: i64) -> PathBuf {
+    run_dir(run, id).join("files.sock")
+}
+
+/// Tenant-private backend directory for Dufs: `<run>/<id>/dufs`.
+pub fn files_backend_dir(run: &Path, id: i64) -> PathBuf {
+    run_dir(run, id).join("dufs")
+}
+
+/// Dufs backend socket: `<run>/<id>/dufs/dufs.sock`.
+pub fn files_backend_socket(run: &Path, id: i64) -> PathBuf {
+    files_backend_dir(run, id).join("dufs.sock")
+}
+
+/// Root-owned per-tenant authorized_keys file name: `r3panel_<id>`.
+pub fn authorized_keys_file(directory: &Path, id: i64) -> PathBuf {
+    directory.join(unix_user(id))
+}
+
 /// Unix user owning the tenant tree: `r3panel_<id>`. The id is also the uid.
 pub fn unix_user(id: i64) -> String {
     format!("{NAMESPACE}_{id}")
@@ -60,6 +80,21 @@ pub fn cron_service(id: i64) -> String {
     format!("{NAMESPACE}-cron@{id}.service")
 }
 
+/// Always-on Dufs service unit: `r3panel-dufs@<id>.service`.
+pub fn dufs_service(id: i64) -> String {
+    format!("{NAMESPACE}-dufs@{id}.service")
+}
+
+/// Socket-activated nginx-facing proxy socket: `r3panel-files@<id>.socket`.
+pub fn files_socket_unit(id: i64) -> String {
+    format!("{NAMESPACE}-files@{id}.socket")
+}
+
+/// Socket-activated nginx-facing proxy service: `r3panel-files@<id>.service`.
+pub fn files_proxy_service(id: i64) -> String {
+    format!("{NAMESPACE}-files@{id}.service")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +109,18 @@ mod tests {
             socket(Path::new("/run/r3panel"), 30000),
             PathBuf::from("/run/r3panel/30000/web.sock")
         );
+        assert_eq!(
+            files_socket(Path::new("/run/r3panel"), 30000),
+            PathBuf::from("/run/r3panel/30000/files.sock")
+        );
+        assert_eq!(
+            files_backend_socket(Path::new("/run/r3panel"), 30000),
+            PathBuf::from("/run/r3panel/30000/dufs/dufs.sock")
+        );
+        assert_eq!(
+            authorized_keys_file(Path::new("/etc/r3panel/authorized_keys"), 30000),
+            PathBuf::from("/etc/r3panel/authorized_keys/r3panel_30000")
+        );
     }
 
     #[test]
@@ -87,5 +134,8 @@ mod tests {
         assert_eq!(database(30000), "r3panel_30000");
         assert_eq!(cron_timer(30000), "r3panel-cron@30000.timer");
         assert_eq!(cron_service(30000), "r3panel-cron@30000.service");
+        assert_eq!(dufs_service(30000), "r3panel-dufs@30000.service");
+        assert_eq!(files_socket_unit(30000), "r3panel-files@30000.socket");
+        assert_eq!(files_proxy_service(30000), "r3panel-files@30000.service");
     }
 }

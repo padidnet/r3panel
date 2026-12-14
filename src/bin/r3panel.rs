@@ -38,9 +38,13 @@ Commands:
   tenant add <username> [--php V] [--quota-mb N]
                                   create a tenant and allocate its id
   tenant start <id>               provision or restart a tenant
-  tenant stop <id>                stop requests and cron
+  tenant stop <id>                stop web requests and cron (files stay accessible)
   tenant delete <id> --yes        soft-delete; purged after the retention period
   tenant rename <id> <username>   change the display label
+  tenant key list <id>            list SSH public keys
+  tenant key add <id> <name> <public-key...>
+                                  install an SSH public key (quote the key)
+  tenant key remove <id> <key-id> remove an SSH public key
   domain add <id> <host>          bind a hostname to a tenant
   domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
@@ -562,9 +566,11 @@ fn tenant(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
+        Some("key") => tenant_key(&config, &mut store, &args[1..]),
         _ => Err(
             "usage: tenant list | tenant add <username> | tenant start <id> | \
-                  tenant stop <id> | tenant delete <id> --yes | tenant rename <id> <username>"
+                  tenant stop <id> | tenant delete <id> --yes | tenant rename <id> <username> | \
+                  tenant key list|add|remove ..."
                 .into(),
         ),
     }
@@ -627,6 +633,88 @@ fn add_tenant(
         println!("  timer  {}", names::cron_timer(tenant.id));
     }
     Ok(())
+}
+
+fn tenant_key(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let id = parse_id(args.get(1).ok_or("tenant key list needs a tenant id")?)?;
+            if store.tenant(id)?.is_none() {
+                return Err(format!("tenant {id} does not exist").into());
+            }
+            let keys = store.tenant_keys(id)?;
+            if json {
+                print_json(json!(keys
+                    .iter()
+                    .map(present::tenant_key)
+                    .collect::<Vec<_>>()));
+            } else {
+                for key in keys {
+                    println!(
+                        "{} {} {} {}",
+                        key.id, key.tenant_id, key.name, key.fingerprint
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let id = parse_id(args.get(1).ok_or("tenant key add needs a tenant id")?)?;
+            let name = args.get(2).ok_or("tenant key add needs a name")?;
+            let key_parts: Vec<&str> = args
+                .iter()
+                .skip(3)
+                .map(|arg| arg.as_str())
+                .collect();
+            if key_parts.is_empty() {
+                return Err("tenant key add needs a public key".into());
+            }
+            let public_key = key_parts.join(" ");
+            let key = control::add_tenant_key(
+                store,
+                config,
+                id,
+                name,
+                &public_key,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::tenant_key(&key));
+            } else {
+                println!(
+                    "key {} tenant={} name={} fingerprint={}",
+                    key.id, key.tenant_id, key.name, key.fingerprint
+                );
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let id = parse_id(args.get(1).ok_or("tenant key remove needs a tenant id")?)?;
+            let key_id: i64 = args
+                .get(2)
+                .ok_or("tenant key remove needs a key id")?
+                .parse()
+                .map_err(|_| "key id must be a number")?;
+            if key_id <= 0 {
+                return Err("key id must be positive".into());
+            }
+            control::remove_tenant_key(store, config, id, key_id, None, now()?)?;
+            if json {
+                print_json(json!({ "id": key_id, "removed": true }));
+            } else {
+                println!("key {key_id} removed from tenant {id}");
+            }
+            Ok(())
+        }
+        _ => Err("usage: tenant key list <id> | tenant key add <id> <name> <public-key> | tenant key remove <id> <key-id>".into()),
+    }
 }
 
 fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {

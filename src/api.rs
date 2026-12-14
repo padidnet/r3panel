@@ -21,9 +21,18 @@ use crate::{control, domains, store, tenants, token};
 
 mod adminer;
 mod domain_handlers;
+mod files;
+mod keys;
 mod metrics;
 mod tenant_handlers;
 mod users;
+
+/// Result of checking a panel password with login throttles applied.
+enum PasswordOutcome {
+    Valid(User),
+    Invalid,
+    Blocked,
+}
 
 /// Served OpenAPI document.
 pub const OPENAPI: &str = include_str!("../openapi.json");
@@ -47,6 +56,7 @@ struct ApiError {
     status: u16,
     code: &'static str,
     message: String,
+    challenge: bool,
 }
 
 impl ApiError {
@@ -55,6 +65,7 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            challenge: false,
         }
     }
 
@@ -70,6 +81,12 @@ impl ApiError {
         Self::new(401, "unauthenticated", "login required")
     }
 
+    fn unauthenticated_basic() -> Self {
+        let mut error = Self::unauthenticated();
+        error.challenge = true;
+        error
+    }
+
     fn not_found() -> Self {
         Self::new(404, "not_found", "not found")
     }
@@ -80,7 +97,12 @@ impl ApiError {
     }
 
     fn response(&self) -> Response {
-        Response::error(self.status, self.code, &self.message)
+        let response = Response::error(self.status, self.code, &self.message);
+        if self.challenge {
+            response.challenge()
+        } else {
+            response
+        }
     }
 }
 
@@ -137,12 +159,14 @@ impl App {
                 body: OPENAPI.to_string(),
                 content_type: None,
                 set_cookie: None,
+                www_authenticate: None,
             }),
             ("POST", ["v1", "auth", "login"]) => self.login(request),
             ("POST", ["v1", "auth", "logout"]) => self.logout(request),
             ("GET", ["v1", "auth", "me"]) => self.me(request),
             ("POST", ["v1", "auth", "password"]) => self.change_password(request),
             ("GET", ["v1", "adminer", "authorize"]) => self.adminer_authorize(request),
+            ("GET", ["v1", "files", "authorize"]) => self.files_authorize(request),
             ("GET", ["v1", "metrics"]) => self.metrics(request),
             ("GET", ["v1", "metrics", "prometheus"]) => self.metrics_prometheus(),
             ("GET", ["v1", "users"]) => self.list_users(request),
@@ -160,6 +184,11 @@ impl App {
             ("GET", ["v1", "tenants", id]) => self.get_tenant(request, id),
             ("PATCH", ["v1", "tenants", id]) => self.rename_tenant(request, id),
             ("POST", ["v1", "tenants", id, "actions"]) => self.tenant_action(request, id),
+            ("GET", ["v1", "tenants", id, "keys"]) => self.list_tenant_keys(request, id),
+            ("POST", ["v1", "tenants", id, "keys"]) => self.add_tenant_key(request, id),
+            ("DELETE", ["v1", "tenants", id, "keys", key_id]) => {
+                self.remove_tenant_key(request, id, key_id)
+            }
             ("GET", ["v1", "domains"]) => self.list_domains(request),
             ("POST", ["v1", "domains"]) => self.create_domain(request),
             ("GET", ["v1", "domains", host]) => self.get_domain(request, host),
@@ -177,64 +206,23 @@ impl App {
         let key = username.trim().to_ascii_lowercase();
         let ip = client_ip(request);
         let now = now();
-        let blocked = self
-            .store
-            .login_blocked(&key, now, LOGIN_WINDOW, LOGIN_ATTEMPTS)
-            .map_err(ApiError::internal)?
-            || self
-                .store
-                .login_ip_blocked(&ip, now, LOGIN_WINDOW, LOGIN_IP_ATTEMPTS)
-                .map_err(ApiError::internal)?;
-        if blocked {
-            return Err(ApiError::new(
-                429,
-                "rate_limited",
-                "too many login attempts; try again later",
-            ));
-        }
-
-        let found = self.store.user_by_name(&key).map_err(ApiError::internal)?;
-        let candidate = if password.len() <= auth::MAX_PASSWORD {
-            password
-        } else {
-            ""
-        };
-        let valid = match &found {
-            Some((user, hash)) => auth::verify_password(hash, candidate) && !user.disabled,
-            None => {
-                let _ = auth::verify_password(&self.dummy_hash, candidate);
-                false
+        let user = match self.attempt_password(&key, password, &ip, now)? {
+            PasswordOutcome::Blocked => {
+                return Err(ApiError::new(
+                    429,
+                    "rate_limited",
+                    "too many login attempts; try again later",
+                ));
             }
+            PasswordOutcome::Invalid => {
+                return Err(ApiError::new(
+                    401,
+                    "invalid_credentials",
+                    "invalid username or password",
+                ));
+            }
+            PasswordOutcome::Valid(user) => user,
         };
-        let Some((user, _)) = found else {
-            self.store
-                .login_failed(&key, now, LOGIN_WINDOW)
-                .map_err(ApiError::internal)?;
-            self.store
-                .login_ip_failed(&ip, now, LOGIN_WINDOW)
-                .map_err(ApiError::internal)?;
-            return Err(ApiError::new(
-                401,
-                "invalid_credentials",
-                "invalid username or password",
-            ));
-        };
-        if !valid {
-            self.store
-                .login_failed(&key, now, LOGIN_WINDOW)
-                .map_err(ApiError::internal)?;
-            self.store
-                .login_ip_failed(&ip, now, LOGIN_WINDOW)
-                .map_err(ApiError::internal)?;
-            return Err(ApiError::new(
-                401,
-                "invalid_credentials",
-                "invalid username or password",
-            ));
-        }
-        self.store
-            .login_succeeded(&key)
-            .map_err(ApiError::internal)?;
 
         let token = auth::new_token().map_err(ApiError::internal)?;
         let csrf = auth::new_csrf().map_err(ApiError::internal)?;
@@ -257,6 +245,86 @@ impl App {
             json!({ "user": present::user(&user), "csrf": auth::hex(&csrf) }),
         )
         .cookie(session_cookie(&token)))
+    }
+
+    fn attempt_password(
+        &mut self,
+        key: &str,
+        password: &str,
+        ip: &str,
+        now: i64,
+    ) -> Result<PasswordOutcome, ApiError> {
+        let blocked = self
+            .store
+            .login_blocked(key, now, LOGIN_WINDOW, LOGIN_ATTEMPTS)
+            .map_err(ApiError::internal)?
+            || self
+                .store
+                .login_ip_blocked(ip, now, LOGIN_WINDOW, LOGIN_IP_ATTEMPTS)
+                .map_err(ApiError::internal)?;
+        if blocked {
+            return Ok(PasswordOutcome::Blocked);
+        }
+        let found = self.store.user_by_name(key).map_err(ApiError::internal)?;
+        let candidate = if password.len() <= auth::MAX_PASSWORD {
+            password
+        } else {
+            ""
+        };
+        let valid = match &found {
+            Some((user, hash)) => auth::verify_password(hash, candidate) && !user.disabled,
+            None => {
+                let _ = auth::verify_password(&self.dummy_hash, candidate);
+                false
+            }
+        };
+        if valid {
+            if let Some((user, _)) = found {
+                self.store
+                    .login_succeeded(key)
+                    .map_err(ApiError::internal)?;
+                return Ok(PasswordOutcome::Valid(user));
+            }
+        }
+        self.store
+            .login_failed(key, now, LOGIN_WINDOW)
+            .map_err(ApiError::internal)?;
+        self.store
+            .login_ip_failed(ip, now, LOGIN_WINDOW)
+            .map_err(ApiError::internal)?;
+        Ok(PasswordOutcome::Invalid)
+    }
+
+    /// Authenticate an `auth_request` call with a session cookie or Basic.
+    fn authorize_request_user(&mut self, request: &Request) -> Result<User, ApiError> {
+        if request.header("cookie").is_some() {
+            match self.authenticate(request) {
+                Ok(auth) => return Ok(auth.user),
+                Err(error) if error.status == 401 => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let Some(header) = request.header("authorization") else {
+            return Err(ApiError::unauthenticated_basic());
+        };
+        let ip = client_ip(request);
+        let now = now();
+        let Some((username, password)) = auth::parse_basic(header) else {
+            self.store
+                .login_ip_failed(&ip, now, LOGIN_WINDOW)
+                .map_err(ApiError::internal)?;
+            return Err(ApiError::unauthenticated_basic());
+        };
+        let key = username.trim().to_ascii_lowercase();
+        match self
+            .attempt_password(&key, &password, &ip, now)
+            .map_err(|_| ApiError::unauthenticated_basic())?
+        {
+            PasswordOutcome::Valid(user) => Ok(user),
+            PasswordOutcome::Invalid | PasswordOutcome::Blocked => {
+                Err(ApiError::unauthenticated_basic())
+            }
+        }
     }
 
     fn logout(&mut self, request: &Request) -> Result<Response, ApiError> {
@@ -329,12 +397,16 @@ impl App {
     }
 
     fn authorize_tenant(&self, auth: &Auth, tenant_id: i64) -> Result<(), ApiError> {
-        if auth.user.role == "root" {
+        self.authorize_user(&auth.user, tenant_id)
+    }
+
+    fn authorize_user(&self, user: &User, tenant_id: i64) -> Result<(), ApiError> {
+        if user.role == "root" {
             return Ok(());
         }
         if self
             .store
-            .can_access(auth.user.id, tenant_id)
+            .can_access(user.id, tenant_id)
             .map_err(ApiError::internal)?
         {
             Ok(())
@@ -520,12 +592,13 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Tenant(error) => ApiError::bad(error.to_string()),
         control::ControlError::Domain(error) => ApiError::bad(error.to_string()),
         control::ControlError::Quota(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Key(error) => ApiError::bad(error.to_string()),
         control::ControlError::Store(error) => map_store(error),
         control::ControlError::Accounts(error) => ApiError::internal(error),
         control::ControlError::Io(error) => ApiError::internal(error),
-        control::ControlError::MissingTenant(_) | control::ControlError::MissingDomain(_) => {
-            ApiError::not_found()
-        }
+        control::ControlError::MissingTenant(_)
+        | control::ControlError::MissingDomain(_)
+        | control::ControlError::MissingKey(_) => ApiError::not_found(),
     }
 }
 
@@ -536,6 +609,12 @@ fn map_store(error: store::StoreError) -> ApiError {
         }
         store::StoreError::DuplicateDomain(_) => {
             ApiError::new(409, "conflict", "domain is already bound")
+        }
+        store::StoreError::DuplicateKeyName(_) => {
+            ApiError::new(409, "conflict", "key name already exists")
+        }
+        store::StoreError::DuplicateKey(_) => {
+            ApiError::new(409, "conflict", "key is already installed")
         }
         store::StoreError::NotFound(_) => ApiError::not_found(),
         other => ApiError::internal(other),

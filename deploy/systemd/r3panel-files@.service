@@ -1,0 +1,32 @@
+[Unit]
+Description=r3panel file-access socket proxy for tenant %i
+Documentation=https://github.com/padidnet/r3panel
+Requires=r3panel-files@%i.socket
+After=r3panel-files@%i.socket r3panel-dufs@%i.service
+Wants=r3panel-dufs@%i.service
+
+[Service]
+Type=simple
+User=r3panel_%i
+Group=r3panel_%i
+EnvironmentFile=/etc/r3panel/files.env
+ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30s "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock"'
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+MemoryMax=64M
+TasksMax=32

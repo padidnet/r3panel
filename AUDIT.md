@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets under `deploy/`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.46`).
+**Last reviewed:** 2026-12-14 (`v0.1.0-rc.47`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -50,6 +50,10 @@ without a test is a finding, not a note.
 | I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_tenant` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
 | I20 | Throttle counters are aggregate-only; JSON is root-only | `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
 | I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_tenant_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_and_disables_the_timer`, `purge_removes_expired_rows_and_trash`; API audit paths |
+| I22 | SSH public keys are plain validated lines and live only in root-owned `AuthorizedKeysFile` | `keys.rs`; helper `write_authorized_keys`; `plan.rs` `sshd_config`; helper `sync_sshd` | `keys::tests`, `provision_writes_root_owned_authorized_keys_and_sshd_match`, `authorized_keys_symlink_is_rejected`, `sshd_config_uses_root_keys_parent_chroot_and_tenant_start_dir` |
+| I23 | SFTP is public-key only, chrooted to root-owned parent, starts in tenant tree, no forwarding/TTY | `plan.rs` `sshd_config`; `deploy/sshd` include instructions; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_tenant_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
+| I24 | File authorization checks cookie or Basic panel credentials, throttle, and tenant assignment; credentials never reach Dufs | `api.rs` `attempt_password`/`authorize_request_user`; `api/files.rs`; `api/adminer.rs`; `nginx/r3panel-files.conf` | `api::tests::files_authorize_accepts_cookie_and_basic_with_tenant_scope`, `api::tests::basic_auth_shares_login_throttling`, nginx auth_request rehearsal |
+| I25 | Dufs runs as tenant uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` tenant dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_tenant_is_provisioned_and_marked_running`, `stopped_tenant_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_and_removes_keys_and_sshd_match`; unit syntax check |
 
 ## Trust boundaries
 
@@ -62,6 +66,9 @@ without a test is a finding, not a note.
 | panel → TLS/nginx config | none | panel has no access | — |
 | helper → OS | SQLite rows, queue names | `render_checked`, derived targets, fixed argv | root |
 | tenant → files/DB | tenant application | uid, permissions, `open_basedir`, DB grants | tenant |
+| internet → SFTP | SSH key line, SFTP paths | OpenSSH publickey, chroot, `internal-sftp -d /id`, root-owned keys, no forwarding/TTY | tenant uid |
+| internet/WebDAV → nginx `/files/` | HTTP cookie/Basic, path `/files/<id>/...` | `auth_request` session/Basic + throttle + tenant assignment; derived socket path; Dufs tenant uid | tenant uid |
+| panel DB → helper keys/sshd | public_key/fingerprint rows | helper re-parses key, fingerprint equality, id-only sshd Match rendering, `sshd -t` + rollback | root |
 
 ## Privileged surface
 
@@ -74,6 +81,9 @@ Everything here runs as root and deserves line-by-line review:
 | `converge` | choose state transition | state read from DB, validated |
 | `provision`/`ensure_user`/`ensure_tree`/`ensure_quota` | users, tree, quota | derived roots, no-follow anchored paths, uid/gid check |
 | `write_pool`/`write_cron_wrapper` | root-owned config, tenant wrapper | templates from validated values |
+| `write_authorized_keys`/`remove_authorized_keys` | root-owned authorized_keys files | anchored root-owned dir, key re-validation/fingerprint match, no-follow write |
+| `sync_sshd` | generated sshd Match include + reload | ids only, path validation, `sshd -t` before reload with rollback |
+| `ensure_run_dir`/`disable_files` | runtime dirs, Dufs/socket/proxy units | derived ids, fixed unit names, `0510` dir + `0700` backend, root-owned public socket |
 | `sync_map`/`map::write` | routing policy | host grammar, derived targets, only root-verified rows, atomic rename |
 | `verified.rs` | DNS proof store | root-only directory, exact tenant+token match |
 | `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
@@ -138,6 +148,9 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-016 | 2026-12-14 | Root helper followed symlinks in panel/tenant-writable runtime and tree paths, including removal | critical | anchored `openat2` with `RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS`; anchored recursive removal; `0510` runtime dirs | `symlinked_run_directory_is_rejected`, `ready_and_cron_symlinks_are_rejected`, `symlinked_tenant_tmp_is_rejected`, `remove_tree_does_not_follow_nested_or_top_level_symlinks` |
 | F-017 | 2026-12-14 | Existing Unix account could have the wrong uid/gid | high | `ensure_user` parses `getent passwd` and fails on mismatch | `existing_user_must_match_the_tenant_identity` |
 | F-018 | 2026-12-14 | Pool directory could be panel-writable | medium | root-owned, non-group/other-writable pool directory check plus symlink-safe anchor writes | `pool_directory_must_be_root_owned_and_not_group_writable` |
+| F-019 | 2026-12-14 | Tenant SFTP accounts created by `useradd --system` are shadow-locked, so OpenSSH rejects public-key login | high | helper unlocks account password field to `*` while sshd disables password/keyboard-interactive auth | helper `ensure_user`/`unlock_ssh_account`; rehearsal SFTP put |
+| F-020 | 2026-12-14 | Dufs cannot natively accept systemd `LISTEN_FDS`; binding directly in the `0510` runtime dir would fail or weaken permissions | high | Dufs binds `dufs/dufs.sock` in a `0700` tenant-private dir; systemd socket owns public `files.sock` root:`r3panel-web` `0660`; `systemd-socket-proxyd` bridges on demand | unit templates; helper tests; nginx auth_request rehearsal |
+| F-021 | 2026-12-14 | Panel Basic credentials for WebDAV could be replayed by local clients or forwarded to Dufs | high | nginx verifies via `auth_request` (shared throttle + tenant assignment), strips `Authorization` before Dufs, public socket is group-restricted | `files_authorize_accepts_cookie_and_basic_with_tenant_scope`, `basic_auth_shares_login_throttling`; nginx rehearsal backend saw `auth=None` |
 
 ## Finding template
 

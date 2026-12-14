@@ -25,8 +25,8 @@ fn new_tenant(name: &str) -> NewTenant {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 7);
-    assert_eq!(store.migrate().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.migrate().unwrap(), 8);
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn v1_database_migrates_to_current() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 7);
+    assert_eq!(store.migrate().unwrap(), 8);
     let tenant = store
         .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
         .unwrap();
@@ -47,7 +47,7 @@ fn v1_database_migrates_to_current() {
 }
 
 #[test]
-fn v6_throttles_and_sessions_migrate_to_v7() {
+fn v6_throttles_and_sessions_migrate_to_current() {
     let path = temp_db("migrate-v6");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -89,7 +89,7 @@ fn v6_throttles_and_sessions_migrate_to_v7() {
     }
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 7);
+    assert_eq!(store.migrate().unwrap(), 8);
     assert!(store.login_blocked("admin", 10, 900, 10).unwrap());
     assert!(store.login_ip_blocked("203.0.113.5", 10, 900, 30).unwrap());
     assert_eq!(store.session(&[1; 32]).unwrap().unwrap().csrf, vec![2; 32]);
@@ -361,4 +361,36 @@ fn id_floor_is_honoured() {
         .add_tenant(&new_tenant("shop"), 1, 42_000, Path::new("/srv/r3panel"))
         .unwrap();
     assert_eq!(tenant.id, 42_000);
+}
+
+#[test]
+fn tenant_keys_are_scoped_and_duplicate_safe() {
+    let mut store = open("keys");
+    let first = store
+        .add_tenant(&new_tenant("shop"), 1, 30_000, Path::new("/srv/r3panel"))
+        .unwrap();
+    let second = store
+        .add_tenant(&new_tenant("blog"), 1, 30_001, Path::new("/srv/r3panel"))
+        .unwrap();
+    let first_fp = format!("SHA256:{}", "a".repeat(43));
+    let second_fp = format!("SHA256:{}", "b".repeat(43));
+    let key = store
+        .add_tenant_key(first.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 10)
+        .unwrap();
+    assert_eq!(store.tenant_keys(first.id).unwrap(), vec![key.clone()]);
+    assert!(matches!(
+        store.add_tenant_key(first.id, "laptop", "ssh-ed25519 BBBB", &second_fp, 11),
+        Err(StoreError::DuplicateKeyName(_))
+    ));
+    assert!(matches!(
+        store.add_tenant_key(first.id, "other", "ssh-ed25519 AAAA", &first_fp, 11),
+        Err(StoreError::DuplicateKey(_))
+    ));
+    store
+        .add_tenant_key(second.id, "laptop", "ssh-ed25519 AAAA", &first_fp, 12)
+        .unwrap();
+    assert!(store.remove_tenant_key(first.id, key.id).unwrap());
+    assert!(!store.remove_tenant_key(first.id, key.id).unwrap());
+    assert!(store.tenant_keys(first.id).unwrap().is_empty());
+    assert_eq!(store.tenant_keys(second.id).unwrap().len(), 1);
 }

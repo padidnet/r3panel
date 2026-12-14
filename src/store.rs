@@ -21,7 +21,8 @@ const SCHEMA_V4: &str = include_str!("../migrations/0004.sql");
 const SCHEMA_V5: &str = include_str!("../migrations/0005.sql");
 const SCHEMA_V6: &str = include_str!("../migrations/0006.sql");
 const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
+const SCHEMA_VERSION: i64 = 8;
 
 /// A tenant as stored in the panel database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,23 @@ pub struct Domain {
     pub failed_at: Option<i64>,
 }
 
+/// One tenant SSH public key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantKey {
+    /// Immutable key id.
+    pub id: i64,
+    /// Tenant that owns the key.
+    pub tenant_id: i64,
+    /// Changeable label, unique per tenant.
+    pub name: String,
+    /// Canonical OpenSSH public-key line.
+    pub public_key: String,
+    /// `SHA256:<base64>` fingerprint.
+    pub fingerprint: String,
+    /// When the key was added.
+    pub created_at: i64,
+}
+
 /// A tenant to insert.
 #[derive(Debug, Clone)]
 pub struct NewTenant {
@@ -87,6 +105,10 @@ pub enum StoreError {
     DuplicateUsername(String),
     /// The hostname is already bound to a tenant.
     DuplicateDomain(String),
+    /// The key name is already used by this tenant.
+    DuplicateKeyName(String),
+    /// The public key is already installed for this tenant.
+    DuplicateKey(String),
     /// The tenant does not exist.
     NotFound(i64),
     /// The tenant root path could not be represented as UTF-8.
@@ -103,6 +125,10 @@ impl fmt::Display for StoreError {
             Self::DuplicateId(id) => write!(f, "store: tenant id {id} already exists"),
             Self::DuplicateUsername(name) => write!(f, "store: username `{name}` already exists"),
             Self::DuplicateDomain(host) => write!(f, "store: domain `{host}` already exists"),
+            Self::DuplicateKeyName(name) => write!(f, "store: key name `{name}` already exists"),
+            Self::DuplicateKey(fingerprint) => {
+                write!(f, "store: key {fingerprint} is already installed")
+            }
             Self::NotFound(id) => write!(f, "store: tenant {id} does not exist"),
             Self::InvalidRoot => write!(f, "store: tenant root is not valid UTF-8"),
             Self::NewerSchema(v) => {
@@ -168,6 +194,10 @@ impl Store {
         }
         if version == 6 {
             self.conn.execute_batch(SCHEMA_V7)?;
+            version = 7;
+        }
+        if version == 7 {
+            self.conn.execute_batch(SCHEMA_V8)?;
         }
         self.schema_version()
     }
@@ -319,6 +349,82 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// All SSH keys for a tenant, ordered by id.
+    pub fn tenant_keys(&self, tenant_id: i64) -> Result<Vec<TenantKey>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, tenant_id, name, public_key, fingerprint, created_at
+               FROM tenant_keys WHERE tenant_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![tenant_id], row_to_key)?;
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row?);
+        }
+        Ok(keys)
+    }
+
+    /// Install one validated SSH key for a tenant.
+    pub fn add_tenant_key(
+        &mut self,
+        tenant_id: i64,
+        name: &str,
+        public_key: &str,
+        fingerprint: &str,
+        now: i64,
+    ) -> Result<TenantKey, StoreError> {
+        if self.tenant(tenant_id)?.is_none() {
+            return Err(StoreError::NotFound(tenant_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO tenant_keys
+                 (tenant_id, name, public_key, fingerprint, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![tenant_id, name, public_key, fingerprint, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                let name_taken: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM tenant_keys WHERE tenant_id = ?1 AND name = ?2",
+                        params![tenant_id, name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if name_taken.is_some() {
+                    return Err(StoreError::DuplicateKeyName(name.to_string()));
+                }
+                return Err(StoreError::DuplicateKey(fingerprint.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM tenant_keys WHERE tenant_id = ?1 AND name = ?2",
+            params![tenant_id, name],
+            |row| row.get(0),
+        )?;
+        Ok(TenantKey {
+            id,
+            tenant_id,
+            name: name.to_string(),
+            public_key: public_key.to_string(),
+            fingerprint: fingerprint.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Remove one key from a tenant. Returns whether a row was removed.
+    pub fn remove_tenant_key(&mut self, tenant_id: i64, key_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM tenant_keys WHERE tenant_id = ?1 AND id = ?2",
+            params![tenant_id, key_id],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Bind a hostname to a tenant in the pending state.
     pub fn add_domain(
         &mut self,
@@ -463,6 +569,17 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+fn row_to_key(row: &rusqlite::Row<'_>) -> rusqlite::Result<TenantKey> {
+    Ok(TenantKey {
+        id: row.get(0)?,
+        tenant_id: row.get(1)?,
+        name: row.get(2)?,
+        public_key: row.get(3)?,
+        fingerprint: row.get(4)?,
+        created_at: row.get(5)?,
+    })
 }
 
 fn row_to_tenant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Tenant> {

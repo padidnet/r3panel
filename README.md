@@ -40,6 +40,8 @@ r3panel tenant stop 30000
 r3panel tenant delete 30000 --yes
 r3panel tenant list
 r3panel tenant rename 30000 store
+r3panel tenant key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
+r3panel tenant key list 30000
 r3panel domain add 30000 shop.example.com
 # create the printed _r3panel TXT record, then:
 r3panel domain verify shop.example.com
@@ -82,7 +84,13 @@ installs it.
 
 The queue contract and the privileged reconciler are implemented: `tenant add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
-user, tree, quota, database account, pool and timer. Domains are routed only after the helper proves a `_r3panel.<host>` DNS TXT
+user, tree, quota, database account, pool, timer, root-owned SSH authorized keys,
+sshd Match configuration, and always-on Dufs/socket units. Tenants get an
+SFTP login over OpenSSH `internal-sftp` (full tenant tree, parent chroot) and a
+Dufs web file manager/WebDAV endpoint authorized by the panel API (session
+cookie or Basic credentials, tenant assignment checked). Stopping a tenant
+stops the web app and cron but intentionally leaves file access available.
+Domains are routed only after the helper proves a `_r3panel.<host>` DNS TXT
 token and stores the proof in a root-only database. The panel's status column
 cannot route a host on its own.
 

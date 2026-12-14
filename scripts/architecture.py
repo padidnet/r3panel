@@ -13,6 +13,8 @@ SRC = ROOT / "src"
 # Higher numbers may depend on lower or equal numbers, never higher.
 LAYERS = {
     "token": 0,
+    "base64": 0,
+    "keys": 0,
     "names": 0,
     "domains": 0,
     "tenants": 0,

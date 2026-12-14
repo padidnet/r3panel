@@ -21,11 +21,13 @@
 pub mod accounts;
 pub mod api;
 pub mod auth;
+mod base64;
 pub mod config;
 pub mod control;
 pub mod domains;
 pub mod files;
 pub mod http;
+pub mod keys;
 pub mod map;
 pub mod modes;
 pub mod names;

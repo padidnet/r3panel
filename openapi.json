@@ -3,12 +3,12 @@
   "info": {
     "title": "r3panel operator API",
     "version": "1.0.0",
-    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`; IPv6 is grouped by /64).",
+    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token` returned by login or `/v1/auth/me`. Login failures are throttled per username and per source IP (nginx `X-Real-IP`; IPv6 is grouped by /64). File-access authorization (/v1/files/authorize) and Adminer authorization also accept HTTP Basic panel credentials so WebDAV clients can authenticate without a browser session; both still require tenant assignment.",
     "license": {
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 6,
+  "x-r3panel-schema-version": 8,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -872,7 +872,57 @@
       "get": {
         "operationId": "adminerAuthorize",
         "summary": "Internal Adminer auth_request",
-        "description": "Used by nginx auth_request for /adminer/<tenant-id>/. The original URI is supplied in X-Original-URI. Returns 204 when the session is valid and the tenant is assigned.",
+        "description": "Used by nginx auth_request for /adminer/<tenant-id>/. The original URI is supplied in X-Original-URI. Accepts a panel session cookie or HTTP Basic panel credentials and returns 204 when the credentials are valid and the tenant is assigned.",
+        "parameters": [
+          {
+            "name": "X-Original-URI",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/files/authorize": {
+      "get": {
+        "operationId": "filesAuthorize",
+        "summary": "Internal file-access auth_request",
+        "description": "Used by nginx auth_request for /files/<tenant-id>/. The original URI is supplied in X-Original-URI. Accepts a panel session cookie or HTTP Basic panel credentials, checks tenant assignment, and returns 204 without creating a web session for Basic auth.",
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "X-Original-URI",
@@ -901,6 +951,146 @@
           }
         }
       }
+    },
+    "/v1/tenants/{tenant_id}/keys": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TenantId"
+        }
+      ],
+      "get": {
+        "operationId": "listTenantKeys",
+        "summary": "List SSH public keys for a tenant",
+        "description": "Root or an assigned panel user.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TenantKey"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addTenantKey",
+        "summary": "Install an SSH public key for a tenant",
+        "description": "Root or an assigned panel user. The helper synchronizes the root-owned authorized_keys file on the next reconcile.",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTenantKey"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant_id}/keys/{key_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TenantId"
+        },
+        {
+          "$ref": "#/components/parameters/KeyId"
+        }
+      ],
+      "delete": {
+        "operationId": "removeTenantKey",
+        "summary": "Remove an SSH public key from a tenant",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -916,6 +1106,11 @@
         "in": "header",
         "name": "X-CSRF-Token",
         "description": "Per-session CSRF token from login or /v1/auth/me."
+      },
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Panel username and password for WebDAV clients on auth_request endpoints."
       }
     },
     "parameters": {
@@ -959,6 +1154,15 @@
           "pattern": "^[!-~]+$"
         },
         "description": "Replays the original response for the same user and key."
+      },
+      "KeyId": {
+        "name": "key_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "responses": {
@@ -1531,6 +1735,59 @@
           },
           "ip": {
             "$ref": "#/components/schemas/ThrottleCounters"
+          }
+        }
+      },
+      "TenantKey": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "name",
+          "public_key",
+          "fingerprint",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "tenant_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^SHA256:.+"
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateTenantKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "public_key"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "public_key": {
+            "type": "string",
+            "format": "ssh-public-key",
+            "description": "One plain OpenSSH public-key line; options and control characters are rejected."
           }
         }
       }

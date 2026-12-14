@@ -31,8 +31,10 @@ API tokens, no certificates.
 A1 → nginx → php-fpm → tenant code
 A3/A4 → unix socket → r3panel → SQLite
 r3panel → systemd (fixed units) → r3panel-helper (root, fixed argv)
-r3panel-helper → Unix users, tenant files, pool files, nginx map, DB grants
+r3panel-helper → Unix users, tenant files, pool files, nginx map, sshd include, authorized-keys files, DB grants
 tenant code → MariaDB unix socket (identity = uid)
+SFTP client → sshd → tenant uid (chroot root, start directory /id)
+WebDAV/browser → nginx auth_request (cookie or Basic) → files.sock → tenant Dufs
 ```
 
 The panel has **no TCP listener** and no outbound network:
@@ -121,6 +123,9 @@ Residual risks, accepted for now:
 | purge timer | root | deletes expired tenant trees and databases |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
 | MariaDB `root@localhost` | socket only | used only by r3panel-helper for grants |
+| OpenSSH `sshd` | root auth/chroot, session uid tenant | distro component; `internal-sftp`, public key only, root-owned keys, generated Match blocks |
+| Dufs | tenant uid | static unit, no TCP, private Unix socket, no symlink escape, no `--auth` secrets |
+| `systemd-socket-proxyd` (files) | tenant uid | socket-activated bridge from root:`r3panel-web` `files.sock` to private `dufs/dufs.sock` |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
 
@@ -182,6 +187,23 @@ that tenant's database. That is the isolation boundary.
 17. Throttle counters expose counts, never usernames or source addresses. The
     JSON view is root-only; the Prometheus view is aggregate-only and may be
     restricted at nginx.
+18. SSH public keys are plain OpenSSH lines, validated by the panel and
+    re-validated by the root helper; they are written only to the root-owned
+    `AuthorizedKeysFile` directory using no-follow anchored operations.
+    Tenant-owned `.ssh/authorized_keys` is ignored. sshd Match blocks derive
+    from tenant ids; SFTP is public-key only with forwarding and TTY disabled.
+19. File access authorization accepts only a valid panel session cookie or
+    HTTP Basic panel credentials, applies the shared login throttle, and passes
+    the same tenant-assignment check before nginx connects to `files.sock`.
+    Credentials are stripped before Dufs. Dufs runs as the tenant uid and only
+    the private backend socket is tenant-reachable; `files.sock` is root-owned
+    group `r3panel-web` mode `0660`.
+20. `stop` and `stopped` stop web/PHP and cron but intentionally leave SFTP and
+    Dufs/WebDAV available. Only deletion disables the Dufs/socket units and
+    removes the root-owned key file and sshd Match block.
+21. Panel and helper audit key additions/removals and helper lifecycle actions;
+    helper-generated sshd config is validated with `sshd -t` before reload and
+    rolled back if validation fails.
 
 ## Risk register
 
@@ -190,7 +212,10 @@ that tenant's database. That is the isolation boundary.
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
-| Adminer database access | high | root-owned script; tenant FPM uid; panel-session `auth_request`; tenant assignment check; no DB password exposed |
+| Adminer database access | high | root-owned script; tenant FPM uid; panel-session/Basic `auth_request`; tenant assignment check; no DB password exposed |
+| Tenant SSH key injection | high | strict plain-key validation; helper re-validates and re-hashes; root-owned `AuthorizedKeysFile`; no-follow `openat2`; sshd `sshd -t` before reload |
+| File access cross-tenant | high | `auth_request` cookie/Basic panel auth + tenant assignment; root-owned group `r3panel-web` `files.sock`; private tenant `dufs/` socket; Dufs runs tenant uid; no symlink escape |
+| Dufs proxy/socket exposure | medium | public socket mode `0660` root:`r3panel-web`; backend under `0700` tenant directory; nginx strips Authorization; Basic verified by panel with shared login throttle |
 | Root helper follows panel/tenant symlinks | critical | derived tenant roots; no-follow `openat2` writes/removals; non-writable `0510` runtime dirs; tampered-root/symlink regression tests |
 | Cross-tenant hostname binding by a compromised panel | medium | DNS TXT proof checked by the helper, stored root-only; panel status cannot route |
 | DNS spoofing of the verification record | low | standard DNS trust; verification is one-shot until periodic re-checks land |
@@ -223,7 +248,8 @@ that tenant's database. That is the isolation boundary.
 - **No reserved usernames.** Usernames are labels, not system keys; uniqueness
   and grammar are enough. Panels reserve names because theirs become Unix users
   or subdomains; ours never do (ADR-028).
-- **No public file API.** Operator file operations go through the unix socket.
+- **No public panel file CRUD API.** File access is delegated to OpenSSH SFTP
+  and Dufs/WebDAV; operator file operations go through the unix socket.
 - **No TOTP in v1.** A small, welcome addition later.
 - **No audit of tenant PHP code.** Tenants run their own software.
 
@@ -235,6 +261,7 @@ that tenant's database. That is the isolation boundary.
 4. `r3panel-helper` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
 6. `auth.rs`, `accounts.rs`, `http.rs`, `api.rs`, `control.rs` and the single authorization check.
+7. `keys.rs`, `api/files.rs`, `api/keys.rs`, helper `write_authorized_keys`/`sync_sshd`, `deploy/nginx/r3panel-files.conf`, `deploy/systemd/r3panel-*.service`/`.socket`.
 
 ## Reporting
 

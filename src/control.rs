@@ -7,14 +7,14 @@
 use std::fmt;
 use std::io;
 
-use crate::{accounts, config, domains, queue, quota, store, tenants, token};
+use crate::{accounts, config, domains, keys, queue, quota, store, tenants, token};
 
 /// Tenant lifecycle operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TenantAction {
     /// Provision or restart.
     Start,
-    /// Stop requests and cron.
+    /// Stop web requests and cron; SFTP and Dufs file access remain.
     Stop,
     /// Soft-delete and queue purge.
     Delete,
@@ -47,6 +47,8 @@ pub enum ControlError {
     Domain(domains::DomainError),
     /// Quota validation failed.
     Quota(quota::QuotaError),
+    /// SSH key validation failed.
+    Key(keys::KeyError),
     /// SQLite failed.
     Store(store::StoreError),
     /// Audit failed.
@@ -57,6 +59,8 @@ pub enum ControlError {
     MissingTenant(i64),
     /// Domain disappeared.
     MissingDomain(String),
+    /// Key disappeared.
+    MissingKey(i64),
 }
 
 impl fmt::Display for ControlError {
@@ -65,11 +69,13 @@ impl fmt::Display for ControlError {
             Self::Tenant(error) => write!(f, "{error}"),
             Self::Domain(error) => write!(f, "{error}"),
             Self::Quota(error) => write!(f, "{error}"),
+            Self::Key(error) => write!(f, "{error}"),
             Self::Store(error) => write!(f, "{error}"),
             Self::Accounts(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "{error}"),
             Self::MissingTenant(id) => write!(f, "tenant {id} does not exist"),
             Self::MissingDomain(host) => write!(f, "domain {host} does not exist"),
+            Self::MissingKey(id) => write!(f, "key {id} does not exist"),
         }
     }
 }
@@ -85,6 +91,12 @@ impl From<tenants::TenantError> for ControlError {
 impl From<domains::DomainError> for ControlError {
     fn from(error: domains::DomainError) -> Self {
         Self::Domain(error)
+    }
+}
+
+impl From<keys::KeyError> for ControlError {
+    fn from(error: keys::KeyError) -> Self {
+        Self::Key(error)
     }
 }
 
@@ -230,6 +242,66 @@ pub fn delete_domain(
     queue::enqueue(&config.run_dir, tenant_id)?;
     audit(store, actor, tenant_id, "domain.remove", &host, now)?;
     Ok((host, tenant_id))
+}
+
+/// Add a validated SSH public key to a tenant and queue key synchronization.
+pub fn add_tenant_key(
+    store: &mut store::Store,
+    config: &config::Config,
+    tenant_id: i64,
+    name: &str,
+    public_key: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::TenantKey, ControlError> {
+    tenants::validate_id(tenant_id)?;
+    if store.tenant(tenant_id)?.is_none() {
+        return Err(ControlError::MissingTenant(tenant_id));
+    }
+    let name = keys::validate_name(name)?;
+    let parsed = keys::parse_public_key(public_key)?;
+    let key = store.add_tenant_key(
+        tenant_id,
+        &name,
+        &parsed.canonical,
+        &parsed.fingerprint,
+        now,
+    )?;
+    queue::enqueue(&config.run_dir, tenant_id)?;
+    audit(
+        store,
+        actor,
+        tenant_id,
+        "key.add",
+        &format!("{} {}", key.id, key.name),
+        now,
+    )?;
+    Ok(key)
+}
+
+/// Remove one SSH key from a tenant and queue key synchronization.
+pub fn remove_tenant_key(
+    store: &mut store::Store,
+    config: &config::Config,
+    tenant_id: i64,
+    key_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    tenants::validate_id(tenant_id)?;
+    if !store.remove_tenant_key(tenant_id, key_id)? {
+        return Err(ControlError::MissingKey(key_id));
+    }
+    queue::enqueue(&config.run_dir, tenant_id)?;
+    audit(
+        store,
+        actor,
+        tenant_id,
+        "key.remove",
+        &key_id.to_string(),
+        now,
+    )?;
+    Ok(())
 }
 
 fn audit(

@@ -20,6 +20,18 @@ pub fn tenant(tenant: &store::Tenant) -> Value {
     })
 }
 
+/// One tenant SSH public key.
+pub fn tenant_key(key: &store::TenantKey) -> Value {
+    json!({
+        "id": key.id,
+        "tenant_id": key.tenant_id,
+        "name": key.name,
+        "public_key": key.public_key,
+        "fingerprint": key.fingerprint,
+        "created_at": key.created_at,
+    })
+}
+
 /// One hostname binding.
 pub fn domain(domain: &store::Domain) -> Value {
     json!({
@@ -81,6 +93,21 @@ mod tests {
         assert_eq!(value["database"], json!("r3panel_30000"));
         assert_eq!(value["unix_user"], json!("r3panel_30000"));
         assert_eq!(value["cron_timer"], json!("r3panel-cron@30000.timer"));
+    }
+
+    #[test]
+    fn tenant_key_shape_has_fingerprint_and_not_secret_material() {
+        let value = tenant_key(&store::TenantKey {
+            id: 7,
+            tenant_id: 30_000,
+            name: "laptop".to_string(),
+            public_key: "ssh-ed25519 AAAA".to_string(),
+            fingerprint: "SHA256:abc".to_string(),
+            created_at: 12,
+        });
+        assert_eq!(value["id"], json!(7));
+        assert_eq!(value["name"], json!("laptop"));
+        assert_eq!(value["fingerprint"], json!("SHA256:abc"));
     }
 
     #[test]

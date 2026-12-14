@@ -11,7 +11,9 @@ groupadd --system r3panel-web
 useradd --system --no-create-home --home-dir /nonexistent \
     --shell /usr/sbin/nologin --gid r3panel-web r3panel
 usermod -aG r3panel-web www-data        # the nginx worker
-install -d -m 0750 /var/lib/r3panel /etc/r3panel
+install -d -m 0750 /var/lib/r3panel
+install -d -m 0751 /etc/r3panel
+install -d -m 0711 /etc/r3panel/authorized_keys
 install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated
 install -d -m 0755 /srv/r3panel
 chown r3panel:r3panel-web /var/lib/r3panel
@@ -26,7 +28,10 @@ state, runtime, queue and tenant-root directories as well; the tenant root must
 still exist, and a wrong mode is only repaired if `r3panel` owns it. The
 runtime root is `0751` so a tenant can traverse to its own cron wrapper, while
 each per-tenant runtime directory is `0510`: owner-traversable, group-traversable
-for nginx, and not writable by the tenant.
+for nginx, and not writable by the tenant. `/etc/r3panel` is `0751` and
+`/etc/r3panel/authorized_keys` is `0711` (root-owned, traverse-only) so sshd can
+read the exact root-owned authorized-keys file without letting tenants list the
+directory; `r3panel.conf` remains `0640` root:`r3panel-web`.
 
 The cron unit invokes the wrapper through `/bin/sh` because `/run` is commonly
 mounted `noexec`.
@@ -37,14 +42,17 @@ mounted `noexec`.
 install -m 0755 r3panel /usr/local/bin/r3panel
 install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
 install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer \
-    deploy/systemd/r3panel-*.path /etc/systemd/system/
+    deploy/systemd/r3panel-*.path deploy/systemd/r3panel-*.socket /etc/systemd/system/
 install -m 0644 deploy/systemd/r3panel-cron.env /etc/r3panel/cron.env
+install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
 install -d -m 0755 /usr/share/r3panel
 install -m 0644 deploy/adminer/adminer.php /usr/share/r3panel/adminer.php
+# Dufs is a separate static binary; see section 12.
 systemctl daemon-reload
 ```
 
-Create `/etc/r3panel/r3panel.conf` (mode `0640`):
+Create `/etc/r3panel/r3panel.conf` (mode `0640`, readable by the unprivileged
+`r3panel` service account, for example root:r3panel-web):
 
 ```ini
 state_dir       = /var/lib/r3panel
@@ -62,6 +70,10 @@ php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
 nginx_bin       = /usr/sbin/nginx
 nginx_service   = nginx
+authorized_keys_dir = /etc/r3panel/authorized_keys
+sshd_config     = /etc/ssh/r3panel.conf
+sshd_bin        = /usr/sbin/sshd
+sshd_service    = ssh
 mysql_bin       = /usr/bin/mariadb
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
@@ -108,7 +120,10 @@ systemctl enable --now r3panel.service
 ```
 
 `r3panel-helper.service` is triggered by the path unit and the timer; it is not
-enabled directly. `r3panel-cron@<id>.timer` instances are managed by the helper.
+enabled directly. `r3panel-cron@<id>.timer`, `r3panel-dufs@<id>.service` and
+`r3panel-files@<id>.socket` instances are managed by the helper. Dufs is
+always-on for every provisioned tenant; the proxy service
+`r3panel-files@<id>.service` is socket-activated and exits after 30 idle seconds.
 
 `r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
 `r3panel:r3panel-web`, is restricted to `AF_UNIX`, and has no TCP or outbound
@@ -124,7 +139,8 @@ r3panel domain add 30000 shop.example.com
 ```
 
 Adding the tenant writes a queue request; systemd starts the helper, which
-creates the user, tree, quota, database account, pool and timer.
+creates the user, tree, quota, database account, pool, timer, root-owned SSH
+key file, sshd Match block, and always-on Dufs/socket units.
 
 ## 6. Domains: authorization and routing
 
@@ -418,6 +434,9 @@ Endpoints:
 | `GET` | `/v1/tenants/<id>` | scoped |
 | `PATCH` | `/v1/tenants/<id>` | root; `{username}` |
 | `POST` | `/v1/tenants/<id>/actions` | `{action:"start"}` or `{action:"stop"}`; delete needs `confirm:true` (root) |
+| `GET` | `/v1/tenants/<id>/keys` | scoped; list SSH public keys |
+| `POST` | `/v1/tenants/<id>/keys` | scoped; `{name,public_key}` |
+| `DELETE` | `/v1/tenants/<id>/keys/<key-id>` | scoped; remove an SSH key |
 | `GET` | `/v1/domains` | scoped |
 | `POST` | `/v1/domains` | body `{tenant_id,host}` |
 | `GET` | `/v1/domains/<host>` | scoped |
@@ -468,7 +487,7 @@ re-checks the current password and keeps only the calling session; an
 administrator password reset revokes all of that user's sessions. The cookie is
 `__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
 be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
-Schema version 6 adds persistent per-IP throttling; any command migrates an
+Schema version 8 adds tenant SSH keys; any command migrates an
 older database before use. The full OpenAPI document is served at
 `GET /v1/openapi.json` and stored as [`openapi.json`](../openapi.json).
 
@@ -481,13 +500,15 @@ pool, after the panel API authorizes the panel session and tenant assignment.
 install -m 0644 deploy/nginx/r3panel-adminer.conf /etc/nginx/r3panel/adminer.conf
 ```
 
-Inside the dedicated panel HTTPS server block, include both:
+Inside the dedicated panel HTTPS server block, include the API, Adminer and
+file routes:
 
 ```nginx
 location /v1/ {
     include /etc/nginx/r3panel/api.conf;
 }
 include /etc/nginx/r3panel/adminer.conf;
+include /etc/nginx/r3panel/files.conf;
 ```
 
 Open `https://panel.example.com/adminer/<id>/` with:
@@ -502,4 +523,128 @@ MariaDB authenticates the PHP-FPM worker by its tenant uid over
 `adminer.conf` in the tenant site block.
 
 Adminer can load a custom `/usr/share/r3panel/adminer.css` beside
-`adminer.php`; review the theme's license before installing it.
+`adminer.php`; review the theme's license before installing it. The Adminer
+`auth_request` endpoint accepts the panel session cookie or HTTP Basic panel
+credentials (for clients that send them) and still enforces tenant assignment.
+
+## 11. SFTP
+
+Tenant files are accessed with OpenSSH `internal-sftp`; no `sshd_config` Match
+blocks are maintained by hand. The helper writes `/etc/ssh/r3panel.conf`
+(root-owned `0644`) after every change that affects tenants. Add one line near
+the top of `/etc/ssh/sshd_config`, before any `Match` block:
+
+```text
+Include /etc/ssh/r3panel.conf
+```
+
+The main `sshd_config` must declare an SFTP subsystem (the Debian/Ubuntu
+default `Subsystem sftp /usr/lib/openssh/sftp-server` is fine; the tenant Match
+block's `ForceCommand internal-sftp` overrides the subsystem binary). If the
+host has no `Subsystem sftp ...` line, add one such as `Subsystem sftp
+internal-sftp` before the Match blocks. Do not add another `Subsystem sftp`
+inside the generated include. Then validate and reload:
+
+```sh
+sshd -t
+systemctl reload ssh
+```
+
+The generated include sets the global root-owned key location:
+
+```text
+AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
+```
+
+and one concrete block per tenant:
+
+```text
+Match User r3panel_<id>
+    ChrootDirectory /srv/r3panel
+    ForceCommand internal-sftp -d /<id>
+    ...
+    AuthenticationMethods publickey
+```
+
+`/srv/r3panel` stays root-owned `0755` because OpenSSH requires a root-owned
+chroot. Each tenant's `/srv/r3panel/<id>` tree stays tenant-owned `2750`; the
+SFTP login starts inside that tree, and the full tree is visible to the tenant.
+The helper writes each tenant's validated public keys to
+`/etc/r3panel/authorized_keys/r3panel_<id>` (root-owned `0644`); tenant-owned
+`.ssh/authorized_keys` is not consulted.
+
+Manage keys through the panel:
+
+```sh
+r3panel tenant key list 30000
+r3panel tenant key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
+r3panel tenant key remove 30000 1
+```
+
+or through the JSON API endpoints in section 9. Every key add/remove is
+audited. Raw `rsync` over SSH is not supported with `ForceCommand internal-sftp`;
+use `sftp`, `lftp mirror`, `rclone sync`, or a GUI SFTP client. The panel does
+not run a shell for tenants.
+
+`stopped` is a web/cron lifecycle state, not a file-access lock: SFTP keys and
+Dufs keep working while a tenant is stopped. A future separate `suspended`
+state can block file and database access without overloading `stop`.
+
+## 12. Files: Dufs and WebDAV
+
+Dufs gives each tenant a minimal web file manager and WebDAV endpoint. It runs
+natively as the tenant uid/gid, so uploaded files are owned by the tenant and
+the kernel enforces isolation. The full tenant tree
+`/srv/r3panel/<id>` is served.
+
+Install Dufs 0.47.0 as a root-owned binary (see
+[`deploy/dufs/README.md`](dufs/README.md) for the pin and checksum), then:
+
+```sh
+install -m 0644 deploy/systemd/r3panel-dufs@.service /etc/systemd/system/
+install -m 0644 deploy/systemd/r3panel-files@.socket \
+    deploy/systemd/r3panel-files@.service /etc/systemd/system/
+install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
+install -m 0644 deploy/nginx/r3panel-files.conf /etc/nginx/r3panel/files.conf
+systemctl daemon-reload
+nginx -t && systemctl reload nginx
+```
+
+Add the `files.conf` include to the dedicated panel HTTPS server (see section
+10), never to a tenant site block. Each provisioned tenant gets two runtime
+sockets under `/run/r3panel/<id>`:
+
+- `files.sock` is root-owned, group `r3panel-web`, mode `0660`, created by
+  `r3panel-files@<id>.socket`. nginx connects to it after `auth_request`.
+- `dufs/dufs.sock` is in the tenant-private `0700` backend directory, owned by
+  the tenant. `r3panel-files@<id>.service` (`systemd-socket-proxyd`) bridges
+  the public socket to it when needed. Dufs itself does not support systemd's
+  `LISTEN_FDS`.
+
+The per-tenant Dufs unit is always-on from provisioning until deletion; stopping
+a tenant leaves file access available, matching SFTP. Deletion stops and
+disables the Dufs service, the proxy socket and the proxy service, then removes
+the tenant's authorized-keys file and runtime directory.
+
+Open:
+
+```text
+https://panel.example.com/files/<id>/
+```
+
+The browser uses the panel session cookie. WebDAV clients use the same panel
+username and password with HTTP Basic auth against
+`https://panel.example.com/files/<id>/`; nginx calls
+`/v1/files/authorize`, which accepts either the cookie or Basic credentials and
+checks tenant assignment (and login throttles). Credentials are stripped before
+the request reaches Dufs. Dufs has no `--auth` rules of its own; nginx is the
+only client-facing authorization layer.
+
+The unit denies symlink escape (`--allow-symlink` is not enabled), enables
+upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
+The optional theme [dufs-strata](https://github.com/mcking-07/dufs-strata) is
+MIT-licensed; install its built `index.html`/assets into a root-owned directory
+such as `/usr/share/r3panel/dufs-assets` and set `R3PANEL_DUFS_ASSETS` in
+`/etc/r3panel/files.env`, then restart the tenant Dufs instances. Review theme
+licenses before installing them; Dufs serves every file in the assets directory
+without authentication, so keep only theme files there.

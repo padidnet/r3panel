@@ -24,7 +24,7 @@ mod verified;
 
 use safe_fs::Dir;
 
-use r3panel::{config, domains, map, names, plan, queue, quota, store, tenants, txt};
+use r3panel::{config, domains, keys, map, names, plan, queue, quota, store, tenants, txt};
 
 const USAGE: &str = "\
 r3panel-helper <command>
@@ -229,6 +229,7 @@ fn reconcile(
         queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
     }
     verify_domains(config, store, runner, &mut verified)?;
+    sync_sshd(config, store, runner)?;
     let map_changed = sync_map(config, store, &verified)?;
     if routing_changed || map_changed {
         reload_nginx(config, runner)?;
@@ -253,6 +254,7 @@ fn converge(
             disable_timer(runner, tenant.id);
             remove_ready(config, tenant)?;
             remove_pool(config, runner, tenant)?;
+            write_authorized_keys(config, runner, store, tenant)?;
             if tenant.state == "stopping" {
                 let now = now();
                 audit(store, Some(tenant.id), "helper.stop", "", now)?;
@@ -319,6 +321,7 @@ fn provision(
     ))?;
     write_pool(config, tenant)?;
     validate_and_reload_fpm(config, runner, tenant)?;
+    write_authorized_keys(config, runner, store, tenant)?;
     write_ready(config, tenant)?;
     write_cron_wrapper(config, runner, tenant, root)?;
     runner.exec(
@@ -327,6 +330,22 @@ fn provision(
             "enable".into(),
             "--now".into(),
             names::cron_timer(tenant.id),
+        ],
+    )?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(tenant.id),
+        ],
+    )?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(tenant.id),
         ],
     )?;
     let now = now();
@@ -356,7 +375,7 @@ fn ensure_user(runner: &mut Runner, tenant: &store::Tenant, root: &Path) -> Resu
                 tenant.id
             ));
         }
-        return Ok(());
+        return unlock_ssh_account(runner, &user);
     }
     runner.exec(
         "groupadd",
@@ -380,8 +399,20 @@ fn ensure_user(runner: &mut Runner, tenant: &store::Tenant, root: &Path) -> Resu
             "--no-create-home".into(),
             "--shell".into(),
             "/usr/sbin/nologin".into(),
-            user,
+            user.clone(),
         ],
+    )?;
+    unlock_ssh_account(runner, &user)
+}
+
+/// Public-key-only SFTP accounts must not carry a locked password marker:
+/// OpenSSH rejects locked accounts even for public-key authentication. `*`
+/// allows key login while no password can match; sshd also disables password
+/// and keyboard-interactive authentication for tenant accounts.
+fn unlock_ssh_account(runner: &mut Runner, user: &str) -> Result<(), String> {
+    runner.exec(
+        "usermod",
+        &["--password".into(), "*".into(), user.to_string()],
     )
 }
 
@@ -393,7 +424,9 @@ fn ensure_run_dir(
     let run = Dir::open(&config.run_dir)?;
     let owner = web_gid.map(|gid| (tenant.id as u32, gid));
     let mode = if web_gid.is_some() { 0o510 } else { 0o750 };
-    run.ensure_child(&tenant.id.to_string(), mode, owner)?;
+    let dir = run.ensure_child(&tenant.id.to_string(), mode, owner)?;
+    let backend_owner = web_gid.map(|_| (tenant.id as u32, tenant.id as u32));
+    dir.ensure_child("dufs", 0o700, backend_owner)?;
     Ok(())
 }
 
@@ -727,6 +760,128 @@ fn write_cron_wrapper(
     dir.write("cron", script.as_bytes(), 0o750, owner)
 }
 
+fn write_authorized_keys(
+    config: &config::Config,
+    runner: &Runner,
+    store: &store::Store,
+    tenant: &store::Tenant,
+) -> Result<(), String> {
+    trusted_directory(&config.authorized_keys_dir, !cfg!(test))?;
+    let directory = Dir::open(&config.authorized_keys_dir)?;
+    let keys = store
+        .tenant_keys(tenant.id)
+        .map_err(|error| error.to_string())?;
+    let mut content = String::new();
+    for key in keys {
+        // The panel database is untrusted input to the root helper: re-validate
+        // every public-key line and its fingerprint before writing.
+        let parsed = keys::parse_public_key(&key.public_key)
+            .map_err(|error| format!("tenant key {}: {error}", key.id))?;
+        if parsed.fingerprint != key.fingerprint {
+            return Err(format!(
+                "tenant key {} fingerprint does not match its public key",
+                key.id
+            ));
+        }
+        content.push_str(&parsed.canonical);
+        content.push('\n');
+    }
+    let owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    directory.write(
+        &names::unix_user(tenant.id),
+        content.as_bytes(),
+        0o644,
+        owner,
+    )
+}
+
+fn remove_authorized_keys(config: &config::Config, id: i64) -> Result<(), String> {
+    match fs::symlink_metadata(&config.authorized_keys_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} is not a directory",
+                config.authorized_keys_dir.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", config.authorized_keys_dir.display())),
+    }
+    let directory = Dir::open(&config.authorized_keys_dir)?;
+    directory.remove_file(&names::unix_user(id))
+}
+
+fn sync_sshd(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<bool, String> {
+    let ids: Vec<i64> = store
+        .tenants()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|tenant| !matches!(tenant.state.as_str(), "deleted" | "deleting"))
+        .map(|tenant| tenant.id)
+        .collect();
+    let content = plan::sshd_config(&ids, config)?;
+    let current = fs::read_to_string(&config.sshd_config).unwrap_or_default();
+    if current == content {
+        return Ok(false);
+    }
+    let parent = config
+        .sshd_config
+        .parent()
+        .ok_or("sshd config path has no parent")?;
+    if !parent.is_dir() {
+        return Err(format!(
+            "sshd config directory {} is missing",
+            parent.display()
+        ));
+    }
+    trusted_directory(parent, !cfg!(test))?;
+    let temporary = PathBuf::from(format!("{}.tmp", config.sshd_config.display()));
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, &config.sshd_config)
+        .map_err(|error| format!("{}: {error}", config.sshd_config.display()))?;
+    if let Err(error) = runner.exec(&config.sshd_bin, &["-t".into()]) {
+        let previous = if current.is_empty() {
+            None
+        } else {
+            Some(current)
+        };
+        if let Some(previous) = previous {
+            let _ = fs::write(&config.sshd_config, previous);
+        } else {
+            let _ = fs::remove_file(&config.sshd_config);
+        }
+        return Err(error);
+    }
+    runner.exec("systemctl", &["reload".into(), config.sshd_service.clone()])?;
+    Ok(true)
+}
+
+fn disable_files(runner: &mut Runner, id: i64) {
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::files_socket_unit(id),
+        ],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &["stop".into(), names::files_proxy_service(id)],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &["disable".into(), "--now".into(), names::dufs_service(id)],
+    );
+}
+
 fn remove_pool(
     config: &config::Config,
     runner: &mut Runner,
@@ -756,6 +911,8 @@ fn delete(
     root: &Path,
 ) -> Result<(), String> {
     disable_timer(runner, tenant.id);
+    disable_files(runner, tenant.id);
+    remove_authorized_keys(config, tenant.id)?;
 
     remove_pool(config, runner, tenant)?;
 
@@ -803,6 +960,7 @@ fn purge(
             }
         }
         runner.sql(&plan::database_drop_sql(tenant.id))?;
+        remove_authorized_keys(config, tenant.id)?;
         let user = names::unix_user(tenant.id);
         if runner
             .output("getent", &["passwd".into(), user.clone()])?

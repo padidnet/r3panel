@@ -545,6 +545,365 @@ fn adminer_authorize_checks_session_and_tenant_assignment() {
     );
 }
 
+fn test_key_line(name: &str) -> String {
+    format!(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX {name}"
+    )
+}
+
+fn basic_header(name: &str, password: &str) -> String {
+    let mut encoded = crate::base64::encode_unpadded(format!("{name}:{password}").as_bytes());
+    while encoded.len() % 4 != 0 {
+        encoded.push('=');
+    }
+    format!("Basic {encoded}")
+}
+
+#[test]
+fn tenant_keys_are_managed_with_tenant_scope_and_csrf() {
+    let mut fixture = fixture("keys");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let first = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "shop".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    let second = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "blog".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_001,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    app.store.grant_tenant("alice", first.id).unwrap();
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+
+    let body = json!({ "name": "Laptop", "public_key": test_key_line("work") }).to_string();
+    let missing_csrf = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        "",
+        Some(&body),
+    ));
+    assert_eq!(missing_csrf.status, 403);
+
+    let added = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        &root_csrf,
+        Some(&body),
+    ));
+    assert_eq!(added.status, 201, "{}", added.body);
+    let key = value(&added);
+    assert_eq!(key["name"], json!("laptop"));
+    assert_eq!(key["tenant_id"], json!(first.id));
+    assert!(key["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    let key_id = key["id"].as_i64().unwrap();
+
+    let duplicate_name = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        &root_csrf,
+        Some(&json!({ "name": "laptop", "public_key": test_key_line("other") }).to_string()),
+    ));
+    assert_eq!(duplicate_name.status, 409);
+    let duplicate_key = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        &root_csrf,
+        Some(&json!({ "name": "other", "public_key": test_key_line("x") }).to_string()),
+    ));
+    assert_eq!(duplicate_key.status, 409);
+    let options = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        &root_csrf,
+        Some(
+            &json!({
+                "name": "bad",
+                "public_key": format!("command=\"/bin/sh\" {}", test_key_line("x"))
+            })
+            .to_string(),
+        ),
+    ));
+    assert_eq!(options.status, 400);
+    let newline = app.handle(authed(
+        "POST",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        &root_csrf,
+        Some(
+            &json!({
+                "name": "bad",
+                "public_key": format!("{}\n", test_key_line("x"))
+            })
+            .to_string(),
+        ),
+    ));
+    assert_eq!(newline.status, 400);
+
+    let root_list = app.handle(authed(
+        "GET",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(root_list.status, 200);
+    assert_eq!(value(&root_list).as_array().unwrap().len(), 1);
+    let alice_list = app.handle(authed(
+        "GET",
+        &format!("/v1/tenants/{}/keys", first.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(alice_list.status, 200);
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/tenants/{}/keys", second.id),
+            &alice_cookie,
+            "",
+            None,
+        ))
+        .status,
+        403
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/tenants/{}/keys", second.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(&json!({ "name": "x", "public_key": test_key_line("x") }).to_string()),
+        ))
+        .status,
+        403
+    );
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/tenants/{}/keys", first.id),
+            "",
+            "",
+            None,
+        ))
+        .status,
+        401
+    );
+
+    let removed = app.handle(authed(
+        "DELETE",
+        &format!("/v1/tenants/{}/keys/{key_id}", first.id),
+        &alice_cookie,
+        &alice_csrf,
+        None,
+    ));
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    assert_eq!(value(&removed)["removed"], json!(true));
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!("/v1/tenants/{}/keys/{key_id}", first.id),
+            &alice_cookie,
+            &alice_csrf,
+            None,
+        ))
+        .status,
+        404
+    );
+    let actions: Vec<String> = app
+        .store
+        .conn
+        .prepare("SELECT action FROM audit WHERE action LIKE 'key.%' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        actions,
+        vec!["key.add".to_string(), "key.remove".to_string()]
+    );
+}
+
+#[test]
+fn files_authorize_accepts_cookie_and_basic_with_tenant_scope() {
+    let mut fixture = fixture("files-auth");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    user(&mut fixture.app, "alice", "correct horse battery", "user");
+    user(
+        &mut fixture.app,
+        "disabled",
+        "correct horse battery",
+        "user",
+    );
+    let app = &mut fixture.app;
+    let first = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "shop".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    let second = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "blog".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_001,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    app.store.grant_tenant("alice", first.id).unwrap();
+    app.store.set_disabled("disabled", true).unwrap();
+    let (root_cookie, _) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, _) = login(app, "alice", "correct horse battery");
+
+    let with_uri = |auth: Option<&str>, uri: &str| {
+        let mut request = request("GET", "/v1/files/authorize", None);
+        if let Some(value) = auth {
+            if value.starts_with("Basic ") {
+                request
+                    .headers
+                    .push(("authorization".to_string(), value.to_string()));
+            } else {
+                request
+                    .headers
+                    .push(("cookie".to_string(), value.to_string()));
+            }
+        }
+        request
+            .headers
+            .push(("x-original-uri".to_string(), uri.to_string()));
+        request
+    };
+    let shop = format!("/files/{}/?path=1", first.id);
+    let blog = format!("/files/{}/", second.id);
+    assert_eq!(app.handle(with_uri(Some(&root_cookie), &shop)).status, 204);
+    assert_eq!(app.handle(with_uri(Some(&alice_cookie), &shop)).status, 204);
+    assert_eq!(app.handle(with_uri(Some(&alice_cookie), &blog)).status, 403);
+    let root_basic = basic_header("admin", "correct horse battery");
+    let alice_basic = basic_header("alice", "correct horse battery");
+    assert_eq!(app.handle(with_uri(Some(&root_basic), &shop)).status, 204);
+    assert_eq!(app.handle(with_uri(Some(&alice_basic), &shop)).status, 204);
+    assert_eq!(app.handle(with_uri(Some(&alice_basic), &blog)).status, 403);
+    assert_eq!(
+        app.handle(with_uri(
+            Some(&basic_header("alice", "wrong horse battery")),
+            &shop
+        ))
+        .status,
+        401
+    );
+    let unauthorized = app.handle(with_uri(None, &shop));
+    assert_eq!(unauthorized.status, 401);
+    assert_eq!(
+        unauthorized.www_authenticate,
+        Some("Basic realm=\"r3panel\", charset=\"UTF-8\"")
+    );
+    assert_eq!(
+        app.handle(with_uri(
+            Some(&basic_header("disabled", "correct horse battery")),
+            &shop
+        ))
+        .status,
+        401
+    );
+    assert_eq!(app.handle(with_uri(Some("Basic !!!!"), &shop)).status, 401);
+    assert_eq!(
+        app.handle(with_uri(Some(&root_basic), "/files/not-an-id/"))
+            .status,
+        404
+    );
+    assert_eq!(app.handle(with_uri(Some(&alice_basic), &blog)).status, 403);
+    // Basic auth also works on the Adminer authorization endpoint.
+    let mut adminer = request("GET", "/v1/adminer/authorize", None);
+    adminer
+        .headers
+        .push(("authorization".to_string(), alice_basic));
+    adminer.headers.push((
+        "x-original-uri".to_string(),
+        format!("/adminer/{}/", first.id),
+    ));
+    assert_eq!(app.handle(adminer).status, 204);
+}
+
+#[test]
+fn basic_auth_shares_login_throttling() {
+    let mut fixture = fixture("files-throttle");
+    user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    let tenant = app
+        .store
+        .add_tenant(
+            &store::NewTenant {
+                username: "shop".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            now(),
+            30_000,
+            Path::new("/srv/r3panel"),
+        )
+        .unwrap();
+    for _ in 0..LOGIN_ATTEMPTS {
+        let mut request = request("GET", "/v1/files/authorize", None);
+        request.headers.push((
+            "authorization".to_string(),
+            basic_header("admin", "wrong horse battery"),
+        ));
+        request.headers.push((
+            "x-original-uri".to_string(),
+            format!("/files/{}/", tenant.id),
+        ));
+        assert_eq!(app.handle(request).status, 401);
+    }
+    let mut blocked = request("GET", "/v1/files/authorize", None);
+    blocked.headers.push((
+        "authorization".to_string(),
+        basic_header("admin", "correct horse battery"),
+    ));
+    blocked.headers.push((
+        "x-original-uri".to_string(),
+        format!("/files/{}/", tenant.id),
+    ));
+    assert_eq!(app.handle(blocked).status, 401);
+}
+
 #[test]
 fn openapi_is_valid_and_covers_every_route() {
     let spec: Value = serde_json::from_str(OPENAPI).unwrap();
@@ -557,6 +916,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/auth/me",
         "/v1/auth/password",
         "/v1/adminer/authorize",
+        "/v1/files/authorize",
         "/v1/metrics",
         "/v1/metrics/prometheus",
         "/v1/users",
@@ -565,6 +925,8 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/tenants",
         "/v1/tenants/{tenant_id}",
         "/v1/tenants/{tenant_id}/actions",
+        "/v1/tenants/{tenant_id}/keys",
+        "/v1/tenants/{tenant_id}/keys/{key_id}",
         "/v1/domains",
         "/v1/domains/{host}",
         "/v1/domains/{host}/verify",

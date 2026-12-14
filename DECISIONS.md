@@ -294,3 +294,37 @@ means a forged status can neither route an unverified host nor de-route a
 verified one. Rejected: deriving status only from journal logs (invisible),
 letting the display column drive routing (forgeable), a separate status daemon
 (needless moving part).
+
+## ADR-040 — SFTP uses the parent chroot and root-owned authorized keys
+
+OpenSSH requires `ChrootDirectory` to be root-owned, while the whole tenant
+tree `/srv/r3panel/<id>` must remain tenant-owned. The helper therefore keeps
+`/srv/r3panel` root-owned `0755`, writes one generated `Match User
+r3panel_<id>` block per tenant with `ChrootDirectory /srv/r3panel` and
+`ForceCommand internal-sftp -d /<id>`, and points the global
+`AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
+Tenant keys are validated twice (panel and root helper) before no-follow
+writing; tenant-owned `.ssh/authorized_keys` is ignored. SFTP is public-key
+only, with forwarding, TTY and password authentication disabled. The helper
+unlocks system accounts to shadow `*` because `useradd --system` otherwise
+leaves them locked and OpenSSH refuses even public-key login. Rejected:
+`ChrootDirectory %h` (root-owned requirement), tenant-owned authorized keys
+(weaker authorization boundary), custom SFTP daemon (new privileged surface).
+
+## ADR-041 — Dufs is always-on per tenant behind an auth-request socket proxy
+
+Dufs provides the tenant web file manager and WebDAV without a custom file
+protocol. It does not accept systemd `LISTEN_FDS`, so the helper enables an
+always-on `r3panel-dufs@<id>.service` (tenant uid/gid, private
+`/run/r3panel/<id>/dufs/dufs.sock`) and a `r3panel-files@<id>.socket` in the
+root-owned runtime directory (public `/run/r3panel/<id>/files.sock`, root:
+`r3panel-web`, `0660`, bridged by a socket-activated `systemd-socket-proxyd`
+service). nginx calls `/v1/files/authorize`, which accepts the panel session
+cookie or HTTP Basic panel credentials, applies the shared login throttle,
+checks tenant assignment, and strips credentials before Dufs. `stop`/`stopped`
+leaves file access available (matching SFTP); a future distinct `suspended`
+state can block files and database access. Rejected: Dufs `--auth` secrets
+(duplicated credential store), binding Dufs directly in a tenant-writable
+runtime directory (weakens the `0510` invariant and socket ownership), plain
+socket activation (Dufs lacks `LISTEN_FDS`), SFTPGo (larger privileged gateway
+for the current scope).

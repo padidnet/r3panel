@@ -14,12 +14,15 @@ fn fixture(name: &str) -> Fixture {
     fs::create_dir_all(root.join("tenants")).unwrap();
     fs::create_dir_all(root.join("pools")).unwrap();
     fs::create_dir_all(root.join("nginx")).unwrap();
+    fs::create_dir_all(root.join("keys")).unwrap();
     let config = config::Config {
         state_dir: root.join("state"),
         run_dir: root.join("run"),
         tenant_root: root.join("tenants"),
         php_pool_dir: root.join("pools").display().to_string(),
         nginx_map: root.join("nginx/tenants.map"),
+        authorized_keys_dir: root.join("keys"),
+        sshd_config: root.join("nginx/sshd.conf"),
         verified_db: root.join("verified/verified.db"),
         quota_backend: "none".to_string(),
         ..config::Config::default()
@@ -86,6 +89,24 @@ fn starting_tenant_is_provisioned_and_marked_running() {
     assert!(names::run_dir(&fixture.config.run_dir, tenant.id)
         .join("cron")
         .exists());
+    assert!(names::files_socket(&fixture.config.run_dir, tenant.id)
+        .parent()
+        .unwrap()
+        .join("dufs")
+        .is_dir());
+    assert!(names::authorized_keys_file(&fixture.config.authorized_keys_dir, tenant.id).exists());
+    let sshd = fs::read_to_string(&fixture.config.sshd_config).unwrap();
+    assert!(sshd.contains("AuthorizedKeysFile"));
+    assert!(sshd.contains("Match User r3panel_30000"));
+    assert!(sshd.contains("ForceCommand internal-sftp -d /30000"));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-dufs@30000.service")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-files@30000.socket")));
     assert!(audit_actions(&fixture)
         .iter()
         .any(|(action, user)| action == "helper.provision" && user.is_none()));
@@ -431,4 +452,135 @@ fn existing_user_must_match_the_tenant_identity() {
 fn directory_must_be_root_owned_and_not_group_writable() {
     assert!(trusted_directory(Path::new("/"), true).is_ok());
     assert!(trusted_directory(Path::new("/tmp"), true).is_err());
+}
+
+fn valid_key() -> (String, String) {
+    let line =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX laptop";
+    let parsed = keys::parse_public_key(line).unwrap();
+    (parsed.canonical, parsed.fingerprint)
+}
+
+#[test]
+fn provision_writes_root_owned_authorized_keys_and_sshd_match() {
+    let mut fixture = fixture("keys-provision");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let (public_key, fingerprint) = valid_key();
+    fixture
+        .store
+        .add_tenant_key(tenant.id, "laptop", &public_key, &fingerprint, 1)
+        .unwrap();
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, tenant.id)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, tenant.id);
+    assert_eq!(
+        fs::read_to_string(&key_file).unwrap(),
+        format!("{public_key}\n")
+    );
+    assert_eq!(
+        fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let sshd = fs::read_to_string(&fixture.config.sshd_config).unwrap();
+    assert!(sshd.contains("AuthorizedKeysFile"));
+    assert!(sshd.contains("Match User r3panel_30000"));
+    assert!(sshd.contains("ForceCommand internal-sftp -d /30000"));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("systemctl reload ssh")));
+}
+
+#[test]
+fn stopped_tenant_keeps_file_services_and_authorized_keys() {
+    let mut fixture = fixture("stop-keeps-files");
+    let tenant = add(&mut fixture, tenants::State::Stopped);
+    let (public_key, fingerprint) = valid_key();
+    fixture
+        .store
+        .add_tenant_key(tenant.id, "laptop", &public_key, &fingerprint, 1)
+        .unwrap();
+    let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, tenant.id);
+    fs::write(&key_file, format!("{public_key}\n")).unwrap();
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&key_file).unwrap(),
+        format!("{public_key}\n")
+    );
+    assert!(!runner.log.iter().any(|line| line.contains("r3panel-dufs@")));
+    assert!(!runner
+        .log
+        .iter()
+        .any(|line| line.contains("r3panel-files@")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("disable --now r3panel-cron@30000.timer")));
+}
+
+#[test]
+fn key_changes_for_a_stopped_tenant_reach_authorized_keys() {
+    let mut fixture = fixture("stopped-key-sync");
+    let tenant = add(&mut fixture, tenants::State::Stopped);
+    let (public_key, fingerprint) = valid_key();
+    fixture
+        .store
+        .add_tenant_key(tenant.id, "laptop", &public_key, &fingerprint, 1)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, tenant.id);
+    assert!(fs::read_to_string(&key_file)
+        .unwrap()
+        .contains("ssh-ed25519"));
+}
+
+#[test]
+fn delete_stops_file_services_and_removes_keys_and_sshd_match() {
+    let mut fixture = fixture("delete-files");
+    let tenant = add(&mut fixture, tenants::State::Deleting);
+    fs::create_dir_all(&tenant.root).unwrap();
+    fs::create_dir_all(names::files_backend_dir(&fixture.config.run_dir, tenant.id)).unwrap();
+    let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, tenant.id);
+    fs::write(&key_file, b"ssh-ed25519 AAAA\n").unwrap();
+    queue::enqueue(&fixture.config.run_dir, tenant.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert!(!key_file.exists());
+    assert!(!names::run_dir(&fixture.config.run_dir, tenant.id).exists());
+    for expected in [
+        "disable --now r3panel-files@30000.socket",
+        "stop r3panel-files@30000.service",
+        "disable --now r3panel-dufs@30000.service",
+    ] {
+        assert!(
+            runner.log.iter().any(|line| line.contains(expected)),
+            "missing {expected}: {:?}",
+            runner.log
+        );
+    }
+    let sshd = fs::read_to_string(&fixture.config.sshd_config).unwrap();
+    assert!(!sshd.contains("Match User r3panel_30000"));
+    assert!(sshd.contains("Match all"));
+}
+
+#[test]
+fn authorized_keys_symlink_is_rejected() {
+    let mut fixture = fixture("keys-symlink");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let target = fixture.root.join("target");
+    fs::write(&target, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&target, fixture.root.join("keys/r3panel_30000")).unwrap();
+    assert!(
+        write_authorized_keys(&fixture.config, &Runner::mock(), &fixture.store, &tenant,).is_err()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
 }

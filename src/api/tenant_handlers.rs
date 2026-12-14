@@ -49,6 +49,7 @@ impl App {
                 body,
                 content_type: None,
                 set_cookie: None,
+                www_authenticate: None,
             });
         }
 

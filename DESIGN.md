@@ -40,7 +40,9 @@ server; there is no notion of a zone, region or cluster in the core.
 | **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
 | **php-fpm** | tenant PHP execution | root master, per-pool uid drop |
 | **MariaDB** | tenant databases | unix socket |
-| **systemd** | cron timers, sandboxing, config reload, purge timer | PID 1 |
+| **OpenSSH** | tenant SFTP over `internal-sftp`, parent chroot | root daemon, tenant session uid |
+| **Dufs** | per-tenant web file manager and WebDAV over a Unix socket | tenant uid, always-on `r3panel-dufs@<id>.service` |
+| **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
 
 TLS is deliberately absent from this table: certificates are operator- or
@@ -56,6 +58,8 @@ server blocks; an optional, operator-owned include adds `:443`.
 | `r3panel-queue.path` | starts the helper when a request file appears |
 | `r3panel-helper.timer` | daily trigger: purge and queue backstop |
 | `r3panel-cron@.service` / `r3panel-cron@.timer` | per-tenant cron template |
+| `r3panel-dufs@.service` | always-on per-tenant Dufs on the private backend socket |
+| `r3panel-files@.socket` / `r3panel-files@.service` | public `files.sock` owned root:`r3panel-web`, bridged on demand by `systemd-socket-proxyd` |
 
 The helper is never called by the panel. The panel writes a tenant id into
 `/run/r3panel/queue` and sets the desired state in SQLite; systemd starts the
@@ -101,7 +105,9 @@ Isolation layers, each enforced by something we do not write:
 |---|---|
 | filesystem | tenant tree owned `r3panel_<id>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
-| socket | `web.sock` owner tenant, group `r3panel-web`, `0660` |
+| socket | `web.sock` owner tenant, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in tenant-private `0700` `dufs/` directory |
+| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/srv/r3panel`, start directory `/<id>`, root-owned `AuthorizedKeysFile`, public key only |
+| file access | Dufs as tenant uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
 | panel data | `tenant_id` on every row, one authorization check |
@@ -149,11 +155,16 @@ builds these strings:
 | file tree | `<tenant_root>/<id>` | `/srv/r3panel/30000` |
 | runtime dir | `<run_dir>/<id>` | `/run/r3panel/30000` |
 | FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3panel/30000/web.sock` |
+| public files socket | `<run_dir>/<id>/files.sock` | `/run/r3panel/30000/files.sock` |
+| Dufs backend socket | `<run_dir>/<id>/dufs/dufs.sock` | `/run/r3panel/30000/dufs/dufs.sock` |
+| authorized_keys file | `<authorized_keys_dir>/r3panel_<id>` | `/etc/r3panel/authorized_keys/r3panel_30000` |
 | Unix user | `r3panel_<id>` | `r3panel_30000` |
 | database | `r3panel_<id>` | `r3panel_30000` |
 | database user | `r3panel_<id>` | `r3panel_30000` |
 | cron timer | `r3panel-cron@<id>.timer` | `r3panel-cron@30000.timer` |
 | cron service | `r3panel-cron@<id>.service` | `r3panel-cron@30000.service` |
+| Dufs service | `r3panel-dufs@<id>.service` | `r3panel-dufs@30000.service` |
+| files proxy | `r3panel-files@<id>.socket` / `.service` | `r3panel-files@30000.socket` |
 | web group | `r3panel-web` | — |
 
 The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
@@ -170,9 +181,10 @@ running | stopped → deleting → deleted → (retention) → gone
 
 - `running` is the only state in which nginx routes requests and the cron timer
   is enabled.
-- `stopped` disables the cron timer and removes the php-fpm pool, so requests
-  fail closed; the nginx map entry is removed by the panel (milestone 3) so the
-  failure is a clean 503 rather than a 502.
+- `stopped` disables the cron timer and removes the php-fpm pool and readiness
+  file, so web requests fail closed with a clean 503. File access (SFTP and
+  Dufs/WebDAV) intentionally stays available while stopped; a future distinct
+  `suspended` state can block files and database access.
 - Transitions are idempotent and recorded in SQLite inside a transaction.
 - A failed provisioning step runs its inverse steps and ends in `error`.
 
@@ -221,6 +233,32 @@ readiness) after validating every row, and rewrites them on every reconcile.
 The panel has no write access to nginx configuration, so a panel compromise
 cannot choose a filesystem root or a FastCGI socket. See the routing-policy
 boundary in SECURITY.
+
+## Files: SFTP and Dufs
+
+OpenSSH `internal-sftp` uses the root-owned parent `/srv/r3panel` as its chroot
+and a generated per-tenant `Match User r3panel_<id>` block with
+`ForceCommand internal-sftp -d /<id>`. The tenant tree stays tenant-owned
+`2750`, so the whole tree is visible to the tenant and new files get tenant
+ownership. The generated include sets the global `AuthorizedKeysFile` to the
+root-owned `/etc/r3panel/authorized_keys/%u`; the helper validates stored keys
+again before writing them and never trusts tenant-owned `.ssh/authorized_keys`.
+Root helper accounts use `*` in the shadow password field so OpenSSH permits
+public-key authentication while password/keyboard-interactive auth remains
+disabled.
+
+Dufs is always-on per tenant (`r3panel-dufs@../.service`) and runs as the tenant
+uid/gid against `/srv/r3panel/<id>`. It binds a private backend socket under
+`/run/r3panel/<id>/dufs/`; the public `/run/r3panel/<id>/files.sock` is owned
+root:`r3panel-web` by `r3panel-files@<id>.socket` and bridged by the
+socket-activated `systemd-socket-proxyd` template `r3panel-files@<id>.service`.
+nginx terminates the panel host route `/files/<id>/` and calls
+`/v1/files/authorize` with `auth_request`. That endpoint accepts either the
+panel session cookie or HTTP Basic panel credentials (for WebDAV clients),
+applies the shared login throttle, and checks tenant assignment. Credentials
+are stripped before proxying to Dufs. `stopped` leaves both file services
+available; delete stops/disables the units and removes the root-owned key file
+and sshd Match block.
 
 Ownership is proven before a host is routed:
 

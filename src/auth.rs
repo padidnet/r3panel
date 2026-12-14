@@ -84,6 +84,29 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     difference == 0
 }
 
+/// Parse an HTTP Basic `Authorization` header into username and password.
+pub fn parse_basic(header: &str) -> Option<(String, String)> {
+    let header = header.trim();
+    let (scheme, encoded) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") || encoded.is_empty() || encoded.contains(' ') {
+        return None;
+    }
+    let bytes = crate::base64::decode(encoded)?;
+    if bytes.len() > 4096 + MAX_PASSWORD {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let (username, password) = text.split_once(':')?;
+    if username.is_empty()
+        || username.len() > 128
+        || password.len() > MAX_PASSWORD
+        || username.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some((username.to_string(), password.to_string()))
+}
+
 /// SHA-256 of a session token.
 pub fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -181,6 +204,31 @@ mod tests {
         assert!(validate_password(&"x".repeat(MAX_PASSWORD + 1)).is_err());
         assert!(validate_role("root").is_ok());
         assert!(validate_role("admin").is_err());
+    }
+
+    #[test]
+    fn basic_authorization_is_strictly_decoded() {
+        let encoded = crate::base64::encode_unpadded(b"admin:correct:horse");
+        let mut padded = encoded;
+        while padded.len() % 4 != 0 {
+            padded.push('=');
+        }
+        assert_eq!(
+            parse_basic(&format!("Basic {padded}")),
+            Some(("admin".to_string(), "correct:horse".to_string()))
+        );
+        assert_eq!(
+            parse_basic(&format!("basic {padded}")),
+            Some(("admin".to_string(), "correct:horse".to_string()))
+        );
+        for bad in [
+            "Bearer abc".to_string(),
+            "Basic".to_string(),
+            "Basic !!!!".to_string(),
+            "Basic YWRtaW4=".to_string(),
+        ] {
+            assert!(parse_basic(&bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
