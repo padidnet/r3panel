@@ -614,10 +614,11 @@ Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
 natively as the user uid/gid, so uploaded files are owned by the user and the
 kernel enforces isolation. The full user home `/srv/r3panel/<id>` is served.
 
-Install Dufs 0.47.0 as a root-owned binary (see
-[`deploy/dufs/README.md`](dufs/README.md) for the pin and checksum), then:
+Install Dufs 0.47.0 as a root-owned binary using the pinned fetcher (see
+[`deploy/dufs/README.md`](dufs/README.md) for URLs and checksums), then:
 
 ```sh
+deploy/dufs/fetch.sh /usr/bin/dufs
 install -m 0644 deploy/systemd/r3panel-dufs@.service /etc/systemd/system/
 install -m 0644 deploy/systemd/r3panel-files@.socket \
     deploy/systemd/r3panel-files@.service /etc/systemd/system/

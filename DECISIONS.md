@@ -384,3 +384,13 @@ it root-owned `/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
 minified upstream file in the audit surface (first tried in rc.46), or running
 Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP and
 breaks per-user uid/unix_socket authentication).
+
+
+## ADR-047 — Dufs is fetched and verified, not vendored
+
+Like Adminer, Dufs is an external root-owned dependency. `deploy/dufs/fetch.sh`
+pins Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release
+tarball, verifies both tarball and extracted binary SHA-256, and installs it
+root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
+or a local cache/mirror; runtime services remain local. Rejected: vendoring the
+binary in Git (large opaque blob), unpinned latest download (supply-chain drift).
