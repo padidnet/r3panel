@@ -19,6 +19,12 @@ SHOP_PASSWORD='shop integration password 123'
 log() { echo "== $*"; }
 on_error() {
     echo "== integration failure diagnostics" >&2
+    echo "--- adminer body" >&2
+    head -80 /tmp/adminer.html >&2 2>/dev/null || true
+    echo "--- nginx error" >&2
+    tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
+    echo "--- php fpm log" >&2
+    tail -40 /var/log/php8.2-fpm.log >&2 2>/dev/null || true
     journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
     systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
     r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
