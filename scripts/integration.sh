@@ -239,7 +239,8 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w '
     "http://127.0.0.1:8080/files/$SHOP_ID/"
 
 log "Adminer wrapper auto-login against MariaDB"
-curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
     "http://127.0.0.1:8080/adminer/$SHOP_ID/"
 grep -q "r3panel_adminer_autologin" /tmp/adminer.html
 grep -q "r3panel_$SHOP_ID" /tmp/adminer.html
