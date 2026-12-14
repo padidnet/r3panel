@@ -86,8 +86,8 @@ def enum_variants(body: str) -> list[str]:
     return variants
 
 
-def trait_methods(body: str) -> list[str]:
-    methods: list[str] = []
+def trait_items(body: str) -> list[tuple[str, str]]:
+    items: list[tuple[str, str]] = []
     depth = 0
     index = 0
     while index < len(body):
@@ -101,17 +101,34 @@ def trait_methods(body: str) -> list[str]:
             index += 1
             continue
         if depth == 0:
-            match = re.match(
+            rest = body[index:]
+            method = re.match(
                 r"\s*(?:(?:pub|async|unsafe|const|extern)\s+)*"
                 r"fn\s+([A-Za-z_][A-Za-z0-9_]*)",
-                body[index:],
+                rest,
             )
-            if match:
-                methods.append(match.group(1))
-                index += match.end()
+            if method:
+                items.append(("trait-fn", method.group(1)))
+                index += method.end()
+                continue
+            associated_type = re.match(
+                r"\s*type\s+([A-Za-z_][A-Za-z0-9_]*)",
+                rest,
+            )
+            if associated_type:
+                items.append(("trait-type", associated_type.group(1)))
+                index += associated_type.end()
+                continue
+            associated_const = re.match(
+                r"\s*const\s+([A-Za-z_][A-Za-z0-9_]*)",
+                rest,
+            )
+            if associated_const:
+                items.append(("trait-const", associated_const.group(1)))
+                index += associated_const.end()
                 continue
         index += 1
-    return methods
+    return items
 
 
 def generate() -> list[str]:
@@ -129,8 +146,8 @@ def generate() -> list[str]:
                 counts[(name, "variant", f"{enum}::{variant}")] += 1
         for match in PUBLIC_TRAIT.finditer(text):
             trait = match.group(1)
-            for method in trait_methods(block_after(text, match.end())):
-                counts[(name, "trait-fn", f"{trait}::{method}")] += 1
+            for kind, item in trait_items(block_after(text, match.end())):
+                counts[(name, kind, f"{trait}::{item}")] += 1
         for item in MODULE.findall(text):
             counts[(name, "mod", item)] += 1
         for item in FIELD.findall(text):

@@ -362,7 +362,7 @@ before applying a migration.
 - Clippy denies warnings, cognitive-complexity findings, `todo!`,
   `unimplemented!` and `dbg!`.
 - The public library surface is snapshotted in `scripts/public-api.txt`,
-  including types, functions, fields, enum variants and trait methods.
+  including types, functions, fields, enum variants, trait methods, trait associated types and trait associated constants.
   Intentional additions are made by running `scripts/public_api.py --write`
   and reviewing the diff; accidental exports fail CI.
 - Line counts are recorded during review, not used as a CI gate.
