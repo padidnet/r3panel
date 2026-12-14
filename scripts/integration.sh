@@ -45,8 +45,9 @@ log "install binaries and deployment assets"
 install -d -m 0755 /usr/local/libexec
 install -m 0755 "$REPO/target/debug/r3panel" /usr/local/bin/r3panel
 install -m 0755 "$REPO/target/debug/r3panel-helper" /usr/local/libexec/r3panel-helper
-install -m 0644 "$REPO"/deploy/systemd/r3panel-*.service "$REPO"/deploy/systemd/r3panel-*.timer \
-    "$REPO"/deploy/systemd/r3panel-*.path "$REPO"/deploy/systemd/r3panel-*.socket /etc/systemd/system/
+install -m 0644 "$REPO/deploy/systemd/r3panel.service" "$REPO"/deploy/systemd/r3panel-*.service \
+    "$REPO"/deploy/systemd/r3panel-*.timer "$REPO"/deploy/systemd/r3panel-*.path \
+    "$REPO"/deploy/systemd/r3panel-*.socket /etc/systemd/system/
 install -m 0644 "$REPO/deploy/systemd/r3panel-files.env" /etc/r3panel/files.env
 install -m 0644 "$REPO/deploy/tmpfiles/r3panel.conf" /etc/tmpfiles.d/r3panel.conf
 install -m 0644 "$REPO/deploy/nginx/empty.map" /etc/nginx/r3panel/generated/tenants.map

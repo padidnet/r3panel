@@ -41,8 +41,9 @@ mounted `noexec`.
 ```sh
 install -m 0755 r3panel /usr/local/bin/r3panel
 install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
-install -m 0644 deploy/systemd/r3panel-*.service deploy/systemd/r3panel-*.timer \
-    deploy/systemd/r3panel-*.path deploy/systemd/r3panel-*.socket /etc/systemd/system/
+install -m 0644 deploy/systemd/r3panel.service deploy/systemd/r3panel-*.service \
+    deploy/systemd/r3panel-*.timer deploy/systemd/r3panel-*.path \
+    deploy/systemd/r3panel-*.socket /etc/systemd/system/
 install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
 install -d -m 0755 /usr/share/r3panel
 install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
