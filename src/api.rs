@@ -186,13 +186,15 @@ impl App {
         }
 
         let found = self.store.user_by_name(&key).map_err(ApiError::internal)?;
+        let candidate = if password.len() <= auth::MAX_PASSWORD {
+            password
+        } else {
+            ""
+        };
         let valid = match &found {
-            Some((user, hash)) if !user.disabled && password.len() <= auth::MAX_PASSWORD => {
-                auth::verify_password(hash, password)
-            }
-            Some(_) => false,
+            Some((user, hash)) => auth::verify_password(hash, candidate) && !user.disabled,
             None => {
-                let _ = auth::verify_password(&self.dummy_hash, password);
+                let _ = auth::verify_password(&self.dummy_hash, candidate);
                 false
             }
         };
@@ -322,6 +324,9 @@ impl App {
 
         let body = object(request)?;
         only(&body, &["username", "php", "quota_mb"])?;
+        self.store
+            .prune_idempotency(now() - IDEMPOTENCY_RETENTION)
+            .map_err(ApiError::internal)?;
         let username = field_str(&body, "username")?.to_string();
         tenants::validate_username(&username).map_err(|error| ApiError::bad(error.to_string()))?;
         let php = match body.get("php") {

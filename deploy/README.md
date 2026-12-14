@@ -344,7 +344,9 @@ r3panel user grant alice 30000
 ```
 
 The first root user is the API bootstrap. A normal user sees only assigned
-tenants; only root can create, rename or delete tenants and manage users.
+tenants. Tenant create, rename and delete are root-only through the API; panel
+accounts themselves are managed by the `r3panel user` CLI as `r3panel` on the
+host (root shell access).
 
 Expose the API from a **dedicated panel host** that terminates TLS. Do not add
 this location to the tenant site block:
@@ -404,7 +406,8 @@ Endpoints:
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures in fifteen minutes); sessions use a 12-hour idle and
-seven-day absolute limit, at most five per user. The cookie is
+seven-day absolute limit, at most five per user; changing a password revokes
+that user's sessions. The cookie is
 `__Host-r3panel; Secure; HttpOnly; SameSite=Strict`, so production access must
 be HTTPS. Argon2id is used for passwords; session tokens are stored hashed.
 Schema version 4 adds session deadlines and idempotency; any command migrates

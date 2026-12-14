@@ -168,7 +168,7 @@ impl Store {
         let Some((user, _)) = self.user_by_name(username)? else {
             return Err(AccountError::UnknownUser(username.to_string()));
         };
-        if disabled && user.role == "root" {
+        if disabled && !user.disabled && user.role == "root" {
             let roots: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM users WHERE role = 'root' AND disabled = 0",
                 [],

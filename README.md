@@ -34,11 +34,6 @@ quota and path rules, naming, a CLI and a unix-socket JSON API:
 ```
 r3panel init
 r3panel doctor
-# bootstrap the API; passwords are read from stdin
-r3panel user add admin --role root
-r3panel user add alice
-r3panel user grant alice 30000
-r3panel serve                    # or enable r3panel.service
 r3panel tenant add shop --php 8.2 --quota-mb 2048
 r3panel tenant start 30000
 r3panel tenant stop 30000
@@ -50,6 +45,13 @@ r3panel domain add 30000 shop.example.com
 r3panel domain verify shop.example.com
 # only after verification, point A/CNAME at the zone
 r3panel domain list
+
+# Panel accounts use stdin for passwords. Run the API in the foreground, or
+# enable r3panel.service; nginx proxies /v1/ to its unix socket.
+r3panel user add admin --role root
+r3panel user add alice
+r3panel user grant alice 30000
+r3panel serve
 ```
 
 Add `--json` to `init`, `doctor`, any `tenant`/`domain` command, or `user`
