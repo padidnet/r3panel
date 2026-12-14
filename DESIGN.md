@@ -70,7 +70,7 @@ The helper's sandbox has four deliberate, documented exceptions:
 | `AF_INET AF_INET6` | `nginx -t` creates listening sockets |
 | `/var/log` writable | `php-fpm -t` opens its error log |
 | `RestrictSUIDSGID=no` | tenant trees are setgid (`2750`) so new files inherit the `r3panel-web` group |
-| `/run/r3panel` mode `0751` | tenants must traverse to their cron wrapper; other tenants' runtime directories stay `0750` |
+| `/run/r3panel` mode `0751` | tenants must traverse to their cron wrapper; per-tenant runtime dirs are owner-traversable `0510` and not tenant-writable |
 
 ## Request path
 
@@ -90,7 +90,7 @@ The panel is not in this path.
 |---|---|
 | `id` | immutable numeric key, `20000`-`59999`; also the Unix uid and gid |
 | `username` | changeable label, unique, never used in a system name |
-| `root` | `<tenant_root>/<id>`, derived, never caller-supplied |
+| `root` | `<tenant_root>/<id>`, derived, never caller-supplied; helper rejects stored mismatches |
 | `php` | a configured PHP version |
 | `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `deleted`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |

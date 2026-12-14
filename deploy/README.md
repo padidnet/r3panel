@@ -24,7 +24,8 @@ also creates them for a first run. `init` normalizes the modes of existing
 state, runtime, queue and tenant-root directories as well; the tenant root must
 still exist, and a wrong mode is only repaired if `r3panel` owns it. The
 runtime root is `0751` so a tenant can traverse to its own cron wrapper, while
-each tenant directory stays `0750`.
+each per-tenant runtime directory is `0510`: owner-traversable, group-traversable
+for nginx, and not writable by the tenant.
 
 The cron unit invokes the wrapper through `/bin/sh` because `/run` is commonly
 mounted `noexec`.

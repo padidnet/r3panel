@@ -282,3 +282,117 @@ fn failed_revalidation_revokes_after_grace() {
         "pending"
     );
 }
+
+#[test]
+fn tampered_tenant_root_is_rejected_without_touching_it() {
+    let mut fixture = fixture("tampered-root");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let evil = fixture.root.join("evil");
+    fs::create_dir_all(&evil).unwrap();
+    fs::write(evil.join("keep"), b"untouched").unwrap();
+    {
+        let connection =
+            rusqlite::Connection::open(fixture.config.state_dir.join("state.db")).unwrap();
+        connection
+            .execute(
+                "UPDATE tenants SET root = ?1 WHERE id = ?2",
+                rusqlite::params![evil.display().to_string(), tenant.id],
+            )
+            .unwrap();
+    }
+    let tampered = fixture.store.tenant(tenant.id).unwrap().unwrap();
+    let error = converge(
+        &fixture.config,
+        &mut fixture.store,
+        &mut Runner::mock(),
+        &tampered,
+    )
+    .unwrap_err();
+    assert!(error.contains("does not match derived"));
+    assert_eq!(fs::read(evil.join("keep")).unwrap(), b"untouched");
+}
+
+#[test]
+fn symlinked_run_directory_is_rejected() {
+    let mut fixture = fixture("symlink-run");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let target = fixture.root.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("keep"), b"untouched").unwrap();
+    std::os::unix::fs::symlink(&target, names::run_dir(&fixture.config.run_dir, tenant.id))
+        .unwrap();
+    assert!(converge(
+        &fixture.config,
+        &mut fixture.store,
+        &mut Runner::mock(),
+        &tenant,
+    )
+    .is_err());
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"untouched");
+}
+
+#[test]
+fn ready_and_cron_symlinks_are_rejected() {
+    let mut fixture = fixture("symlink-files");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let run = names::run_dir(&fixture.config.run_dir, tenant.id);
+    fs::create_dir_all(&run).unwrap();
+    let target = fixture.root.join("target");
+    fs::write(&target, b"untouched").unwrap();
+
+    std::os::unix::fs::symlink(&target, run.join("ready")).unwrap();
+    assert!(write_ready(&fixture.config, &tenant).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+    remove_ready(&fixture.config, &tenant).unwrap();
+    assert!(!run.join("ready").exists());
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+
+    std::os::unix::fs::symlink(&target, run.join("cron")).unwrap();
+    assert!(write_cron_wrapper(
+        &fixture.config,
+        &mut Runner::mock(),
+        &tenant,
+        &names::tree(&fixture.config.tenant_root, tenant.id),
+    )
+    .is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+}
+
+#[test]
+fn symlinked_tenant_tmp_is_rejected() {
+    let mut fixture = fixture("symlink-tmp");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let tree = names::tree(&fixture.config.tenant_root, tenant.id);
+    fs::create_dir_all(&tree).unwrap();
+    let target = fixture.root.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("keep"), b"untouched").unwrap();
+    std::os::unix::fs::symlink(&target, tree.join("tmp")).unwrap();
+    assert!(ensure_tree(&fixture.config, &tenant, None).is_err());
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"untouched");
+}
+
+#[test]
+fn existing_user_must_match_the_tenant_identity() {
+    let mut fixture = fixture("identity");
+    let tenant = add(&mut fixture, tenants::State::Starting);
+    let root = names::tree(&fixture.config.tenant_root, tenant.id);
+    let mut runner = Runner::mock();
+    runner.mock_output = Some((
+        "getent".to_string(),
+        "r3panel_30000:x:1234:1234::/:/bin/false".to_string(),
+    ));
+    assert!(ensure_user(&mut runner, &tenant, &root).is_err());
+
+    runner.mock_output = Some((
+        "getent".to_string(),
+        "r3panel_30000:x:30000:30000::/:/bin/false".to_string(),
+    ));
+    ensure_user(&mut runner, &tenant, &root).unwrap();
+}
+
+#[test]
+fn pool_directory_must_be_root_owned_and_not_group_writable() {
+    assert!(trusted_pool_directory(Path::new("/"), true).is_ok());
+    assert!(trusted_pool_directory(Path::new("/tmp"), true).is_err());
+}

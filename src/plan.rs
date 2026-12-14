@@ -44,7 +44,9 @@ pub fn pool_config(tenant: &Tenant, config: &Config) -> String {
     let socket = names::socket(&config.run_dir, tenant.id)
         .display()
         .to_string();
-    let root = &tenant.root;
+    let root = names::tree(&config.tenant_root, tenant.id)
+        .display()
+        .to_string();
     format!(
         "[{user}]\n\
          user = {user}\n\
@@ -164,6 +166,16 @@ mod tests {
         let sql = database_drop_sql(30000);
         assert!(sql.contains("DROP DATABASE IF EXISTS"));
         assert!(sql.contains("DROP USER IF EXISTS"));
+    }
+
+    #[test]
+    fn pool_config_ignores_a_tampered_tenant_root() {
+        let mut tenant = tenant(30_000);
+        tenant.root = "/etc".to_string();
+        let pool = pool_config(&tenant, &config());
+        assert!(pool.contains("chdir = /srv/r3panel/30000"));
+        assert!(pool.contains("open_basedir] = /srv/r3panel/30000:"));
+        assert!(!pool.contains("chdir = /etc"));
     }
 
     #[test]

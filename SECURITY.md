@@ -150,7 +150,9 @@ that tenant's database. That is the isolation boundary.
 
 1. Unknown host, tenant, state or session fails closed (421/503/403).
 2. The panel never accepts an absolute path from a caller; tenant roots are
-   derived from the validated id.
+   derived from the validated id, and the root helper rejects any stored root
+   that does not match the derived path. Privileged path writes are anchored
+   with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`.
 3. No string is passed to a shell. Every process launch uses fixed argv.
 4. The panel writes data, never logic: map entries only, validated and escaped.
    `init` and `doctor --fix` obey the same boundary: they may create panel
@@ -187,10 +189,11 @@ that tenant's database. That is the isolation boundary.
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across tenants | critical | **never**: one account per tenant, grants scoped to one database |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
+| Root helper follows panel/tenant symlinks | critical | derived tenant roots; no-follow `openat2` writes; non-writable `0510` runtime dirs; tampered-root/symlink regression tests |
 | Cross-tenant hostname binding by a compromised panel | medium | DNS TXT proof checked by the helper, stored root-only; panel status cannot route |
 | DNS spoofing of the verification record | low | standard DNS trust; verification is one-shot until periodic re-checks land |
 | Panel compromise reaches root | high | no caps, no network, cannot author pools or units |
-| Tenant reaches another tenant | high | uid, `0750`, group-separated sockets, DB grants |
+| Tenant reaches another tenant | high | uid, `0510` runtime dirs, group-separated sockets, DB grants |
 | Tenant reaches panel socket | high | socket `0600`, owner `r3panel` |
 | Queue request injection | high | dir `0700`, panel-owned; ids only, no commands; regular files, size-capped; helper validates the state transition |
 | Map injection via a hostname | high | strict DNS grammar, lowercase, punycode only; entries are `map` data, never directives |

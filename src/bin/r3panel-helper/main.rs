@@ -14,12 +14,15 @@
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod safe_fs;
 mod verified;
+
+use safe_fs::Dir;
 
 use r3panel::{config, domains, map, names, plan, queue, quota, store, tenants, txt};
 
@@ -97,6 +100,26 @@ struct Runner {
 }
 
 impl Runner {
+    fn is_mock(&self) -> bool {
+        self.mock
+    }
+
+    fn group_gid(&mut self, name: &str) -> Result<u32, String> {
+        if self.mock {
+            return Ok(0);
+        }
+        let output = self
+            .output("getent", &["group".into(), name.into()])?
+            .ok_or_else(|| format!("group {name} does not exist"))?;
+        let gid = output
+            .trim()
+            .split(':')
+            .nth(2)
+            .ok_or_else(|| format!("malformed group entry for {name}"))?;
+        gid.parse()
+            .map_err(|_| format!("malformed gid for group {name}"))
+    }
+
     fn root(mysql: &str) -> Self {
         Self {
             mock: false,
@@ -219,9 +242,10 @@ fn converge(
     runner: &mut Runner,
     tenant: &store::Tenant,
 ) -> Result<bool, String> {
+    let root = derived_root(config, tenant)?;
     match tenant.state.as_str() {
         "starting" | "running" => {
-            provision(config, store, runner, tenant)?;
+            provision(config, store, runner, tenant, &root)?;
             Ok(true)
         }
         "stopping" | "stopped" => {
@@ -236,11 +260,24 @@ fn converge(
             Ok(true)
         }
         "deleting" => {
-            delete(config, store, runner, tenant)?;
+            delete(config, store, runner, tenant, &root)?;
             Ok(true)
         }
         _ => Ok(false),
     }
+}
+
+fn derived_root(config: &config::Config, tenant: &store::Tenant) -> Result<PathBuf, String> {
+    let root = names::tree(&config.tenant_root, tenant.id);
+    if Path::new(&tenant.root) != root.as_path() {
+        return Err(format!(
+            "tenant {} root {} does not match derived {}",
+            tenant.id,
+            tenant.root,
+            root.display()
+        ));
+    }
+    Ok(root)
 }
 
 fn provision(
@@ -248,12 +285,18 @@ fn provision(
     store: &mut store::Store,
     runner: &mut Runner,
     tenant: &store::Tenant,
+    root: &Path,
 ) -> Result<(), String> {
+    let web_gid = if runner.is_mock() {
+        None
+    } else {
+        Some(runner.group_gid(names::WEB_GROUP)?)
+    };
     remove_ready(config, tenant)?;
-    ensure_user(runner, tenant)?;
-    ensure_tree(runner, tenant)?;
-    ensure_run_dir(config, runner, tenant)?;
-    ensure_quota(config, runner, tenant)?;
+    ensure_user(runner, tenant, root)?;
+    ensure_tree(config, tenant, web_gid)?;
+    ensure_run_dir(config, tenant, web_gid)?;
+    ensure_quota(config, runner, tenant, root)?;
     runner.sql(&plan::database_sql(
         tenant.id,
         &config.db_charset,
@@ -262,7 +305,7 @@ fn provision(
     write_pool(config, tenant)?;
     validate_and_reload_fpm(config, runner, tenant)?;
     write_ready(config, tenant)?;
-    write_cron_wrapper(config, runner, tenant)?;
+    write_cron_wrapper(config, runner, tenant, root)?;
     runner.exec(
         "systemctl",
         &[
@@ -276,10 +319,26 @@ fn provision(
         .map_err(|error| error.to_string())
 }
 
-fn ensure_user(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String> {
+fn ensure_user(runner: &mut Runner, tenant: &store::Tenant, root: &Path) -> Result<(), String> {
     let user = names::unix_user(tenant.id);
     let entry = runner.output("getent", &["passwd".into(), user.clone()])?;
-    if entry.is_some() {
+    if let Some(entry) = entry {
+        let fields: Vec<&str> = entry.trim().split(':').collect();
+        if fields.len() < 4 {
+            return Err(format!("malformed passwd entry for {user}"));
+        }
+        let uid: u32 = fields[2]
+            .parse()
+            .map_err(|_| format!("malformed uid for {user}"))?;
+        let gid: u32 = fields[3]
+            .parse()
+            .map_err(|_| format!("malformed gid for {user}"))?;
+        if uid != tenant.id as u32 || gid != tenant.id as u32 {
+            return Err(format!(
+                "existing account {user} has uid/gid {uid}/{gid}, expected {0}/{0}",
+                tenant.id
+            ));
+        }
         return Ok(());
     }
     runner.exec(
@@ -300,7 +359,7 @@ fn ensure_user(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String
             "--gid".into(),
             tenant.id.to_string(),
             "--home-dir".into(),
-            tenant.root.clone(),
+            root.display().to_string(),
             "--no-create-home".into(),
             "--shell".into(),
             "/usr/sbin/nologin".into(),
@@ -311,47 +370,27 @@ fn ensure_user(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String
 
 fn ensure_run_dir(
     config: &config::Config,
-    runner: &mut Runner,
     tenant: &store::Tenant,
+    web_gid: Option<u32>,
 ) -> Result<(), String> {
-    let user = names::unix_user(tenant.id);
-    runner.exec(
-        "install",
-        &[
-            "-d".into(),
-            "-o".into(),
-            user,
-            "-g".into(),
-            names::WEB_GROUP.into(),
-            "-m".into(),
-            "0750".into(),
-            names::run_dir(&config.run_dir, tenant.id)
-                .display()
-                .to_string(),
-        ],
-    )
+    let run = Dir::open(&config.run_dir)?;
+    let owner = web_gid.map(|gid| (tenant.id as u32, gid));
+    let mode = if web_gid.is_some() { 0o510 } else { 0o750 };
+    run.ensure_child(&tenant.id.to_string(), mode, owner)?;
+    Ok(())
 }
 
-fn ensure_tree(runner: &mut Runner, tenant: &store::Tenant) -> Result<(), String> {
-    let user = names::unix_user(tenant.id);
-    for (path, group, mode) in [
-        (tenant.root.clone(), names::WEB_GROUP, "2750"),
-        (format!("{}/tmp", tenant.root), user.as_str(), "0700"),
-    ] {
-        runner.exec(
-            "install",
-            &[
-                "-d".into(),
-                "-o".into(),
-                user.clone(),
-                "-g".into(),
-                group.into(),
-                "-m".into(),
-                mode.into(),
-                path,
-            ],
-        )?;
-    }
+fn ensure_tree(
+    config: &config::Config,
+    tenant: &store::Tenant,
+    web_gid: Option<u32>,
+) -> Result<(), String> {
+    let anchor = Dir::open(&config.tenant_root)?;
+    let tree_owner = web_gid.map(|gid| (tenant.id as u32, gid));
+    let tree_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
+    let tree = anchor.ensure_child(&tenant.id.to_string(), tree_mode, tree_owner)?;
+    let tmp_owner = web_gid.map(|_| (tenant.id as u32, tenant.id as u32));
+    tree.ensure_child("tmp", 0o700, tmp_owner)?;
     Ok(())
 }
 
@@ -359,6 +398,7 @@ fn ensure_quota(
     config: &config::Config,
     runner: &mut Runner,
     tenant: &store::Tenant,
+    root: &Path,
 ) -> Result<(), String> {
     if tenant.quota_mb == 0 || config.quota_backend == "none" {
         return Ok(());
@@ -390,7 +430,7 @@ fn ensure_quota(
         }
     };
     let quota = quota::validate(tenant.quota_mb).map_err(|error| error.to_string())?;
-    for command in plan::quota_commands(backend, mount, Path::new(&tenant.root), tenant.id, quota) {
+    for command in plan::quota_commands(backend, mount, root, tenant.id, quota) {
         let (program, args) = command.split_first().ok_or("empty quota command")?;
         runner.exec(program, args)?;
     }
@@ -403,6 +443,7 @@ fn write_pool(config: &config::Config, tenant: &store::Tenant) -> Result<(), Str
     if !directory.is_dir() {
         return Err(format!("pool directory {} is missing", directory.display()));
     }
+    trusted_pool_directory(directory, !cfg!(test))?;
     let content = plan::pool_config(tenant, config);
     let temporary = path.with_extension("conf.tmp");
     fs::write(&temporary, content.as_bytes())
@@ -410,6 +451,24 @@ fn write_pool(config: &config::Config, tenant: &store::Tenant) -> Result<(), Str
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn trusted_pool_directory(directory: &Path, strict: bool) -> Result<(), String> {
+    if !strict {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    if !metadata.file_type().is_dir()
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err(format!(
+            "pool directory {} must be root-owned and not group/other writable",
+            directory.display()
+        ));
+    }
     Ok(())
 }
 
@@ -566,20 +625,14 @@ fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), Stri
 }
 
 fn write_ready(config: &config::Config, tenant: &store::Tenant) -> Result<(), String> {
-    let path = names::ready(&config.run_dir, tenant.id);
-    fs::write(&path, b"").map_err(|error| format!("{}: {error}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(())
+    let run = Dir::open(&config.run_dir)?;
+    let dir = run.child(&tenant.id.to_string())?;
+    dir.write("ready", b"", 0o644, None)
 }
 
 fn remove_ready(config: &config::Config, tenant: &store::Tenant) -> Result<(), String> {
-    let path = names::ready(&config.run_dir, tenant.id);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
-    }
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_in_child(&tenant.id.to_string(), "ready")
 }
 
 fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
@@ -594,22 +647,21 @@ fn write_cron_wrapper(
     config: &config::Config,
     runner: &mut Runner,
     tenant: &store::Tenant,
+    root: &Path,
 ) -> Result<(), String> {
-    let path = names::run_dir(&config.run_dir, tenant.id).join("cron");
+    let run = Dir::open(&config.run_dir)?;
+    let dir = run.child(&tenant.id.to_string())?;
     let php = config.php_cli_bin.replace("{version}", &tenant.php);
-    let user = names::unix_user(tenant.id);
     let script = format!(
         "#!/bin/sh\nset -eu\n[ -f \"{root}/cron.php\" ] || exit 0\nexec {php} \"{root}/cron.php\"\n",
-        root = tenant.root
+        root = root.display()
     );
-    fs::write(&path, script).map_err(|error| format!("{}: {error}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o750))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    runner.exec(
-        "chown",
-        &[format!("{user}:{user}"), path.display().to_string()],
-    )?;
-    Ok(())
+    let owner = if runner.is_mock() {
+        None
+    } else {
+        Some((tenant.id as u32, tenant.id as u32))
+    };
+    dir.write("cron", script.as_bytes(), 0o750, owner)
 }
 
 fn remove_pool(
@@ -619,6 +671,7 @@ fn remove_pool(
 ) -> Result<(), String> {
     let pool = plan::pool_path(config, &tenant.php, tenant.id);
     if pool.exists() {
+        trusted_pool_directory(pool.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
         fs::remove_file(&pool).map_err(|error| format!("{}: {error}", pool.display()))?;
         validate_and_reload_fpm(config, runner, tenant)?;
     }
@@ -637,16 +690,13 @@ fn delete(
     store: &mut store::Store,
     runner: &mut Runner,
     tenant: &store::Tenant,
+    root: &Path,
 ) -> Result<(), String> {
     disable_timer(runner, tenant.id);
 
-    let pool = plan::pool_path(config, &tenant.php, tenant.id);
-    if pool.exists() {
-        fs::remove_file(&pool).map_err(|error| format!("{}: {error}", pool.display()))?;
-        validate_and_reload_fpm(config, runner, tenant)?;
-    }
+    remove_pool(config, runner, tenant)?;
 
-    let tree = PathBuf::from(&tenant.root);
+    let tree = root.to_path_buf();
     if tree.exists() {
         let trash = config.tenant_root.join(".trash");
         fs::create_dir_all(&trash).map_err(|error| format!("{}: {error}", trash.display()))?;

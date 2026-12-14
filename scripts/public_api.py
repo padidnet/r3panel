@@ -156,7 +156,7 @@ def declarations(name: str, text: str) -> collections.Counter[tuple[str, str, st
 def generate() -> list[str]:
     counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
     for path in sorted(SRC.rglob("*.rs")):
-        if "tests" in path.parts or path.parent.name == "bin":
+        if "tests" in path.parts or "bin" in path.parts:
             continue
         counts.update(declarations(path.relative_to(ROOT).as_posix(), production_text(path)))
     return [
