@@ -25,7 +25,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    config, cron, databases, domains, hosting, keys, map, names, plan, queue, quota, store, txt,
+    config, cron, databases, domains, hosting, keys, map, names, plan, queue, quota, secrets,
+    store, txt,
 };
 
 const USAGE: &str = "\
@@ -190,7 +191,21 @@ impl Runner {
     }
 
     fn sql(&mut self, sql: &str) -> Result<(), String> {
-        self.log.push(format!("mysql << {sql}"));
+        self.run_mysql(sql, sql)
+    }
+
+    /// Execute SQL carrying a password, logging a redacted copy.
+    fn sql_secret(&mut self, sql: &str, secret: &str) -> Result<(), String> {
+        let logged = if secret.is_empty() {
+            sql.to_string()
+        } else {
+            sql.replace(secret, "<redacted>")
+        };
+        self.run_mysql(sql, &logged)
+    }
+
+    fn run_mysql(&mut self, sql: &str, logged: &str) -> Result<(), String> {
+        self.log.push(format!("mysql << {logged}"));
         if self.mock {
             return Ok(());
         }
@@ -1026,8 +1041,9 @@ fn sync_databases(
         let name = databases::validate_stored_name(&user.username, &database.name)
             .map_err(|error| format!("database {}: {error}", database.id))?;
         match database.state.as_str() {
-            "active" => active.push(name),
+            "active" => active.push((name, database.id, database.password_user)),
             "deleting" => {
+                runner.sql(&plan::database_password_drop_sql(&name))?;
                 runner.sql(&plan::database_drop_sql(&name))?;
                 store
                     .remove_user_database(user.id, database.id)
@@ -1045,13 +1061,37 @@ fn sync_databases(
     if dropped {
         runner.sql(&plan::database_revoke_all_sql(&user.username))?;
     }
-    for name in active {
+    let key = if active.iter().any(|(_, _, password_user)| *password_user) {
+        Some(
+            secrets::SecretKey::load(&config.state_dir)
+                .map_err(|error| format!("database secret key: {error}"))?,
+        )
+    } else {
+        None
+    };
+    for (name, database_id, password_user) in active {
         runner.sql(&plan::database_create_sql(
             &user.username,
             &name,
             &config.db_charset,
             &config.db_collation,
         ))?;
+        if password_user {
+            let secret = store
+                .database_secret(database_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("database {database_id}: password secret is missing"))?;
+            let key = key.as_ref().ok_or("database secret key is missing")?;
+            let password = key
+                .open(&name, &secret.sealed)
+                .map_err(|error| format!("database {database_id}: {error}"))?;
+            runner.sql_secret(
+                &plan::database_password_upsert_sql(&name, &password),
+                &password,
+            )?;
+        } else {
+            runner.sql(&plan::database_password_drop_sql(&name))?;
+        }
     }
     Ok(())
 }
@@ -1194,6 +1234,7 @@ fn delete(
     for database in &database_rows {
         let name = databases::validate_stored_name(&user.username, &database.name)
             .map_err(|error| format!("database {}: {error}", database.id))?;
+        runner.sql(&plan::database_password_drop_sql(&name))?;
         runner.sql(&plan::database_drop_sql(&name))?;
     }
     store
@@ -1248,6 +1289,7 @@ fn purge(
             .map_err(|error| error.to_string())?;
         for database in &database_rows {
             if let Ok(name) = databases::validate_stored_name(&user.username, &database.name) {
+                runner.sql(&plan::database_password_drop_sql(&name))?;
                 runner.sql(&plan::database_drop_sql(&name))?;
             }
         }

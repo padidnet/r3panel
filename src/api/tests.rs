@@ -1066,6 +1066,237 @@ fn login_throttle_returns_429_and_is_cleared_by_success() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
+fn database_password_users_secrets_rotation_and_backup_metadata() {
+    let mut fixture = fixture("db-password");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let (bob_cookie, _bob_csrf) = login(app, "bob", "correct horse battery");
+
+    let created = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/databases", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"name":"shopdb","password_user":true}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let database = value(&created);
+    let database_id = database["id"].as_i64().unwrap();
+    assert_eq!(database["name"], json!("alice_shopdb"));
+    assert_eq!(database["password_user"], json!(true));
+    assert_eq!(database["password_version"], json!(1));
+    assert!(database.get("password").is_none());
+
+    let revealed = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/databases/{database_id}/password", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(revealed.status, 200, "{}", revealed.body);
+    let credentials = value(&revealed);
+    assert_eq!(credentials["username"], json!("r3panel_db_alice_shopdb"));
+    let first_password = credentials["password"].as_str().unwrap().to_string();
+    assert_eq!(first_password.len(), 64);
+    assert_eq!(credentials["version"], json!(1));
+    let stored = app.store.database_secret(database_id).unwrap().unwrap();
+    assert_ne!(stored.sealed.ciphertext, first_password);
+    assert!(!stored.sealed.ciphertext.contains(&first_password));
+
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/users/{}/databases/{database_id}/password", alice.id),
+            &bob_cookie,
+            "",
+            None,
+        ))
+        .status,
+        403
+    );
+
+    let rotated = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/databases/{database_id}/rotate", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some("{}"),
+    ));
+    assert_eq!(rotated.status, 200, "{}", rotated.body);
+    let rotated_value = value(&rotated);
+    assert_eq!(rotated_value["version"], json!(2));
+    let second_password = rotated_value["password"].as_str().unwrap().to_string();
+    assert_ne!(first_password, second_password);
+    let revealed = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/databases/{database_id}/password", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&revealed)["password"], json!(second_password));
+
+    let listed = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/databases", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    let listed = value(&listed);
+    assert_eq!(listed[0]["password_version"], json!(2));
+    assert!(listed[0].get("password").is_none());
+
+    let disabled = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/databases/{database_id}", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"password_user":false}"#),
+    ));
+    assert_eq!(disabled.status, 200, "{}", disabled.body);
+    assert_eq!(value(&disabled)["password_user"], json!(false));
+    assert_eq!(value(&disabled)["password_version"], json!(0));
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/users/{}/databases/{database_id}/password", alice.id),
+            &alice_cookie,
+            "",
+            None,
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/databases/{database_id}/rotate", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some("{}"),
+        ))
+        .status,
+        409
+    );
+
+    let enabled = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/databases/{database_id}", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"password_user":true}"#),
+    ));
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
+    assert_eq!(value(&enabled)["password_version"], json!(1));
+
+    let checksum = "A".repeat(64);
+    let added = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/databases/{database_id}/backups", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(
+            &json!({
+                "label": "nightly",
+                "size_bytes": 4096,
+                "checksum_sha256": checksum,
+                "status": "verified"
+            })
+            .to_string(),
+        ),
+    ));
+    assert_eq!(added.status, 201, "{}", added.body);
+    let backup = value(&added);
+    let backup_id = backup["id"].as_i64().unwrap();
+    assert_eq!(backup["user_id"], json!(alice.id));
+    assert_eq!(backup["database_id"], json!(database_id));
+    assert_eq!(backup["size_bytes"], json!(4096));
+    assert_eq!(backup["checksum_sha256"], json!("a".repeat(64)));
+    assert_eq!(backup["status"], json!("verified"));
+
+    for (body, status) in [
+        (r#"{"label":""}"#, 400),
+        (r#"{"label":"x","checksum_sha256":"abc"}"#, 400),
+        (r#"{"label":"x","status":"running"}"#, 400),
+        (r#"{"label":"x","size_bytes":-1}"#, 400),
+    ] {
+        assert_eq!(
+            app.handle(authed(
+                "POST",
+                &format!("/v1/users/{}/databases/{database_id}/backups", alice.id),
+                &alice_cookie,
+                &alice_csrf,
+                Some(body),
+            ))
+            .status,
+            status,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/users/{}/databases/{database_id}/backups", alice.id),
+            &bob_cookie,
+            "",
+            None,
+        ))
+        .status,
+        403
+    );
+    let listed = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/databases/{database_id}/backups", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(listed.status, 200);
+    assert_eq!(value(&listed).as_array().unwrap().len(), 1);
+    let removed = app.handle(authed(
+        "DELETE",
+        &format!(
+            "/v1/users/{}/databases/{database_id}/backups/{backup_id}",
+            alice.id
+        ),
+        &alice_cookie,
+        &alice_csrf,
+        None,
+    ));
+    assert_eq!(removed.status, 200);
+    let listed = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/databases/{database_id}/backups", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert!(value(&listed).as_array().unwrap().is_empty());
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!(
+                "/v1/users/{}/databases/{database_id}/backups/{backup_id}",
+                alice.id
+            ),
+            &alice_cookie,
+            &alice_csrf,
+            None,
+        ))
+        .status,
+        404
+    );
+    assert!(alice.id != bob.id);
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let spec: Value = serde_json::from_str(OPENAPI).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
@@ -1087,6 +1318,10 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/users/{user_id}/keys/{key_id}",
         "/v1/users/{user_id}/databases",
         "/v1/users/{user_id}/databases/{database_id}",
+        "/v1/users/{user_id}/databases/{database_id}/password",
+        "/v1/users/{user_id}/databases/{database_id}/rotate",
+        "/v1/users/{user_id}/databases/{database_id}/backups",
+        "/v1/users/{user_id}/databases/{database_id}/backups/{backup_id}",
         "/v1/users/{user_id}/cron",
         "/v1/users/{user_id}/cron/{job_id}",
         "/v1/users/{user_id}/domains",

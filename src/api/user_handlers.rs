@@ -329,13 +329,20 @@ impl App {
         require_csrf(&auth, request)?;
         self.user_target(&auth, id)?;
         let body = object(request)?;
-        only(&body, &["name"])?;
+        only(&body, &["name", "password_user"])?;
         let name = field_str(&body, "name")?;
+        let password_user = match body.get("password_user") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| ApiError::bad("`password_user` must be a boolean"))?,
+            None => false,
+        };
         let database = control::add_user_database(
             &mut self.store,
             &self.config,
             id,
             name,
+            password_user,
             Some(auth.user.id),
             now(),
         )
@@ -343,6 +350,186 @@ impl App {
         Ok(super::Response::json(
             201,
             present::user_database(&database),
+        ))
+    }
+
+    pub(super) fn update_user_database(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let body = object(request)?;
+        only(&body, &["password_user"])?;
+        let enabled = body
+            .get("password_user")
+            .ok_or_else(|| ApiError::bad("missing `password_user`"))?
+            .as_bool()
+            .ok_or_else(|| ApiError::bad("`password_user` must be a boolean"))?;
+        let database = control::set_database_password_user(
+            &mut self.store,
+            &self.config,
+            id,
+            database_id,
+            enabled,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(
+            200,
+            present::user_database(&database),
+        ))
+    }
+
+    pub(super) fn get_user_database_password(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let auth = self.authenticate(request)?;
+        let id = super::parse_user_id(id)?;
+        let user = self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let credentials = control::reveal_database_password(
+            &mut self.store,
+            &self.config,
+            user.id,
+            database_id,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(
+            200,
+            present::database_credentials(&credentials),
+        ))
+    }
+
+    pub(super) fn rotate_user_database_password(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let body = object(request)?;
+        only(&body, &[])?;
+        let credentials = control::rotate_database_password(
+            &mut self.store,
+            &self.config,
+            id,
+            database_id,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(
+            200,
+            present::database_credentials(&credentials),
+        ))
+    }
+
+    pub(super) fn list_database_backups(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let auth = self.authenticate(request)?;
+        let id = super::parse_user_id(id)?;
+        let user = self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let backups = control::list_database_backups(&self.store, user.id, database_id)
+            .map_err(map_control)?;
+        Ok(super::Response::json(
+            200,
+            json!(backups
+                .iter()
+                .map(present::database_backup)
+                .collect::<Vec<_>>()),
+        ))
+    }
+
+    pub(super) fn add_database_backup(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let body = object(request)?;
+        only(&body, &["label", "size_bytes", "checksum_sha256", "status"])?;
+        let label = field_str(&body, "label")?;
+        let size_bytes = match body.get("size_bytes") {
+            Some(value) => field_u64_value(value, "size_bytes")?,
+            None => 0,
+        };
+        let checksum = match body.get("checksum_sha256") {
+            Some(value) => Some(field_str_value(value, "checksum_sha256")?),
+            None => None,
+        };
+        let status = match body.get("status") {
+            Some(value) => Some(field_str_value(value, "status")?),
+            None => None,
+        };
+        let backup = control::add_database_backup(
+            &mut self.store,
+            id,
+            database_id,
+            label,
+            size_bytes,
+            checksum,
+            status,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(
+            201,
+            present::database_backup(&backup),
+        ))
+    }
+
+    pub(super) fn remove_database_backup(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        database_id: &str,
+        backup_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        self.user_target(&auth, id)?;
+        let database_id = parse_positive_id(database_id)?;
+        let backup_id = parse_positive_id(backup_id)?;
+        control::remove_database_backup(
+            &mut self.store,
+            id,
+            database_id,
+            backup_id,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(
+            200,
+            json!({ "id": backup_id, "removed": true }),
         ))
     }
 

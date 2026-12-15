@@ -26,21 +26,15 @@ fn new_user(name: &str) -> NewUser {
 
 fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
     store
-        .add_user(
-            &new_user(name),
-            "hash",
-            1,
-            id_floor,
-            Path::new("/srv/r3panel"),
-        )
+        .add_user(&new_user(name), "hash", 1, id_floor, Path::new("/home"))
         .unwrap()
 }
 
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 11);
-    assert_eq!(store.migrate().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.migrate().unwrap(), 12);
 }
 
 #[test]
@@ -51,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 11);
+    assert_eq!(store.migrate().unwrap(), 12);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -77,11 +71,11 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 11);
+    assert_eq!(store.migrate().unwrap(), 12);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
-    assert_eq!(user.root, "/srv/r3panel/shop");
+    assert_eq!(user.root, "/home/shop");
 }
 
 #[test]
@@ -102,13 +96,7 @@ fn duplicate_username_is_rejected() {
     let mut store = open("duplicate");
     add(&mut store, "shop", 30_000);
     let error = store
-        .add_user(
-            &new_user("shop"),
-            "hash",
-            2,
-            30_000,
-            Path::new("/srv/r3panel"),
-        )
+        .add_user(&new_user("shop"), "hash", 2, 30_000, Path::new("/home"))
         .unwrap_err();
     assert!(matches!(error, StoreError::DuplicateUsername(_)));
 }
@@ -119,13 +107,7 @@ fn invalid_usernames_are_rejected_by_the_database() {
     for name in ["Shop", "../etc", "a", "-shop"] {
         assert!(
             store
-                .add_user(
-                    &new_user(name),
-                    "hash",
-                    1,
-                    30_000,
-                    Path::new("/srv/r3panel")
-                )
+                .add_user(&new_user(name), "hash", 1, 30_000, Path::new("/home"))
                 .is_err(),
             "{name}"
         );
@@ -435,4 +417,88 @@ fn cron_jobs_are_scoped_and_updatable() {
     assert_eq!(updated.memory_mb, 256);
     assert!(store.remove_cron_job(user.id, job.id).unwrap());
     assert!(!store.remove_cron_job(user.id, job.id).unwrap());
+}
+
+#[test]
+fn database_password_secret_lifecycle_and_backup_metadata() {
+    use crate::secrets::{SealedSecret, SecretKey};
+
+    let mut store = open("db-secrets");
+    let user = add(&mut store, "shop", 30_000);
+    let first = SealedSecret {
+        nonce: "a".repeat(24),
+        ciphertext: "b".repeat(64),
+    };
+    let database = store
+        .add_user_database_with_secret(user.id, "shop_shopdb", Some(&first), 10)
+        .unwrap();
+    assert!(database.password_user);
+    assert_eq!(database.password_version, 1);
+    assert_eq!(
+        store.database_secret(database.id).unwrap().unwrap().sealed,
+        first
+    );
+
+    let second = SealedSecret {
+        nonce: "c".repeat(24),
+        ciphertext: "d".repeat(64),
+    };
+    let rotated = store
+        .rotate_database_password(user.id, database.id, &second, 20)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rotated.password_version, 2);
+    assert_eq!(rotated.password_rotated_at, Some(20));
+    assert_eq!(
+        store.database_secret(database.id).unwrap().unwrap().sealed,
+        second
+    );
+
+    let backup = store
+        .add_database_backup(
+            user.id,
+            database.id,
+            "nightly",
+            1024,
+            &"e".repeat(64),
+            "verified",
+            30,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(backup.label, "nightly");
+    assert_eq!(
+        store.database_backups(user.id, database.id).unwrap().len(),
+        1
+    );
+    assert!(!store
+        .remove_database_backup(user.id + 1, database.id, backup.id)
+        .unwrap());
+    assert!(store
+        .remove_database_backup(user.id, database.id, backup.id)
+        .unwrap());
+
+    let disabled = store
+        .disable_database_password(user.id, database.id)
+        .unwrap()
+        .unwrap();
+    assert!(!disabled.password_user);
+    assert_eq!(disabled.password_version, 0);
+    assert!(store.database_secret(database.id).unwrap().is_none());
+
+    // Deleting the database cascades any remaining backup metadata.
+    store
+        .add_database_backup(user.id, database.id, "extra", 1, "", "recorded", 40)
+        .unwrap();
+    assert!(store.remove_user_database(user.id, database.id).unwrap());
+    assert!(store
+        .database_backups(user.id, database.id)
+        .unwrap()
+        .is_empty());
+
+    // Key lifecycle is exercised separately so the store stays independent.
+    let dir = temp_db("db-secrets-key").parent().unwrap().to_path_buf();
+    let key = SecretKey::load_or_create(&dir).unwrap();
+    let sealed = key.seal("shop_shopdb", "secret-value").unwrap();
+    assert_eq!(key.open("shop_shopdb", &sealed).unwrap(), "secret-value");
 }

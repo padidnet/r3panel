@@ -28,6 +28,7 @@ fn fixture(name: &str) -> Fixture {
         quota_backend: "none".to_string(),
         ..config::Config::default()
     };
+    secrets::SecretKey::ensure(&config.state_dir).unwrap();
     let mut store = store::Store::open(&config.state_dir.join("state.db")).unwrap();
     store.migrate().unwrap();
     Fixture {
@@ -776,4 +777,66 @@ fn per_domain_php_versions_get_separate_pools_and_map_sockets() {
     assert!(map.contains("web.sock;"));
     assert!(map.contains("b.example.com unix:/"));
     assert!(map.contains("web-8.5.sock;"));
+}
+
+#[test]
+fn password_database_user_is_converged_rotated_disabled_and_redacted() {
+    let mut fixture = fixture("database-password");
+    let user = add(&mut fixture, hosting::State::Starting);
+    let key = secrets::SecretKey::load_or_create(&fixture.config.state_dir).unwrap();
+    let first_password = "a".repeat(64);
+    let first_sealed = key.seal("shop_db", &first_password).unwrap();
+    let database = fixture
+        .store
+        .add_user_database_with_secret(user.id, "shop_db", Some(&first_sealed), 1)
+        .unwrap();
+    assert!(database.password_user);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(runner.log.iter().any(|line| {
+        line.contains("CREATE USER IF NOT EXISTS 'r3panel_db_shop_db'@'localhost'")
+            && line.contains("IDENTIFIED BY '<redacted>'")
+    }));
+    assert!(runner.log.iter().any(|line| {
+        line.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
+    }));
+    assert!(!runner.log.iter().any(|line| line.contains(&first_password)));
+
+    let second_password = "b".repeat(64);
+    let second_sealed = key.seal("shop_db", &second_password).unwrap();
+    let rotated = fixture
+        .store
+        .rotate_database_password(user.id, database.id, &second_sealed, 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rotated.password_version, 2);
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(runner.log.iter().any(|line| {
+        line.contains("ALTER USER 'r3panel_db_shop_db'@'localhost'")
+            && line.contains("IDENTIFIED BY '<redacted>'")
+    }));
+    assert!(!runner
+        .log
+        .iter()
+        .any(|line| line.contains(&second_password)));
+
+    fixture
+        .store
+        .disable_database_password(user.id, database.id)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("DROP USER IF EXISTS 'r3panel_db_shop_db'@'localhost'")));
+    assert!(!runner
+        .log
+        .iter()
+        .any(|line| line.contains("DROP USER IF EXISTS 'shop'@'localhost'")));
 }

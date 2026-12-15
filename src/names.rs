@@ -76,6 +76,15 @@ pub fn database_user(username: &str) -> String {
     username.to_string()
 }
 
+/// Optional per-database password account derived from the full database name.
+///
+/// The `r3panel_db_` prefix cannot collide with a hosting username because
+/// usernames starting with `r3panel_` are reserved. MariaDB identifiers allow
+/// up to 80 characters: 11 + 64 = 75.
+pub fn database_password_user(database_name: &str) -> String {
+    format!("r3panel_db_{database_name}")
+}
+
 /// Always-on Dufs service unit: `r3panel-dufs@<username>.service`.
 pub fn dufs_service(username: &str) -> String {
     format!("{NAMESPACE}-dufs@{username}.service")
@@ -135,6 +144,8 @@ mod tests {
     fn unix_and_database_users_are_the_username() {
         assert_eq!(unix_user("shop"), "shop");
         assert_eq!(database_user("shop"), "shop");
+        assert_eq!(database_password_user("shop_db"), "r3panel_db_shop_db");
+        assert!(database_password_user(&format!("shop_{}", "a".repeat(59))).len() <= 80);
     }
 
     #[test]

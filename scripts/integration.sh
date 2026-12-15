@@ -200,7 +200,8 @@ api() {
 api POST "/v1/users/$SHOP_ID/domains" \
     '{"host":"'"$SITE_HOST"'","web_path":"sites/shop","php":"8.2"}' > /tmp/domain.json
 api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
-api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb"}' >/tmp/db.json
+api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb","password_user":true}' >/tmp/db.json
+DB_ID="$(python3 -c 'import json; print(json.load(open("/tmp/db.json"))["id"])')"
 api POST "/v1/users/$SHOP_ID/cron" \
     '{"schedule":"* * * * *","command":"echo cron-ok","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
 JOB_ID="$(python3 -c 'import json; print(json.load(open("/tmp/cron.json"))["id"])')"
@@ -210,6 +211,15 @@ wait_for "domain verified and routed" bash -c '
   python3 -c "import json,sys; d=json.load(sys.stdin); assert any(x[\"host\"] == \"'$SITE_HOST'\" and x[\"status\"] == \"verified\" for x in d)"'
 wait_for "nginx map includes site" grep -q "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map
 wait_for "database created by helper" bash -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null 2>&1"
+api GET "/v1/users/$SHOP_ID/databases/$DB_ID/password" >/tmp/db-password.json
+DB_PASSWORD_USER="$(python3 -c 'import json; print(json.load(open("/tmp/db-password.json"))["username"])')"
+DB_PASSWORD="$(python3 -c 'import json; print(json.load(open("/tmp/db-password.json"))["password"])')"
+export DB_ID DB_PASSWORD_USER DB_PASSWORD
+test "$DB_PASSWORD_USER" = "r3panel_db_shop_shopdb"
+test "${#DB_PASSWORD}" = 64
+wait_for "password database user created" bash -c '
+  MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    -e "USE shop_shopdb" >/dev/null 2>&1'
 wait_for "crontab installed" bash -c "crontab -u $SHOP_USER -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_USER/cron/$JOB_ID'"
 
 CUSTOM_WEB="/home/$SHOP_USER/sites/shop"
@@ -221,6 +231,30 @@ echo \$m->connect_error ? 'db-fail:' . \$m->connect_error : 'db-ok';
 PHP
 chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/index.php"
 chmod 0644 "$CUSTOM_WEB/index.php"
+
+log "database password rotation and backup metadata"
+api POST "/v1/users/$SHOP_ID/databases/$DB_ID/rotate" '{}' >/tmp/db-rotate.json
+DB_PASSWORD_2="$(python3 -c 'import json; print(json.load(open("/tmp/db-rotate.json"))["password"])')"
+export DB_PASSWORD_2
+test "$DB_PASSWORD_2" != "$DB_PASSWORD"
+test "$(python3 -c 'import json; print(json.load(open("/tmp/db-rotate.json"))["version"])')" = "2"
+wait_for "rotated password database user" bash -c '
+  MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    -e "SELECT 1" >/dev/null 2>&1'
+if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    -e "SELECT 1" >/dev/null 2>&1; then
+    echo "old database password still works after rotation" >&2
+    exit 1
+fi
+api POST "/v1/users/$SHOP_ID/databases/$DB_ID/backups" \
+    '{"label":"nightly","size_bytes":1234,"status":"verified"}' >/tmp/backup.json
+BACKUP_ID="$(python3 -c 'import json; print(json.load(open("/tmp/backup.json"))["id"])')"
+python3 -c 'import json; d=json.load(open("/tmp/backup.json")); assert d["label"] == "nightly" and d["status"] == "verified" and d["size_bytes"] == 1234'
+api GET "/v1/users/$SHOP_ID/databases/$DB_ID/backups" >/tmp/backups.json
+python3 -c 'import json; d=json.load(open("/tmp/backups.json")); assert len(d) == 1 and d[0]["label"] == "nightly"'
+api DELETE "/v1/users/$SHOP_ID/databases/$DB_ID/backups/$BACKUP_ID" >/tmp/backup-remove.json
+api GET "/v1/users/$SHOP_ID/databases/$DB_ID/backups" >/tmp/backups.json
+python3 -c 'import json; d=json.load(open("/tmp/backups.json")); assert len(d) == 0'
 
 log "nginx -> php8.2-fpm -> MariaDB unix_socket site request"
 wait_for "site executes PHP and DB" bash -c '
@@ -293,5 +327,7 @@ if crontab -u "$SHOP_USER" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
     exit 1
 fi
 $MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null
+MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    -e 'SELECT 1' >/dev/null
 
 log "integration checks passed"

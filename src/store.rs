@@ -2,17 +2,18 @@
 //!
 //! One writer, short transactions, foreign keys on. The database holds panel
 //! state only: hosting users, domains, databases, keys, cron jobs, sessions,
-//! audit and idempotency. It holds no application passwords.
+//! audit and idempotency. Database password secrets are stored encrypted; the
+//! key lives separately in `<state_dir>/secrets.key`.
 //!
-//! A hosting user is keyed by an immutable numeric id; usernames are changeable
-//! labels and are never used as a system key.
+//! The immutable username is the OS account/home/database-prefix key; the
+//! numeric id remains the internal uid/gid and relational key.
 
 use std::fmt;
 use std::path::Path;
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
-use crate::hosting;
+use crate::{hosting, secrets};
 
 #[cfg(test)]
 const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
@@ -26,7 +27,8 @@ const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
 const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
 const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
 const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
+const SCHEMA_VERSION: i64 = 12;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +110,48 @@ pub struct UserDatabase {
     pub state: String,
     /// When the database was requested.
     pub created_at: i64,
+    /// Whether the optional per-database password account is enabled.
+    pub password_user: bool,
+    /// Current secret version; zero when no password account exists.
+    pub password_version: u32,
+    /// When the password was last generated or rotated.
+    pub password_rotated_at: Option<i64>,
+}
+
+/// Sealed password secret and its metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSecret {
+    /// Encrypted password material.
+    pub sealed: secrets::SealedSecret,
+    /// Version incremented on rotation.
+    pub version: u32,
+    /// When the password account secret was created.
+    pub created_at: i64,
+    /// When the password was last rotated.
+    pub rotated_at: i64,
+}
+
+/// One recorded database backup metadata row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseBackup {
+    /// Immutable backup metadata id.
+    pub id: i64,
+    /// Database the backup belongs to.
+    pub database_id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// Human label.
+    pub label: String,
+    /// Backup size in bytes.
+    pub size_bytes: u64,
+    /// SHA-256 checksum when known, otherwise empty.
+    pub checksum_sha256: String,
+    /// `recorded`, `verified` or `failed`.
+    pub status: String,
+    /// When the metadata row was recorded.
+    pub created_at: i64,
+    /// When the recorded backup completed.
+    pub completed_at: Option<i64>,
 }
 
 /// One user SSH public key.
@@ -233,6 +277,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V9)?;
             self.conn.execute_batch(SCHEMA_V10)?;
             self.conn.execute_batch(SCHEMA_V11)?;
+            self.conn.execute_batch(SCHEMA_V12)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -273,6 +318,10 @@ impl Store {
         }
         if version == 10 {
             self.conn.execute_batch(SCHEMA_V11)?;
+            version = 11;
+        }
+        if version == 11 {
+            self.conn.execute_batch(SCHEMA_V12)?;
         }
         self.schema_version()
     }
@@ -596,8 +645,11 @@ impl Store {
     /// All databases for a user (including rows waiting to be dropped).
     pub fn user_databases(&self, user_id: i64) -> Result<Vec<UserDatabase>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, user_id, name, state, created_at
-               FROM databases WHERE user_id = ?1 ORDER BY id",
+            "SELECT d.id, d.user_id, d.name, d.state, d.created_at, d.password_user,
+                    COALESCE(s.version, 0), s.rotated_at
+               FROM databases d
+               LEFT JOIN database_secrets s ON s.database_id = d.id
+              WHERE d.user_id = ?1 ORDER BY d.id",
         )?;
         let rows = statement.query_map(params![user_id], row_to_database)?;
         let mut databases = Vec::new();
@@ -612,28 +664,44 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, user_id, name, state, created_at
-                   FROM databases WHERE id = ?1",
+                "SELECT d.id, d.user_id, d.name, d.state, d.created_at, d.password_user,
+                        COALESCE(s.version, 0), s.rotated_at
+                   FROM databases d
+                   LEFT JOIN database_secrets s ON s.database_id = d.id
+                  WHERE d.id = ?1",
                 params![id],
                 row_to_database,
             )
             .optional()?)
     }
 
-    /// Request a new custom-named database for a user.
+    /// Request a new custom-named database for a user without a password user.
     pub fn add_user_database(
         &mut self,
         user_id: i64,
         name: &str,
         now: i64,
     ) -> Result<UserDatabase, StoreError> {
+        self.add_user_database_with_secret(user_id, name, None, now)
+    }
+
+    /// Insert a database row and, optionally, its first sealed password secret.
+    pub fn add_user_database_with_secret(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        secret: Option<&secrets::SealedSecret>,
+        now: i64,
+    ) -> Result<UserDatabase, StoreError> {
         if self.user(user_id)?.is_none() {
             return Err(StoreError::NotFound(user_id));
         }
-        let inserted = self.conn.execute(
-            "INSERT INTO databases (user_id, name, state, created_at)
-             VALUES (?1, ?2, 'active', ?3)",
-            params![user_id, name, now],
+        let password_user = i64::from(secret.is_some());
+        let tx = self.conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO databases (user_id, name, state, password_user, created_at)
+             VALUES (?1, ?2, 'active', ?3, ?4)",
+            params![user_id, name, password_user, now],
         );
         match inserted {
             Ok(_) => {}
@@ -644,18 +712,131 @@ impl Store {
             }
             Err(error) => return Err(error.into()),
         }
-        let id: i64 = self.conn.query_row(
+        let id: i64 = tx.query_row(
             "SELECT id FROM databases WHERE name = ?1",
             params![name],
             |row| row.get(0),
         )?;
-        Ok(UserDatabase {
-            id,
-            user_id,
-            name: name.to_string(),
-            state: "active".to_string(),
-            created_at: now,
-        })
+        if let Some(secret) = secret {
+            tx.execute(
+                "INSERT INTO database_secrets
+                     (database_id, ciphertext, nonce, version, created_at, rotated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+                params![id, secret.ciphertext, secret.nonce, now],
+            )?;
+        }
+        tx.commit()?;
+        self.user_database(id)?.ok_or(StoreError::NotFound(user_id))
+    }
+
+    /// Read the sealed password secret for one database.
+    pub fn database_secret(&self, database_id: i64) -> Result<Option<DatabaseSecret>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ciphertext, nonce, version, created_at, rotated_at
+                   FROM database_secrets WHERE database_id = ?1",
+                params![database_id],
+                |row| {
+                    Ok(DatabaseSecret {
+                        sealed: secrets::SealedSecret {
+                            ciphertext: row.get(0)?,
+                            nonce: row.get(1)?,
+                        },
+                        version: row.get::<_, i64>(2)? as u32,
+                        created_at: row.get(3)?,
+                        rotated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Enable a database's password account with a new version-1 secret.
+    pub fn enable_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        secret: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE databases SET password_user = 1
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO database_secrets
+                 (database_id, ciphertext, nonce, version, created_at, rotated_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4)
+             ON CONFLICT(database_id) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 nonce = excluded.nonce,
+                 version = 1,
+                 created_at = excluded.created_at,
+                 rotated_at = excluded.rotated_at",
+            params![database_id, secret.ciphertext, secret.nonce, now],
+        )?;
+        tx.commit()?;
+        self.user_database(database_id)
+    }
+
+    /// Disable a database's password account and erase its stored secret.
+    pub fn disable_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE databases SET password_user = 0
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "DELETE FROM database_secrets WHERE database_id = ?1",
+            params![database_id],
+        )?;
+        tx.commit()?;
+        self.user_database(database_id)
+    }
+
+    /// Rotate a database's password secret, incrementing its version.
+    pub fn rotate_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        secret: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM databases
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active' AND password_user = 1",
+            params![database_id, user_id],
+            |row| row.get(0),
+        )?;
+        if owned == 0 {
+            return Ok(None);
+        }
+        let changed = tx.execute(
+            "UPDATE database_secrets
+                SET ciphertext = ?1, nonce = ?2, version = version + 1, rotated_at = ?3
+              WHERE database_id = ?4",
+            params![secret.ciphertext, secret.nonce, now, database_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        self.user_database(database_id)
     }
 
     /// Mark a database row for helper-driven deletion. Returns whether it was active.
@@ -690,6 +871,97 @@ impl Store {
         Ok(self
             .conn
             .execute("DELETE FROM databases WHERE user_id = ?1", params![user_id])?)
+    }
+
+    /// Record backup metadata for an active user database.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_database_backup(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        label: &str,
+        size_bytes: u64,
+        checksum_sha256: &str,
+        status: &str,
+        now: i64,
+    ) -> Result<Option<DatabaseBackup>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM databases
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+            |row| row.get(0),
+        )?;
+        if owned == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO database_backups
+                 (database_id, label, size_bytes, checksum_sha256, status,
+                  created_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![
+                database_id,
+                label,
+                size_bytes as i64,
+                checksum_sha256,
+                status,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(DatabaseBackup {
+            id,
+            database_id,
+            user_id,
+            label: label.to_string(),
+            size_bytes,
+            checksum_sha256: checksum_sha256.to_string(),
+            status: status.to_string(),
+            created_at: now,
+            completed_at: Some(now),
+        }))
+    }
+
+    /// All recorded backup metadata rows for one active user database.
+    pub fn database_backups(
+        &self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<Vec<DatabaseBackup>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT b.id, b.database_id, d.user_id, b.label, b.size_bytes,
+                    b.checksum_sha256, b.status, b.created_at, b.completed_at
+               FROM database_backups b
+               JOIN databases d ON d.id = b.database_id
+              WHERE b.database_id = ?1 AND d.user_id = ?2
+              ORDER BY b.id DESC",
+        )?;
+        let rows = statement.query_map(params![database_id, user_id], row_to_backup)?;
+        let mut backups = Vec::new();
+        for row in rows {
+            backups.push(row?);
+        }
+        Ok(backups)
+    }
+
+    /// Delete one backup metadata row owned by the user.
+    pub fn remove_database_backup(
+        &self,
+        user_id: i64,
+        database_id: i64,
+        backup_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM database_backups
+              WHERE id = ?1 AND database_id = ?2
+                AND database_id IN (
+                    SELECT id FROM databases WHERE id = ?2 AND user_id = ?3 AND state = 'active'
+                )",
+            params![backup_id, database_id, user_id],
+        )?;
+        Ok(changed == 1)
     }
 
     /// All SSH keys for a user, ordered by id.
@@ -915,6 +1187,23 @@ fn row_to_database(row: &Row<'_>) -> rusqlite::Result<UserDatabase> {
         name: row.get(2)?,
         state: row.get(3)?,
         created_at: row.get(4)?,
+        password_user: row.get::<_, i64>(5)? != 0,
+        password_version: row.get::<_, i64>(6)? as u32,
+        password_rotated_at: row.get(7)?,
+    })
+}
+
+fn row_to_backup(row: &Row<'_>) -> rusqlite::Result<DatabaseBackup> {
+    Ok(DatabaseBackup {
+        id: row.get(0)?,
+        database_id: row.get(1)?,
+        user_id: row.get(2)?,
+        label: row.get(3)?,
+        size_bytes: row.get::<_, i64>(4)? as u64,
+        checksum_sha256: row.get(5)?,
+        status: row.get(6)?,
+        created_at: row.get(7)?,
+        completed_at: row.get(8)?,
     })
 }
 

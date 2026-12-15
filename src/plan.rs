@@ -30,6 +30,23 @@ pub fn database_create_sql(username: &str, name: &str, charset: &str, collation:
     )
 }
 
+/// SQL that creates/updates a per-database password account and grants one DB.
+pub fn database_password_upsert_sql(database_name: &str, password: &str) -> String {
+    let account = names::database_password_user(database_name);
+    let escaped = password.replace('\\', "\\\\").replace('\'', "''");
+    format!(
+        "CREATE USER IF NOT EXISTS '{account}'@'localhost' IDENTIFIED BY '{escaped}';\n\
+         ALTER USER '{account}'@'localhost' IDENTIFIED BY '{escaped}';\n\
+         GRANT ALL PRIVILEGES ON `{database_name}`.* TO '{account}'@'localhost';\n"
+    )
+}
+
+/// SQL that removes a per-database password account.
+pub fn database_password_drop_sql(database_name: &str) -> String {
+    let account = names::database_password_user(database_name);
+    format!("DROP USER IF EXISTS '{account}'@'localhost';\n")
+}
+
 /// SQL that drops one database.
 pub fn database_drop_sql(name: &str) -> String {
     format!("DROP DATABASE IF EXISTS `{name}`;\n")
@@ -246,6 +263,18 @@ mod tests {
         assert!(sql.contains("CREATE DATABASE IF NOT EXISTS `shop_db`"));
         assert!(sql.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'shop'@'localhost'"));
         assert!(!sql.contains("ALL PRIVILEGES ON *.*"));
+    }
+
+    #[test]
+    fn password_user_sql_uses_prefixed_account_and_escapes_password() {
+        let sql = database_password_upsert_sql("shop_db", "s3cr'et");
+        assert!(sql.contains("CREATE USER IF NOT EXISTS 'r3panel_db_shop_db'@'localhost'"));
+        assert!(sql.contains("IDENTIFIED BY 's3cr''et'"));
+        assert!(
+            sql.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
+        );
+        assert!(database_password_drop_sql("shop_db")
+            .contains("DROP USER IF EXISTS 'r3panel_db_shop_db'@'localhost'"));
     }
 
     #[test]

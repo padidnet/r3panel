@@ -515,9 +515,11 @@ databases used separate `users` and `tenants` tables; because one old panel logi
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
 recreate hosting users/data. Schema v10 added per-domain PHP versions and cron job timeout/memory/log fields.
-Schema v11 makes the immutable username the OS account/home/DB prefix key
+Schema v11 made the immutable username the OS account/home/DB prefix key
 (`/home/<username>`, `<username>_<suffix>` databases, PHP version list from
-`php_versions`); upgrading older RC data requires recreating/migrating accounts.
+`php_versions`). Schema v12 adds optional per-database password users with
+encrypted secret storage/rotation and database backup metadata. Upgrading older
+RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -697,8 +699,25 @@ with a letter/digit; the stored name is `<username>_<suffix>` (for example
 `shop_shopdb`), globally unique, and capped at 64 bytes. The helper creates the
 MariaDB database and grants it to the user's single `<username>@localhost`
 unix_socket account; deletion marks the row and the helper drops the database,
-clears database grants and re-grants the user's remaining active databases. No
-database passwords are stored or exposed in this phase.
+clears database grants and re-grants the user's remaining active databases.
+
+Pass `password_user: true` (CLI `--password-user`) or
+`PATCH /v1/users/{user_id}/databases/{database_id}` with
+`{"password_user":true}` to enable one optional password account named
+`r3panel_db_<database>@localhost` for applications that need password auth.
+`GET /v1/users/{user_id}/databases/{database_id}/password` reveals the generated
+64-character password (authorized owner/root only; audited);
+`POST .../rotate` returns fresh credentials and bumps the secret version, and
+`PATCH ... {"password_user":false}` drops the account and erases the secret.
+Secrets are staged as ChaCha20-Poly1305 ciphertext in SQLite using the separate
+`<state_dir>/secrets.key` (`0600`, created by `r3panel init`), so state.db copies
+do not carry plaintext passwords.
+
+Backup automation can record metadata per active database: `POST/GET
+/v1/users/{user_id}/databases/{database_id}/backups` with `{label, size_bytes?,
+checksum_sha256?, status?}` and `DELETE .../backups/{backup_id}` (CLI:
+`database backup-add|backups|backup-remove`). The panel stores and lists metadata;
+moving backup files remains external.
 
 ## 14. Crontabs
 

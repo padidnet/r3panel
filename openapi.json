@@ -8,7 +8,7 @@
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 11,
+  "x-r3panel-schema-version": 12,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -814,6 +814,53 @@
             "$ref": "#/components/responses/NotFound"
           }
         }
+      },
+      "patch": {
+        "operationId": "updateUserDatabase",
+        "summary": "Enable or disable the optional per-database password user",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserDatabase"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDatabase"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
       }
     },
     "/v1/users/{user_id}/cron": {
@@ -1249,6 +1296,246 @@
           }
         }
       }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/password": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "get": {
+        "operationId": "getUserDatabasePassword",
+        "summary": "Reveal the generated password for an enabled database password user",
+        "responses": {
+          "200": {
+            "description": "Credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseCredentials"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "Conflict": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/rotate": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "post": {
+        "operationId": "rotateUserDatabasePassword",
+        "summary": "Rotate the database password and return the new credentials once",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseCredentials"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "Conflict": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/backups": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "get": {
+        "operationId": "listDatabaseBackups",
+        "summary": "List recorded backup metadata for a user database",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DatabaseBackup"
+                  }
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addDatabaseBackup",
+        "summary": "Record backup metadata for a user database",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDatabaseBackup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseBackup"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/backups/{backup_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        },
+        {
+          "$ref": "#/components/parameters/BackupId"
+        }
+      ],
+      "delete": {
+        "operationId": "removeDatabaseBackup",
+        "summary": "Remove one backup metadata record",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1327,6 +1614,15 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[!-~]+$"
+        }
+      },
+      "BackupId": {
+        "name": "backup_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -1825,7 +2121,10 @@
           "user_id",
           "name",
           "state",
-          "created_at"
+          "created_at",
+          "password_user",
+          "password_version",
+          "password_rotated_at"
         ],
         "properties": {
           "id": {
@@ -1842,6 +2141,17 @@
           },
           "created_at": {
             "type": "integer"
+          },
+          "password_user": {
+            "type": "boolean"
+          },
+          "password_version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "password_rotated_at": {
+            "type": "integer",
+            "nullable": true
           }
         }
       },
@@ -1856,6 +2166,10 @@
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9_]{0,63}$",
             "description": "Database suffix; stored as <username>_<suffix>."
+          },
+          "password_user": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -1997,6 +2311,122 @@
           },
           "ip": {
             "$ref": "#/components/schemas/ThrottleCounters"
+          }
+        }
+      },
+      "UpdateUserDatabase": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "password_user"
+        ],
+        "properties": {
+          "password_user": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DatabaseCredentials": {
+        "type": "object",
+        "required": [
+          "username",
+          "password",
+          "version",
+          "rotated_at"
+        ],
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rotated_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "CreateDatabaseBackup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checksum_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{64})?$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "recorded",
+              "verified",
+              "failed"
+            ]
+          }
+        }
+      },
+      "DatabaseBackup": {
+        "type": "object",
+        "required": [
+          "id",
+          "database_id",
+          "user_id",
+          "label",
+          "size_bytes",
+          "checksum_sha256",
+          "status",
+          "created_at",
+          "completed_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "database_id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checksum_sha256": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "recorded",
+              "verified",
+              "failed"
+            ]
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "completed_at": {
+            "type": "integer",
+            "nullable": true
           }
         }
       }

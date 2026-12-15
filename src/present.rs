@@ -48,6 +48,34 @@ pub fn user_database(database: &store::UserDatabase) -> Value {
         "name": database.name,
         "state": database.state,
         "created_at": database.created_at,
+        "password_user": database.password_user,
+        "password_version": database.password_version,
+        "password_rotated_at": database.password_rotated_at,
+    })
+}
+
+/// Revealed per-database password credentials.
+pub fn database_credentials(credentials: &crate::databases::DatabaseCredentials) -> Value {
+    json!({
+        "username": credentials.username,
+        "password": credentials.password,
+        "version": credentials.version,
+        "rotated_at": credentials.rotated_at,
+    })
+}
+
+/// One recorded database backup metadata row.
+pub fn database_backup(backup: &store::DatabaseBackup) -> Value {
+    json!({
+        "id": backup.id,
+        "database_id": backup.database_id,
+        "user_id": backup.user_id,
+        "label": backup.label,
+        "size_bytes": backup.size_bytes,
+        "checksum_sha256": backup.checksum_sha256,
+        "status": backup.status,
+        "created_at": backup.created_at,
+        "completed_at": backup.completed_at,
     })
 }
 
@@ -90,7 +118,7 @@ mod tests {
             display_name: "Shop".to_string(),
             role: "user".to_string(),
             disabled: false,
-            root: "/srv/r3panel/30000".to_string(),
+            root: "/home/shop".to_string(),
             php: "8.2".to_string(),
             state: "running".to_string(),
             quota_mb: 2048,
@@ -106,7 +134,7 @@ mod tests {
         assert_eq!(value["id"], json!(30_000));
         assert_eq!(value["unix_user"], json!("shop"));
         assert_eq!(value["database_user"], json!("shop"));
-        assert_eq!(value["root"], json!("/srv/r3panel/30000"));
+        assert_eq!(value["root"], json!("/home/shop"));
         assert_eq!(value["state"], json!("running"));
     }
 
@@ -144,11 +172,29 @@ mod tests {
         let database = user_database(&store::UserDatabase {
             id: 3,
             user_id: 30_000,
-            name: "shop".to_string(),
+            name: "shop_shopdb".to_string(),
             state: "active".to_string(),
             created_at: 12,
+            password_user: true,
+            password_version: 2,
+            password_rotated_at: Some(20),
         });
-        assert_eq!(database["name"], json!("shop"));
+        assert_eq!(database["name"], json!("shop_shopdb"));
+        assert_eq!(database["password_user"], json!(true));
+        assert_eq!(database["password_version"], json!(2));
+        let backup = database_backup(&store::DatabaseBackup {
+            id: 9,
+            database_id: 3,
+            user_id: 30_000,
+            label: "nightly".to_string(),
+            size_bytes: 4096,
+            checksum_sha256: "a".repeat(64),
+            status: "verified".to_string(),
+            created_at: 30,
+            completed_at: Some(31),
+        });
+        assert_eq!(backup["label"], json!("nightly"));
+        assert_eq!(backup["size_bytes"], json!(4096));
         let job = cron_job(&store::CronJob {
             id: 5,
             user_id: 30_000,

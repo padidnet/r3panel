@@ -179,8 +179,26 @@ impl App {
             }
             ("GET", ["v1", "users", id, "databases"]) => self.list_user_databases(request, id),
             ("POST", ["v1", "users", id, "databases"]) => self.add_user_database(request, id),
+            ("PATCH", ["v1", "users", id, "databases", database_id]) => {
+                self.update_user_database(request, id, database_id)
+            }
             ("DELETE", ["v1", "users", id, "databases", database_id]) => {
                 self.remove_user_database(request, id, database_id)
+            }
+            ("GET", ["v1", "users", id, "databases", database_id, "password"]) => {
+                self.get_user_database_password(request, id, database_id)
+            }
+            ("POST", ["v1", "users", id, "databases", database_id, "rotate"]) => {
+                self.rotate_user_database_password(request, id, database_id)
+            }
+            ("GET", ["v1", "users", id, "databases", database_id, "backups"]) => {
+                self.list_database_backups(request, id, database_id)
+            }
+            ("POST", ["v1", "users", id, "databases", database_id, "backups"]) => {
+                self.add_database_backup(request, id, database_id)
+            }
+            ("DELETE", ["v1", "users", id, "databases", database_id, "backups", backup_id]) => {
+                self.remove_database_backup(request, id, database_id, backup_id)
             }
             ("GET", ["v1", "users", id, "cron"]) => self.list_cron_jobs(request, id),
             ("POST", ["v1", "users", id, "cron"]) => self.add_cron_job(request, id),
@@ -568,10 +586,16 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Store(error) => map_store(error),
         control::ControlError::Accounts(error) => ApiError::internal(error),
         control::ControlError::Io(error) => ApiError::internal(error),
+        control::ControlError::Secret(error) => ApiError::internal(error),
+        control::ControlError::MissingSecret(_) => ApiError::internal("database secret is missing"),
+        control::ControlError::DatabasePasswordDisabled(_) => {
+            ApiError::new(409, "conflict", "database password user is not enabled")
+        }
         control::ControlError::MissingUser(_)
         | control::ControlError::MissingDomain(_)
         | control::ControlError::MissingKey(_)
         | control::ControlError::MissingDatabase(_)
+        | control::ControlError::MissingBackup(_)
         | control::ControlError::MissingCron(_) => ApiError::not_found(),
     }
 }

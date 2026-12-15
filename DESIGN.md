@@ -357,9 +357,14 @@ GRANT ALL PRIVILEGES ON `shop_shopdb`.* TO 'shop'@'localhost';
 ```
 
 The kernel uid is the credential: nothing to store, rotate or leak, and another
-user cannot use the account even if it knows the name. An application that
-requires TCP can opt into a generated password account written only to its
-`.env` (`0600`), logged as an exception. The provisioning account is
+user cannot use the account even if it knows the name. Each database can also
+opt into one password-authenticated account named `r3panel_db_<database>` at
+`localhost` (`r3panel_db_` cannot collide with a hosting username because
+`r3panel_` is reserved). The panel generates a 64-character secret, stores only
+a ChaCha20-Poly1305 ciphertext + nonce bound to the database name in SQLite,
+and keeps the 256-bit key in `<state_dir>/secrets.key` (mode `0600`). Rotation
+increments the secret version and converges MariaDB with `ALTER USER`; secrets
+are never logged or included in database listings. The provisioning account is
 `root@localhost` over the socket and is used only by `r3panel-helper`.
 
 ## Defaults and user options
@@ -382,8 +387,10 @@ outside the user boundary is not.
 
 Backups are user-run, not a privileged panel feature. A user-owned systemd
 unit dumps its database over its own `unix_socket` account and archives its tree
-as its own uid, writing to `/var/backups/r3panel/<username>`. The panel schedules and
-reports it; `r3panel-helper` is not involved, and restoring needs no root either.
+as its own uid, writing to `/var/backups/r3panel/<username>`. The panel can
+record and list backup metadata (`database_backups`: label, size, SHA-256,
+status, timestamps) through the API/CLI for external backup automation; the
+helper does not move backup files, and restoring needs no root either.
 
 ## Resource isolation
 

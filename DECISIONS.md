@@ -360,6 +360,21 @@ namespace expectation), one MariaDB account per database (unix_socket identity
 is the uid), storing passwords. Phase 2 adds optional per-database password
 users on top of this baseline.
 
+## ADR-046 — Optional per-database password users and metadata
+
+Each database may opt into one MariaDB password account named
+`r3panel_db_<database>@localhost`; the existing `<username>@localhost`
+unix_socket account remains the default and Adminer identity. The panel
+generates 32 random bytes as hex, seals the secret with ChaCha20-Poly1305 using
+`<state_dir>/secrets.key` (`0600`) and stores only ciphertext, nonce, version
+and timestamps in SQLite. Rotation replaces the ciphertext, bumps the version
+and re-converges MariaDB; disabling drops the account and erases the secret.
+The helper logs SQL with the password redacted. Backup metadata (label, size,
+checksum, status, timestamps) is recorded/listed/removed via API/CLI; file
+movement stays external. Rejected: storing plaintext passwords in SQLite,
+reusing the unix_socket account for password auth, per-database server-wide
+grants, or making the panel a privileged backup mover.
+
 ## ADR-044 — Real per-user crontabs through the cron daemon
 
 Cron jobs are stored in SQLite and rendered by the helper into the user's

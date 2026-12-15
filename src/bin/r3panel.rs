@@ -9,7 +9,7 @@
 use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
-use r3panel::{config, control, domains, hosting, present, store};
+use r3panel::{config, control, domains, hosting, present, secrets, store};
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -42,8 +42,10 @@ Commands:
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
   key list|add|remove <user-id> ... manage a user's SSH public keys
-  database list|add|remove <user-id> ...
-                                  manage custom-named MariaDB databases
+  database list|add|remove|enable-password|disable-password|rotate|password ...
+                                  manage prefixed MariaDB databases and optional password users
+  database backups|backup-add|backup-remove <user-id> <db-id> ...
+                                  manage recorded database backup metadata
   cron list|add|remove|enable|disable <user-id> ...
                                   manage the user's crontab entries
 
@@ -143,6 +145,7 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         created,
         normalized,
     ));
+    secrets::SecretKey::ensure(&config.state_dir)?;
     // Tenants traverse the runtime root to reach their cron wrapper; each
     // tenant directory inside it stays 0750.
     let (created, normalized) = create_directory(&config.run_dir, 0o751)?;
@@ -773,7 +776,14 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     .collect::<Vec<_>>()));
             } else {
                 for database in databases {
-                    println!("{} {} {}", database.id, database.user_id, database.name);
+                    println!(
+                        "{} {} {} password_user={} version={}",
+                        database.id,
+                        database.user_id,
+                        database.name,
+                        database.password_user,
+                        database.password_version
+                    );
                 }
             }
             Ok(())
@@ -781,14 +791,31 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("add") => {
             let id = parse_id(args.get(1).ok_or("database add needs a user id")?)?;
             let name = args.get(2).ok_or("database add needs a name")?;
-            let database =
-                control::add_user_database(&mut store, &config, id, name, None, now()?)?;
+            let mut password_user = false;
+            for arg in args.iter().skip(3) {
+                match arg.as_str() {
+                    "--password-user" => password_user = true,
+                    other => return Err(format!("unknown database add option `{other}`").into()),
+                }
+            }
+            let database = control::add_user_database(
+                &mut store,
+                &config,
+                id,
+                name,
+                password_user,
+                None,
+                now()?,
+            )?;
             if json {
                 print_json(present::user_database(&database));
             } else {
                 println!(
-                    "database {} user={} name={}",
-                    database.id, database.user_id, database.name
+                    "database {} user={} name={} password_user={}",
+                    database.id,
+                    database.user_id,
+                    database.name,
+                    database.password_user
                 );
             }
             Ok(())
@@ -811,7 +838,204 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: database list <user-id> | database add <user-id> <name> | database remove <user-id> <db-id>".into()),
+        Some("enable-password") | Some("disable-password") => {
+            let enabled = args[0] == "enable-password";
+            let id = parse_id(args.get(1).ok_or("database password option needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database password option needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            if database_id <= 0 {
+                return Err("database id must be positive".into());
+            }
+            let database = control::set_database_password_user(
+                &mut store,
+                &config,
+                id,
+                database_id,
+                enabled,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::user_database(&database));
+            } else {
+                println!(
+                    "database {} {} password_user={}",
+                    database.id, database.name, database.password_user
+                );
+            }
+            Ok(())
+        }
+        Some("rotate") => {
+            let id = parse_id(args.get(1).ok_or("database rotate needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database rotate needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            let credentials = control::rotate_database_password(
+                &mut store,
+                &config,
+                id,
+                database_id,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::database_credentials(&credentials));
+            } else {
+                println!(
+                    "database {database_id} username={} password={} version={}",
+                    credentials.username, credentials.password, credentials.version
+                );
+            }
+            Ok(())
+        }
+        Some("password") => {
+            let id = parse_id(args.get(1).ok_or("database password needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database password needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            let credentials = control::reveal_database_password(
+                &mut store,
+                &config,
+                id,
+                database_id,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::database_credentials(&credentials));
+            } else {
+                println!(
+                    "database {database_id} username={} password={} version={}",
+                    credentials.username, credentials.password, credentials.version
+                );
+            }
+            Ok(())
+        }
+        Some("backups") => {
+            let id = parse_id(args.get(1).ok_or("database backups needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database backups needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            let backups = control::list_database_backups(&store, id, database_id)?;
+            if json {
+                print_json(json!(backups
+                    .iter()
+                    .map(present::database_backup)
+                    .collect::<Vec<_>>()));
+            } else {
+                for backup in backups {
+                    println!(
+                        "{} {} label='{}' status={} size={} sha256={} created_at={}",
+                        backup.id,
+                        backup.database_id,
+                        backup.label,
+                        backup.status,
+                        backup.size_bytes,
+                        backup.checksum_sha256,
+                        backup.created_at
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("backup-add") => {
+            let id = parse_id(args.get(1).ok_or("database backup-add needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database backup-add needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            let label = args.get(3).ok_or("database backup-add needs a label")?;
+            let mut size_bytes = 0u64;
+            let mut checksum = None;
+            let mut status = None;
+            let mut index = 4;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--size-bytes" => {
+                        size_bytes = args
+                            .get(index + 1)
+                            .ok_or("--size-bytes needs a value")?
+                            .parse()?;
+                        index += 2;
+                    }
+                    "--sha256" => {
+                        checksum = Some(
+                            args.get(index + 1)
+                                .ok_or("--sha256 needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    "--status" => {
+                        status = Some(
+                            args.get(index + 1)
+                                .ok_or("--status needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown backup-add option `{other}`").into()),
+                }
+            }
+            let backup = control::add_database_backup(
+                &mut store,
+                id,
+                database_id,
+                label,
+                size_bytes,
+                checksum,
+                status,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::database_backup(&backup));
+            } else {
+                println!(
+                    "backup {} database={} label='{}' status={}",
+                    backup.id, backup.database_id, backup.label, backup.status
+                );
+            }
+            Ok(())
+        }
+        Some("backup-remove") => {
+            let id = parse_id(args.get(1).ok_or("database backup-remove needs a user id")?)?;
+            let database_id: i64 = args
+                .get(2)
+                .ok_or("database backup-remove needs a database id")?
+                .parse()
+                .map_err(|_| "database id must be a number")?;
+            let backup_id: i64 = args
+                .get(3)
+                .ok_or("database backup-remove needs a backup id")?
+                .parse()
+                .map_err(|_| "backup id must be a number")?;
+            control::remove_database_backup(
+                &mut store,
+                id,
+                database_id,
+                backup_id,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(json!({ "id": backup_id, "removed": true }));
+            } else {
+                println!("backup {backup_id} removed");
+            }
+            Ok(())
+        }
+        _ => Err("usage: database list <user-id> | add <user-id> <name> [--password-user] | remove <user-id> <db-id> | enable-password|disable-password|rotate|password <user-id> <db-id> | backups|backup-add|backup-remove <user-id> <db-id> ...".into()),
     }
 }
 

@@ -21,6 +21,12 @@ pub enum DatabaseError {
     Invalid,
     /// Name is reserved for the server or panel.
     Reserved,
+    /// Backup label is empty, too long or contains control characters.
+    BackupLabel,
+    /// Backup checksum is not a lowercase SHA-256 hex digest.
+    BackupChecksum,
+    /// Backup status is not `recorded`, `verified` or `failed`.
+    BackupStatus,
 }
 
 impl fmt::Display for DatabaseError {
@@ -33,6 +39,15 @@ impl fmt::Display for DatabaseError {
                 "database name must use lowercase letters, digits and `_`, starting with a letter or digit"
             ),
             Self::Reserved => write!(f, "database name is reserved"),
+            Self::BackupLabel => {
+                write!(f, "backup label must be 1-64 printable characters")
+            }
+            Self::BackupChecksum => {
+                write!(f, "backup checksum must be 64 lowercase hex characters")
+            }
+            Self::BackupStatus => {
+                write!(f, "backup status must be recorded, verified or failed")
+            }
         }
     }
 }
@@ -76,6 +91,49 @@ pub fn validate_stored_name(username: &str, name: &str) -> Result<String, Databa
     validate_name(username, suffix)
 }
 
+/// Validate a recorded backup label.
+pub fn validate_backup_label(value: &str) -> Result<String, DatabaseError> {
+    let label = value.trim();
+    if label.is_empty() || label.len() > 64 || label.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+    {
+        return Err(DatabaseError::BackupLabel);
+    }
+    Ok(label.to_string())
+}
+
+/// Validate an optional backup SHA-256 digest (`""` means unknown).
+pub fn validate_backup_checksum(value: &str) -> Result<String, DatabaseError> {
+    let checksum = value.trim().to_ascii_lowercase();
+    if checksum.is_empty() {
+        return Ok(checksum);
+    }
+    if checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(DatabaseError::BackupChecksum);
+    }
+    Ok(checksum)
+}
+
+/// Validate a recorded backup status.
+pub fn validate_backup_status(value: &str) -> Result<String, DatabaseError> {
+    match value.trim() {
+        "recorded" | "verified" | "failed" => Ok(value.trim().to_string()),
+        _ => Err(DatabaseError::BackupStatus),
+    }
+}
+
+/// Revealed password-user credentials, returned only to an authorized caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseCredentials {
+    /// MariaDB password account name.
+    pub username: String,
+    /// Plaintext generated password.
+    pub password: String,
+    /// Secret version (increments on rotation).
+    pub version: u32,
+    /// When the secret was last generated or rotated.
+    pub rotated_at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +143,22 @@ mod tests {
         for name in ["shop", "blog_db", "app2", "a"] {
             assert_eq!(validate_name("acct", name).unwrap(), format!("acct_{name}"));
         }
+    }
+
+    #[test]
+    fn validates_backup_metadata_fields() {
+        assert_eq!(validate_backup_label(" nightly ").unwrap(), "nightly");
+        assert!(validate_backup_label("").is_err());
+        assert!(validate_backup_label("bad\nlabel").is_err());
+        assert!(validate_backup_label(&"x".repeat(65)).is_err());
+        assert_eq!(validate_backup_checksum("").unwrap(), "");
+        assert_eq!(
+            validate_backup_checksum(&"A".repeat(64)).unwrap(),
+            "a".repeat(64)
+        );
+        assert!(validate_backup_checksum("abc").is_err());
+        assert_eq!(validate_backup_status("verified").unwrap(), "verified");
+        assert!(validate_backup_status("running").is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::fmt;
 use std::io;
 
 use crate::{
-    accounts, config, cron, databases, domains, hosting, keys, queue, quota, store, token,
+    accounts, config, cron, databases, domains, hosting, keys, queue, quota, secrets, store, token,
 };
 
 /// User lifecycle operation.
@@ -69,6 +69,14 @@ pub enum ControlError {
     MissingKey(i64),
     /// Database disappeared.
     MissingDatabase(i64),
+    /// Database backup metadata disappeared.
+    MissingBackup(i64),
+    /// The database password user is not enabled.
+    DatabasePasswordDisabled(i64),
+    /// The database password secret is missing.
+    MissingSecret(i64),
+    /// Secret storage failed.
+    Secret(secrets::SecretError),
     /// Cron job disappeared.
     MissingCron(i64),
 }
@@ -89,6 +97,12 @@ impl fmt::Display for ControlError {
             Self::MissingDomain(host) => write!(f, "domain {host} does not exist"),
             Self::MissingKey(id) => write!(f, "key {id} does not exist"),
             Self::MissingDatabase(id) => write!(f, "database {id} does not exist"),
+            Self::MissingBackup(id) => write!(f, "database backup {id} does not exist"),
+            Self::DatabasePasswordDisabled(id) => {
+                write!(f, "database {id} password user is not enabled")
+            }
+            Self::MissingSecret(id) => write!(f, "database {id} secret is missing"),
+            Self::Secret(error) => write!(f, "{error}"),
             Self::MissingCron(id) => write!(f, "cron job {id} does not exist"),
         }
     }
@@ -147,6 +161,12 @@ impl From<accounts::AccountError> for ControlError {
 impl From<io::Error> for ControlError {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<secrets::SecretError> for ControlError {
+    fn from(error: secrets::SecretError) -> Self {
+        Self::Secret(error)
     }
 }
 
@@ -412,6 +432,7 @@ pub fn add_user_database(
     config: &config::Config,
     user_id: i64,
     name: &str,
+    password_user: bool,
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::UserDatabase, ControlError> {
@@ -420,7 +441,12 @@ pub fn add_user_database(
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
     let name = databases::validate_name(&owner.username, name)?;
-    let database = store.add_user_database(user_id, &name, now)?;
+    let sealed = if password_user {
+        Some(new_database_secret(config, &name)?.0)
+    } else {
+        None
+    };
+    let database = store.add_user_database_with_secret(user_id, &name, sealed.as_ref(), now)?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(
         store,
@@ -453,6 +479,216 @@ pub fn delete_user_database(
         user_id,
         "database.delete",
         &database_id.to_string(),
+        now,
+    )?;
+    Ok(())
+}
+
+fn owned_active_database(
+    store: &store::Store,
+    user_id: i64,
+    database_id: i64,
+) -> Result<store::UserDatabase, ControlError> {
+    hosting::validate_id(user_id)?;
+    let database = store
+        .user_database(database_id)?
+        .ok_or(ControlError::MissingDatabase(database_id))?;
+    if database.user_id != user_id || database.state != "active" {
+        return Err(ControlError::MissingDatabase(database_id));
+    }
+    Ok(database)
+}
+
+fn new_database_secret(
+    config: &config::Config,
+    database_name: &str,
+) -> Result<(secrets::SealedSecret, String), ControlError> {
+    let password = token::random_hex(32)?;
+    let key = secrets::SecretKey::load_or_create(&config.state_dir)?;
+    let sealed = key.seal(database_name, &password)?;
+    Ok((sealed, password))
+}
+
+/// Enable or disable a database's optional password account.
+pub fn set_database_password_user(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    database_id: i64,
+    enabled: bool,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::UserDatabase, ControlError> {
+    let database = owned_active_database(store, user_id, database_id)?;
+    if using_password_user(&database) == enabled {
+        return Ok(database);
+    }
+    let updated = if enabled {
+        let (sealed, _) = new_database_secret(config, &database.name)?;
+        store
+            .enable_database_password(user_id, database_id, &sealed, now)?
+            .ok_or(ControlError::MissingDatabase(database_id))?
+    } else {
+        store
+            .disable_database_password(user_id, database_id)?
+            .ok_or(ControlError::MissingDatabase(database_id))?
+    };
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        if enabled {
+            "database.password.enable"
+        } else {
+            "database.password.disable"
+        },
+        &database.name,
+        now,
+    )?;
+    Ok(updated)
+}
+
+fn using_password_user(database: &store::UserDatabase) -> bool {
+    database.password_user
+}
+
+/// Generate a new password, increment the secret version and queue convergence.
+pub fn rotate_database_password(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    database_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<databases::DatabaseCredentials, ControlError> {
+    let database = owned_active_database(store, user_id, database_id)?;
+    if !using_password_user(&database) {
+        return Err(ControlError::DatabasePasswordDisabled(database_id));
+    }
+    let (sealed, password) = new_database_secret(config, &database.name)?;
+    let updated = store
+        .rotate_database_password(user_id, database_id, &sealed, now)?
+        .ok_or(ControlError::MissingSecret(database_id))?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "database.password.rotate",
+        &format!("{} v{}", updated.name, updated.password_version),
+        now,
+    )?;
+    Ok(databases::DatabaseCredentials {
+        username: crate::names::database_password_user(&updated.name),
+        password,
+        version: updated.password_version,
+        rotated_at: updated.password_rotated_at.unwrap_or(now),
+    })
+}
+
+/// Decrypt and return one database's current password credentials.
+pub fn reveal_database_password(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    database_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<databases::DatabaseCredentials, ControlError> {
+    let database = owned_active_database(store, user_id, database_id)?;
+    if !using_password_user(&database) {
+        return Err(ControlError::DatabasePasswordDisabled(database_id));
+    }
+    let secret = store
+        .database_secret(database_id)?
+        .ok_or(ControlError::MissingSecret(database_id))?;
+    let key = secrets::SecretKey::load(&config.state_dir)?;
+    let password = key.open(&database.name, &secret.sealed)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "database.password.reveal",
+        &format!("{} v{}", database.name, secret.version),
+        now,
+    )?;
+    Ok(databases::DatabaseCredentials {
+        username: crate::names::database_password_user(&database.name),
+        password,
+        version: secret.version,
+        rotated_at: secret.rotated_at,
+    })
+}
+
+/// Record metadata for a database backup created outside the panel.
+#[allow(clippy::too_many_arguments)]
+pub fn add_database_backup(
+    store: &mut store::Store,
+    user_id: i64,
+    database_id: i64,
+    label: &str,
+    size_bytes: u64,
+    checksum_sha256: Option<&str>,
+    status: Option<&str>,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::DatabaseBackup, ControlError> {
+    let database = owned_active_database(store, user_id, database_id)?;
+    let label = databases::validate_backup_label(label)?;
+    let checksum = databases::validate_backup_checksum(checksum_sha256.unwrap_or(""))?;
+    let status = databases::validate_backup_status(status.unwrap_or("recorded"))?;
+    let backup = store
+        .add_database_backup(
+            user_id,
+            database_id,
+            &label,
+            size_bytes,
+            &checksum,
+            &status,
+            now,
+        )?
+        .ok_or(ControlError::MissingDatabase(database_id))?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "database.backup.record",
+        &format!("{} backup {} {}", database.name, backup.id, backup.label),
+        now,
+    )?;
+    Ok(backup)
+}
+
+/// List recorded backup metadata for one active database.
+pub fn list_database_backups(
+    store: &store::Store,
+    user_id: i64,
+    database_id: i64,
+) -> Result<Vec<store::DatabaseBackup>, ControlError> {
+    let _database = owned_active_database(store, user_id, database_id)?;
+    Ok(store.database_backups(user_id, database_id)?)
+}
+
+/// Remove one backup metadata row.
+pub fn remove_database_backup(
+    store: &mut store::Store,
+    user_id: i64,
+    database_id: i64,
+    backup_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    let database = owned_active_database(store, user_id, database_id)?;
+    if !store.remove_database_backup(user_id, database_id, backup_id)? {
+        return Err(ControlError::MissingBackup(backup_id));
+    }
+    audit(
+        store,
+        actor,
+        user_id,
+        "database.backup.remove",
+        &format!("{} backup {}", database.name, backup_id),
         now,
     )?;
     Ok(())

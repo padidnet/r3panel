@@ -147,7 +147,7 @@ Each user's MariaDB account is named `<username>` and authenticated by
 | User app tries another user's database | `GRANT` denies it |
 | A different Unix user tries the account | `unix_socket` rejects the uid |
 | Panel is compromised | it holds no database password and no grant rights |
-| TCP is required by an app | explicit opt-in password account, `.env` `0600`, logged |
+| TCP is hard-coded in an app | opt-in password user per DB (`r3panel_db_<db>`), encrypted secret in SQLite with separate `0600` state key; reveal/rotate logged |
 
 The accepted exposure is that any process running as the user uid can reach
 that user's database. That is the isolation boundary.
@@ -175,7 +175,10 @@ that user's database. That is the isolation boundary.
 11. The queue carries user ids, never commands; the helper derives the action
     from the database.
 12. Hostnames are validated DNS names; they become map keys, never directives.
-13. Secrets never enter SQLite, logs or error messages.
+13. Database password secrets enter SQLite only as ChaCha20-Poly1305 ciphertext
+    bound to the database name; the key is `<state_dir>/secrets.key` (`0600`).
+    Plaintext never appears in logs, audit rows, list responses or helper
+    command logs; only authorized `reveal`/`rotate` responses return it.
 14. Every generated file is validated before a reload, with the previous one kept.
 15. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
     the session cookie is `__Host-` and mutations require the CSRF token.
