@@ -8,7 +8,7 @@
 #
 # Usage: ./install.sh [--bin-dir DIR] [--no-packages] [--no-theme]
 #                     [--cert FILE --key FILE] [--help]
-set -eu
+set -eux
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CONFIG_PATH=/etc/r3panel/r3panel.conf
