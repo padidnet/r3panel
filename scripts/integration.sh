@@ -41,7 +41,7 @@ log "install r3panel with root install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
 export MYSQL_BIN MYSQLDUMP_BIN
-"$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug"
+sh -x "$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug"
 CONFIG=/etc/r3panel/r3panel.conf
 test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
