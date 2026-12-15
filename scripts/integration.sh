@@ -1,7 +1,7 @@
 #!/bin/sh
 # Real end-to-end integration test for r3panel.
 # Runs on an ephemeral Debian/Ubuntu VM with nginx, php8.2-fpm, MariaDB,
-# systemd, cron, sshd and root. Installs r3panel with install.sh and exercises
+# systemd, cron, sshd and root. Installs r3panel with scripts/install.sh and exercises
 # CLI/API + helper + web + files + Adminer + rename + uninstall.
 set -eu
 
@@ -42,14 +42,14 @@ wait_for() {
     return 1
 }
 
-log "install r3panel with root install.sh"
+log "install r3panel with root scripts/install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
 export MYSQL_BIN MYSQLDUMP_BIN
-if ! "$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug" >/tmp/install.out 2>/tmp/install.err; then
-    echo "install.sh failed; stdout:" >&2
+if ! "$REPO/scripts/install.sh" --no-packages --bin-dir "$REPO/target/debug" >/tmp/install.out 2>/tmp/install.err; then
+    echo "scripts/install.sh failed; stdout:" >&2
     cat /tmp/install.out >&2 || true
-    echo "install.sh stderr:" >&2
+    echo "scripts/install.sh stderr:" >&2
     cat /tmp/install.err >&2 || true
     exit 1
 fi
@@ -355,7 +355,7 @@ if printf 'pwd\nquit\n' | sshpass -p "$SHOP_PASSWORD" sftp \
 fi
 
 log "uninstall manifest wizard removes installed assets and optional data"
-if ! "$REPO/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then
+if ! "$REPO/scripts/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then
     cat /tmp/uninstall.log >&2 || true
     exit 1
 fi

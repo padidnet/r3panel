@@ -439,7 +439,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                 }
                 ("queue", "missing") => println!("queue         {} missing{suffix}", check.path),
                 ("nginx_map", "missing") => println!(
-                    "nginx map     {} missing (warning; reinstall with install.sh)",
+                    "nginx map     {} missing (warning; reinstall with scripts/install.sh)",
                     check.path
                 ),
                 (_, "ok") if check.created => {

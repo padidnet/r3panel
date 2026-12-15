@@ -4,9 +4,9 @@
 # Installs r3panel, embedded units/configuration/Adminer wrapper, pinned
 # upstream Dufs/Adminer/theme downloads with SHA-256 verification, a self-signed
 # HTTPS panel endpoint on :8443, and records everything it creates in
-# /etc/r3panel/install-manifest for uninstall.sh.
+# /etc/r3panel/install-manifest for scripts/uninstall.sh.
 #
-# Usage: ./install.sh [--bin-dir DIR] [--no-packages] [--no-theme]
+# Usage: ./scripts/install.sh [--bin-dir DIR] [--no-packages] [--no-theme]
 #                     [--cert FILE --key FILE] [--help]
 set -eu
 
@@ -181,7 +181,7 @@ if [ "$INSTALL_THEME" -eq 1 ]; then
 fi
 
 if [ -z "$BIN_DIR" ]; then
-    for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/target/release" "$SCRIPT_DIR/target/debug"; do
+    for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/.." "$SCRIPT_DIR/../target/release" "$SCRIPT_DIR/../target/debug"; do
         if [ -x "$candidate/r3panel" ] && [ -x "$candidate/r3panel-helper" ]; then
             BIN_DIR=$candidate
             break
@@ -1003,5 +1003,5 @@ systemctl enable --now r3panel.service
 echo "r3panel installed."
 echo "  panel HTTPS : https://$(hostname -f 2>/dev/null || hostname):8443/"
 echo "  config      : $CONFIG_PATH"
-echo "  manifest    : $MANIFEST (use ./uninstall.sh to remove)"
+echo "  manifest    : $MANIFEST (use scripts/uninstall.sh to remove)"
 echo '  next        : read -rsp "root password: " PW && printf "%s\n" "$PW" | r3panel user add siteadmin --role root'

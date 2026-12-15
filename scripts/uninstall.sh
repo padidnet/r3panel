@@ -1,7 +1,7 @@
 #!/bin/sh
 # r3panel POSIX uninstaller/wizard.
 #
-# Reads the root-owned install manifest written by install.sh, stops r3panel
+# Reads the root-owned install manifest written by scripts/install.sh, stops r3panel
 # services, removes only manifest-tracked files/directories/system accounts, and
 # asks separately before deleting panel data, hosted user accounts or shared
 # packages. Shared packages are never removed without explicit confirmation.
@@ -24,7 +24,7 @@ Options:
   --yes                 proceed without the base confirmation prompt
   --purge-data          remove panel state/secrets/verified data (explicit)
   --remove-hosting      remove hosted OS users, homes and MariaDB databases
-  --purge-packages      purge packages recorded as newly installed by install.sh
+  --purge-packages      purge packages recorded as newly installed by scripts/install.sh
                         (never removes packages without this explicit option or
                         a separate interactive confirmation)
   --help, -h            show this help

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 status=0
 
 echo "== shell syntax"
-for script in install.sh uninstall.sh scripts/ci.sh scripts/integration.sh; do
+for script in scripts/install.sh scripts/uninstall.sh scripts/ci.sh scripts/integration.sh; do
     sh -n "$script"
 done
 

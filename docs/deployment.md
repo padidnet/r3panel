@@ -4,15 +4,15 @@ r3panel expects a Linux 5.6+ host (`openat2` for the helper's no-follow path
 operations), systemd, nginx, php-fpm, MariaDB, the standard `cron` daemon and
 filesystem project quotas. Debian 12/13 are the reference platforms.
 
-## 1. Install with install.sh
+## 1. Install with scripts/install.sh
 
-`install.sh` is a POSIX root installer that replaces the old file-by-file
+`scripts/install.sh` is a POSIX root installer that replaces the old file-by-file
 deployment layout. It embeds the systemd units, nginx configuration, tmpfiles rules,
 `files.env`, `r3panel.conf` template and Adminer wrapper, so a release archive
 only needs the `r3panel` and `r3panel-helper` binaries:
 
 ```sh
-sudo ./install.sh
+sudo ./scripts/install.sh
 ```
 
 It installs the required apt packages on Debian/Ubuntu (nginx, MariaDB, cron,
@@ -95,12 +95,12 @@ binary) and reload/restart the affected services.
 
 ## 2. Uninstall with manifest and wizard
 
-`install.sh` records every path, directory, system user/group, package it newly
+`scripts/install.sh` records every path, directory, system user/group, package it newly
 installed and edit it made in root-owned `/etc/r3panel/install-manifest`
 (mode `0600`). Run:
 
 ```sh
-sudo ./uninstall.sh
+sudo ./scripts/uninstall.sh
 ```
 
 The wizard stops/disables all r3panel services (including per-user Dufs/files
@@ -112,7 +112,7 @@ system user/group, and asks separately before:
   (`--purge-data` for an explicit non-interactive choice),
 - removing hosted OS users, `/home/<username>` directories and MariaDB databases
   (`--remove-hosting`),
-- purging packages that `install.sh` recorded as newly installed
+- purging packages that `scripts/install.sh` recorded as newly installed
   (`--purge-packages`). Shared packages are **never** removed without this
   explicit flag or a separate confirmation prompt.
 
@@ -568,7 +568,7 @@ rollback. Upgrading older RC data requires recreating/migrating accounts.
 
 Adminer is provided root-owned and served through the user's own PHP-FPM pool,
 after the panel API authorizes the panel session/Basic credentials and account
-ownership. `install.sh` embeds the root-owned `index.php` wrapper and downloads
+ownership. `scripts/install.sh` embeds the root-owned `index.php` wrapper and downloads
 the pinned upstream Adminer 6.3.2 file, verifying SHA-256 and installing it
 root-owned `0644` at `/usr/share/r3panel/adminer.php`.
 
@@ -672,7 +672,7 @@ Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
 natively as the user uid/gid, so uploaded files are owned by the user and the
 kernel enforces isolation. The full user home `/home/<username>` is served.
 
-`install.sh` downloads and SHA-256-verifies Dufs 0.47.0, installs it root-owned
+`scripts/install.sh` downloads and SHA-256-verifies Dufs 0.47.0, installs it root-owned
 at `/usr/bin/dufs`, writes the embedded Dufs/files units and `files.env`, and
 includes `files.conf` in the dedicated `:8443` panel HTTPS server. Never include
 `files.conf` in a hosted site block. Each provisioned user gets two runtime
@@ -706,7 +706,7 @@ only client-facing authorization layer.
 
 The unit denies symlink escape (`--allow-symlink` is not enabled), enables
 upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
-`install.sh` downloads the pinned Dufs strata theme (v1.0.0, SHA-256 verified)
+`scripts/install.sh` downloads the pinned Dufs strata theme (v1.0.0, SHA-256 verified)
 and installs it root-owned under `/usr/share/r3panel/dufs-assets/strata`,
 setting `R3PANEL_DUFS_ASSETS` in `/etc/r3panel/files.env` (pass `--no-theme` to
 skip). Dufs serves every file in the assets directory without authentication,
