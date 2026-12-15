@@ -2,8 +2,8 @@
 //!
 //! Path operations, parameters, request bodies, success responses and error
 //! responses come from the route table. Shared schema/component definitions
-//! are kept in `openapi_components.json`; the resulting `openapi.json` at the
-//! repository root is generated from this module (`r3panel openapi`).
+//! are kept in `openapi_components.json`; the document is generated at runtime
+//! and can be printed with `r3panel openapi` or fetched at `/v1/openapi.json`.
 
 use std::sync::OnceLock;
 

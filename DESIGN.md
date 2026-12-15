@@ -425,9 +425,9 @@ before applying a migration.
 - Clippy denies warnings, cognitive-complexity findings, `todo!`,
   `unimplemented!` and `dbg!`.
 - The OpenAPI document is generated from the Rust route table in
-  `src/api/routes.rs`; `openapi.json` is generated with `r3panel openapi` and
-  the API tests fail if the committed file drifts from the route table.
-  Repository and CI tooling use POSIX shell and Rust only (no Python scripts).
+  `src/api/routes.rs` at runtime and served at `/v1/openapi.json` (`r3panel
+  openapi` prints it); there is no hand-maintained checked-in copy. Repository
+  and CI tooling use POSIX shell and Rust only (no Python scripts).
 - Line counts are recorded during review, not used as a CI gate.
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.
