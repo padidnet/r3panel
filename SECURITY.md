@@ -123,7 +123,7 @@ Residual risks, accepted for now:
 | purge timer | root | deletes expired user trees and databases |
 | config reload path unit | root | runs `nginx -t` then reload on a data-only map |
 | MariaDB `root@localhost` | socket only | used only by r3panel-helper for grants |
-| OpenSSH `sshd` | root auth/chroot, session uid user | distro component; `internal-sftp`, public key only, root-owned keys, generated Match blocks |
+| OpenSSH `sshd` | root auth/chroot, session uid user | distro component; `internal-sftp`, password auth plus optional public keys, root-owned keys, generated Match blocks |
 | Dufs | user uid | static unit, no TCP, private Unix socket, no symlink escape, no `--auth` secrets |
 | `systemd-socket-proxyd` (files) | user uid | socket-activated bridge from root:`r3panel-web` `files.sock` to private `dufs/dufs.sock` |
 | systemd | PID 1 | trusted base system |
@@ -200,8 +200,13 @@ that user's database. That is the isolation boundary.
     re-validated by the root helper; they are written only to the root-owned
     `AuthorizedKeysFile` directory using no-follow anchored operations.
     User-owned `.ssh/authorized_keys` is ignored. sshd Match blocks derive
-    from usernames; SFTP is public-key only with forwarding and TTY disabled
-    (password authentication is a planned opt-in phase).
+    from usernames; SFTP allows password authentication and optional public
+    keys with forwarding and TTY disabled. Panel passwords are synced one-way
+    to `/etc/shadow` by the root helper via `chpasswd` stdin from a root-helper-
+    consumed `0600` file under `<run_dir>/os-passwords/` (directory `0700`,
+    numeric user id name); the file is deleted after success and never logged.
+    With `ssh_password_auth = false` sshd stays key-only and no secret file is
+    written.
 19. File access authorization accepts only a valid panel session cookie or
     HTTP Basic panel credentials, applies the shared login throttle, and passes
     the same user-assignment check before nginx connects to `files.sock`.

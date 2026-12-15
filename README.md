@@ -10,7 +10,8 @@ One user is one hosting account:
 - zero or more domains mapped to relative web paths under that home,
 - zero or more prefixed MariaDB databases (`<username>_<suffix>`, unix_socket auth
   plus optional per-database password users with encrypted secrets/rotation),
-- SFTP/Dufs file access, SSH keys, and a real per-user crontab.
+- SFTP/Dufs file access with password authentication and optional SSH keys,
+  and a real per-user crontab.
 
 The panel is a **control plane only**. It has no network listener and no
 capabilities; the operator API is JSON over a unix socket, proxied by nginx.
@@ -94,7 +95,9 @@ writes a request, systemd starts `r3panel-helper`, and the helper converges the
 Unix user, home, quota, MariaDB unix_socket account, database grants, PHP pool,
 per-user crontab, root-owned SSH authorized keys, sshd Match configuration, and
 always-on Dufs/socket units. Users get SFTP over OpenSSH `internal-sftp` (full
-home, parent chroot), a Dufs web file manager/WebDAV endpoint (session cookie
+home, parent chroot) with password authentication synchronized to `/etc/shadow`
+through a one-time root-helper `chpasswd` handoff (or key-only when
+`ssh_password_auth = false`), optional public keys, a Dufs web file manager/WebDAV endpoint (session cookie
 or Basic credentials checked by the panel API), custom-named databases, and
 real crontabs through the standard cron daemon with per-job timeout/memory
 limits and output logs. Stopping a user disables web and cron but leaves SFTP,

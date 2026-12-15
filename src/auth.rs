@@ -148,6 +148,12 @@ pub fn validate_password(password: &str) -> Result<(), String> {
     if password.len() > MAX_PASSWORD {
         return Err(format!("password must be at most {MAX_PASSWORD} bytes"));
     }
+    if password
+        .bytes()
+        .any(|byte| byte == 0 || byte == b'\n' || byte == b'\r')
+    {
+        return Err("password must not contain newline, carriage return or NUL".to_string());
+    }
     Ok(())
 }
 
@@ -201,6 +207,7 @@ mod tests {
     fn passwords_and_roles_are_bounded() {
         assert!(validate_password("123456789012").is_ok());
         assert!(validate_password("short").is_err());
+        assert!(validate_password("123456789012\n").is_err());
         assert!(validate_password(&"x".repeat(MAX_PASSWORD + 1)).is_err());
         assert!(validate_role("root").is_ok());
         assert!(validate_role("admin").is_err());

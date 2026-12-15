@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 struct Fixture {
@@ -955,6 +956,12 @@ fn password_change_keeps_current_session_and_revokes_others() {
     ));
     assert_eq!(changed.status, 200, "{}", changed.body);
     assert_eq!(value(&changed)["sessions_revoked"], json!(1));
+    let staged = fixture.root.join("run/os-passwords/30000");
+    assert_eq!(fs::read(&staged).unwrap(), b"new correct horse battery");
+    assert_eq!(
+        fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert_eq!(
         app.handle(authed("GET", "/v1/auth/me", &first_cookie, "", None))
             .status,

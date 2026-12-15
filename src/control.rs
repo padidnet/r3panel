@@ -8,7 +8,8 @@ use std::fmt;
 use std::io;
 
 use crate::{
-    accounts, config, cron, databases, domains, hosting, keys, queue, quota, secrets, store, token,
+    accounts, auth, config, cron, databases, domains, hosting, keys, os_password, queue, quota,
+    secrets, store, token,
 };
 
 /// User lifecycle operation.
@@ -83,6 +84,12 @@ pub enum ControlError {
     RenameConflict(String),
     /// Rename request is invalid.
     RenameInvalid(String),
+    /// Password validation failed.
+    InvalidPassword(String),
+    /// Password hashing failed.
+    Crypto(String),
+    /// OS password handoff failed.
+    OsPassword(os_password::OsPasswordError),
 }
 
 impl fmt::Display for ControlError {
@@ -109,6 +116,9 @@ impl fmt::Display for ControlError {
             Self::Secret(error) => write!(f, "{error}"),
             Self::MissingCron(id) => write!(f, "cron job {id} does not exist"),
             Self::RenameConflict(message) | Self::RenameInvalid(message) => write!(f, "{message}"),
+            Self::InvalidPassword(message) => write!(f, "{message}"),
+            Self::Crypto(message) => write!(f, "{message}"),
+            Self::OsPassword(error) => write!(f, "{error}"),
         }
     }
 }
@@ -175,12 +185,19 @@ impl From<secrets::SecretError> for ControlError {
     }
 }
 
+impl From<os_password::OsPasswordError> for ControlError {
+    fn from(error: os_password::OsPasswordError) -> Self {
+        Self::OsPassword(error)
+    }
+}
+
 /// Create and queue a hosting user.
 pub fn create_user(
     store: &mut store::Store,
     config: &config::Config,
     new: &store::NewUser,
     password_hash: &str,
+    password: &str,
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
@@ -189,8 +206,13 @@ pub fn create_user(
     require_php(config, &new.php)?;
     quorum_role(&new.role)?;
     quota::validate(new.quota_mb)?;
+    auth::validate_password(password).map_err(ControlError::InvalidPassword)?;
     let user = store.add_user(new, password_hash, now, config.id_base, &config.user_root)?;
     store.set_state(user.id, hosting::State::Starting, now)?;
+    if let Err(error) = stage_os_password(config, user.id, password) {
+        let _ = store.remove(user.id);
+        return Err(error);
+    }
     queue::enqueue(&config.run_dir, user.id)?;
     let user = store
         .user(user.id)?
@@ -232,6 +254,72 @@ pub fn update_display_name(
     store
         .user(user.id)?
         .ok_or(ControlError::MissingUser(user.id))
+}
+
+fn stage_os_password(
+    config: &config::Config,
+    user_id: i64,
+    password: &str,
+) -> Result<(), ControlError> {
+    if config.ssh_password_auth {
+        os_password::stage(&config.run_dir, user_id, password)?;
+    }
+    Ok(())
+}
+
+/// Replace a user's panel password and hand the plaintext to the root helper
+/// once for OS shadow synchronization when password SSH/SFTP is enabled.
+pub fn set_user_password(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    password: &str,
+    _now: i64,
+) -> Result<(), ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    auth::validate_password(password).map_err(ControlError::InvalidPassword)?;
+    let hash = auth::hash_password(password).map_err(ControlError::Crypto)?;
+    stage_os_password(config, user_id, password)?;
+    if let Err(error) = store.set_password(&user.username, &hash) {
+        os_password::clear(&config.run_dir, user_id);
+        return Err(error.into());
+    }
+    if config.ssh_password_auth {
+        queue::enqueue(&config.run_dir, user_id)?;
+    }
+    Ok(())
+}
+
+/// Change the authenticated user's password while keeping the current session.
+pub fn change_password_keep_session(
+    store: &mut store::Store,
+    config: &config::Config,
+    username: &str,
+    password: &str,
+    token_hash: &[u8],
+) -> Result<usize, ControlError> {
+    let user = store
+        .user_by_login(username)?
+        .ok_or_else(|| ControlError::MissingUser(0))?;
+    reject_active_rename(store, user.id)?;
+    auth::validate_password(password).map_err(ControlError::InvalidPassword)?;
+    let hash = auth::hash_password(password).map_err(ControlError::Crypto)?;
+    stage_os_password(config, user.id, password)?;
+    let revoked = match store.set_password_keep_session(username, &hash, token_hash) {
+        Ok(revoked) => revoked,
+        Err(error) => {
+            os_password::clear(&config.run_dir, user.id);
+            return Err(error.into());
+        }
+    };
+    if config.ssh_password_auth {
+        queue::enqueue(&config.run_dir, user.id)?;
+    }
+    Ok(revoked)
 }
 
 /// Apply a start, stop or delete transition.

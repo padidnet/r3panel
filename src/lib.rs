@@ -34,6 +34,7 @@ pub mod keys;
 pub mod map;
 pub mod modes;
 pub mod names;
+pub mod os_password;
 pub mod plan;
 pub mod present;
 pub mod queue;

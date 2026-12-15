@@ -313,6 +313,47 @@ wait_for "renamed site serves PHP against renamed database" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 
+log "SSH/SFTP password and public-key auth with OS password sync"
+grep -q 'PasswordAuthentication yes' /etc/ssh/r3panel.conf
+if grep -q 'AuthenticationMethods publickey' /etc/ssh/r3panel.conf; then
+    echo "password SSH auth is still disabled in r3panel.conf" >&2
+    exit 1
+fi
+export SHOP_PASSWORD
+wait_for "SFTP password authentication" sh -c '
+  printf "pwd\nquit\n" | sshpass -p "$SHOP_PASSWORD" sftp \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+    store@127.0.0.1 2>/dev/null | grep -q "/"'
+ssh-keygen -q -t ed25519 -N "" -f /tmp/r3panel-sftp-key
+PUBLIC_KEY="$(cat /tmp/r3panel-sftp-key.pub)"
+api POST "/v1/users/$SHOP_ID/keys" \
+    "$(jq -n --arg key "$PUBLIC_KEY" '{name:"integration",public_key:$key}')" >/tmp/key.json
+wait_for "authorized key installed" grep -q "$(awk '{print $2}' /tmp/r3panel-sftp-key.pub)" \
+    /etc/r3panel/authorized_keys/store
+printf 'pwd\nquit\n' | sftp -i /tmp/r3panel-sftp-key -o IdentitiesOnly=yes \
+    -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null store@127.0.0.1 >/tmp/sftp-key.out 2>/tmp/sftp-key.err
+grep -q "/" /tmp/sftp-key.out
+NEW_SHOP_PASSWORD='store renamed integration password 456'
+curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" -H "X-CSRF-Token: $ROOT_CSRF" \
+    -H 'Content-Type: application/json' -X PATCH \
+    -d '{"password":"'"$NEW_SHOP_PASSWORD"'"}' \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID" >/tmp/password-patch.json
+export NEW_SHOP_PASSWORD
+wait_for "changed panel password synced to OS shadow" sh -c '
+  printf "pwd\nquit\n" | sshpass -p "$NEW_SHOP_PASSWORD" sftp \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+    store@127.0.0.1 2>/dev/null | grep -q "/"'
+if printf 'pwd\nquit\n' | sshpass -p "$SHOP_PASSWORD" sftp \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+    store@127.0.0.1 >/dev/null 2>&1; then
+    echo "old OS password still works after panel password change" >&2
+    exit 1
+fi
+
 log "uninstall manifest wizard removes installed assets and optional data"
 if ! "$REPO/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then
     cat /tmp/uninstall.log >&2 || true

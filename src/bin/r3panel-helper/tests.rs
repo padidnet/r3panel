@@ -662,12 +662,12 @@ fn existing_user_must_match_the_hosting_identity() {
         "getent".to_string(),
         "r3panel_30000:x:1234:1234::/:/bin/false".to_string(),
     ));
-    assert!(ensure_user(&mut runner, &user, &root).is_err());
+    assert!(ensure_user(&mut runner, &user, &root, false).is_err());
     runner.mock_output = Some((
         "getent".to_string(),
         "r3panel_30000:x:30000:30000::/:/bin/false".to_string(),
     ));
-    ensure_user(&mut runner, &user, &root).unwrap();
+    ensure_user(&mut runner, &user, &root, false).unwrap();
 }
 
 #[test]
@@ -995,4 +995,49 @@ fn database_secret(fixture: &Fixture, database_id: i64) -> secrets::SealedSecret
         .unwrap()
         .unwrap()
         .sealed
+}
+
+#[test]
+fn os_password_files_reconcile_once_via_chpasswd_and_redact() {
+    let mut fixture = fixture("os-password");
+    let user = add(&mut fixture, hosting::State::Running);
+    let secret = "os password secret 123";
+    os_password::stage(&fixture.config.run_dir, user.id, secret).unwrap();
+    let staged = os_password::dir(&fixture.config.run_dir).join(user.id.to_string());
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("chpasswd << shop:<redacted>")));
+    assert!(!runner.log.iter().any(|line| line.contains(secret)));
+    assert!(!staged.exists());
+
+    // With password SSH disabled no secret is consumed or passed to chpasswd.
+    os_password::stage(&fixture.config.run_dir, user.id, secret).unwrap();
+    fixture.config.ssh_password_auth = false;
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(!runner.log.iter().any(|line| line.contains("chpasswd <<")));
+    assert!(!staged.exists());
+}
+
+#[test]
+fn existing_account_keeps_synced_password_on_reprovision() {
+    let mut fixture = fixture("existing-password");
+    let user = add(&mut fixture, hosting::State::Starting);
+    let root = names::home(&fixture.config.user_root, &user.username);
+    let mut runner = Runner::mock();
+    runner.mock_output = Some((
+        "getent".to_string(),
+        "shop:x:30000:30000::/home/shop:/usr/sbin/nologin".to_string(),
+    ));
+    ensure_user(&mut runner, &user, &root, true).unwrap();
+    assert!(!runner.log.iter().any(|line| line.contains("usermod")));
+    runner.log.clear();
+    ensure_user(&mut runner, &user, &root, false).unwrap();
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("usermod --password *")));
 }

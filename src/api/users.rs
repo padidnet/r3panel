@@ -2,9 +2,10 @@
 
 use serde_json::json;
 
-use super::{field_str, now, object, only, require_csrf, ApiError, App};
+use super::{field_str, map_control, now, object, only, require_csrf, ApiError, App};
 use crate::accounts::AccountError;
 use crate::auth;
+use crate::control;
 
 pub(super) fn map_account(error: AccountError) -> ApiError {
     match error {
@@ -54,11 +55,14 @@ impl App {
                 "current password is incorrect",
             ));
         }
-        let new_hash = auth::hash_password(new).map_err(ApiError::internal)?;
-        let revoked = self
-            .store
-            .set_password_keep_session(&auth.user.username, &new_hash, &auth.token_hash)
-            .map_err(map_account)?;
+        let revoked = control::change_password_keep_session(
+            &mut self.store,
+            &self.config,
+            &auth.user.username,
+            new,
+            &auth.token_hash,
+        )
+        .map_err(map_control)?;
         self.store
             .audit(Some(auth.user.id), None, "auth.password", "", now())
             .map_err(ApiError::internal)?;

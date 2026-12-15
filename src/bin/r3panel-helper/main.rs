@@ -27,8 +27,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    config, cron, databases, domains, hosting, keys, map, names, plan, queue, quota, secrets,
-    store, txt,
+    auth, config, cron, databases, domains, hosting, keys, map, names, os_password, plan, queue,
+    quota, secrets, store, txt,
 };
 
 const USAGE: &str = "\
@@ -92,6 +92,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         &config.mysql_bin,
         &config.mysqldump_bin,
         &config.crontab_bin,
+        &config.chpasswd_bin,
     );
 
     match command.as_str() {
@@ -112,6 +113,7 @@ struct Runner {
     mysql: String,
     mysqldump: String,
     crontab: String,
+    chpasswd: String,
     log: Vec<String>,
 }
 
@@ -136,7 +138,7 @@ impl Runner {
             .map_err(|_| format!("malformed gid for group {name}"))
     }
 
-    fn root(mysql: &str, mysqldump: &str, crontab: &str) -> Self {
+    fn root(mysql: &str, mysqldump: &str, crontab: &str, chpasswd: &str) -> Self {
         Self {
             mock: false,
             mock_output: None,
@@ -145,6 +147,7 @@ impl Runner {
             mysql: mysql.to_string(),
             mysqldump: mysqldump.to_string(),
             crontab: crontab.to_string(),
+            chpasswd: chpasswd.to_string(),
             log: Vec::new(),
         }
     }
@@ -158,6 +161,7 @@ impl Runner {
             mysql: "mysql".to_string(),
             mysqldump: "mysqldump".to_string(),
             crontab: "crontab".to_string(),
+            chpasswd: "chpasswd".to_string(),
             log: Vec::new(),
         }
     }
@@ -314,6 +318,35 @@ impl Runner {
             .map_err(|error| format!("mysql: {error}"))?;
         if !status.success() {
             return Err(format!("mysql: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn chpasswd(&mut self, user: &str, password: &str) -> Result<(), String> {
+        let logged = format!("chpasswd << {user}:<redacted>");
+        self.log.push(logged.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if logged.contains(needle) {
+                    return Err(format!("mock failure: {logged}"));
+                }
+            }
+            return Ok(());
+        }
+        let mut child = Command::new(&self.chpasswd)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("chpasswd: {error}"))?;
+        child
+            .stdin
+            .as_mut()
+            .ok_or("chpasswd: no stdin")?
+            .write_all(format!("{user}:{password}\n").as_bytes())
+            .map_err(|error| format!("chpasswd: {error}"))?;
+        let status = child.wait().map_err(|error| format!("chpasswd: {error}"))?;
+        if !status.success() {
+            return Err(format!("chpasswd: exited {status}"));
         }
         Ok(())
     }
@@ -1197,6 +1230,66 @@ fn rollback_rename(
     Ok(())
 }
 
+fn sync_os_passwords(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let path = os_password::dir(&config.run_dir);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err(format!("{} is not a safe directory", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let run = Dir::open(&config.run_dir)?;
+    let directory = run.child(os_password::DIR)?;
+    let names = directory.entry_names()?;
+    if !config.ssh_password_auth {
+        for name in names {
+            directory.remove_file(&name)?;
+        }
+        return Ok(());
+    }
+    for name in names {
+        if name.starts_with('.') {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Ok(user_id) = name.parse::<i64>() else {
+            directory.remove_file(&name)?;
+            continue;
+        };
+        if hosting::validate_id(user_id).is_err() {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Some(user) = store.user(user_id).map_err(|error| error.to_string())? else {
+            directory.remove_file(&name)?;
+            continue;
+        };
+        if matches!(user.state.as_str(), "deleted" | "deleting") {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Some(bytes) = directory.read_private(&name, auth::MAX_PASSWORD)? else {
+            continue;
+        };
+        let password = String::from_utf8(bytes)
+            .map_err(|_| format!("OS password file {name} is not UTF-8"))?;
+        if password.is_empty()
+            || password
+                .bytes()
+                .any(|byte| byte == 0 || byte == b'\n' || byte == b'\r')
+        {
+            return Err(format!("OS password file {name} is malformed"));
+        }
+        runner.chpasswd(&names::unix_user(&user.username), &password)?;
+        directory.remove_file(&name)?;
+    }
+    Ok(())
+}
+
 /// Recreate volatile per-user runtime state after boot (before php-fpm/nginx).
 fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> Result<(), String> {
     let web_gid = if runner.is_mock() {
@@ -1253,6 +1346,7 @@ fn reconcile(
             routing_changed = false;
         }
     }
+    sync_os_passwords(config, store, runner)?;
     verify_domains(config, store, runner, &mut verified)?;
     sync_sshd(config, store, runner)?;
     let map_changed = sync_map(config, store, &verified)?;
@@ -1347,7 +1441,7 @@ fn provision(
         Some(runner.group_gid(names::WEB_GROUP)?)
     };
     remove_ready(config, user)?;
-    ensure_user(runner, user, root)?;
+    ensure_user(runner, user, root, config.ssh_password_auth)?;
     let home = ensure_tree(config, user, web_gid)?;
     ensure_web_dirs(config, store, user, &home, web_gid)?;
     ensure_run_dir(config, user, web_gid)?;
@@ -1381,7 +1475,12 @@ fn provision(
         .map_err(|error| error.to_string())
 }
 
-fn ensure_user(runner: &mut Runner, account: &store::User, root: &Path) -> Result<(), String> {
+fn ensure_user(
+    runner: &mut Runner,
+    account: &store::User,
+    root: &Path,
+    ssh_password_auth: bool,
+) -> Result<(), String> {
     let user = names::unix_user(&account.username);
     let entry = runner.output("getent", &["passwd".into(), user.clone()])?;
     if let Some(entry) = entry {
@@ -1400,6 +1499,9 @@ fn ensure_user(runner: &mut Runner, account: &store::User, root: &Path) -> Resul
                 "existing account {user} has uid/gid {uid}/{gid}, expected {0}/{0}",
                 account.id
             ));
+        }
+        if ssh_password_auth {
+            return Ok(());
         }
         return unlock_ssh_account(runner, &user);
     }
@@ -1431,10 +1533,10 @@ fn ensure_user(runner: &mut Runner, account: &store::User, root: &Path) -> Resul
     unlock_ssh_account(runner, &user)
 }
 
-/// Public-key-only SFTP accounts must not carry a locked password marker:
-/// OpenSSH rejects locked accounts even for public-key authentication. `*`
-/// allows key login while no password can match; sshd also disables password
-/// and keyboard-interactive authentication for tenant accounts.
+/// Newly created accounts must not carry a locked password marker: OpenSSH
+/// rejects locked accounts even for public-key authentication. `*` allows key
+/// login until `chpasswd` installs the synced OS password (or keeps the
+/// account key-only when SSH password authentication is disabled).
 fn unlock_ssh_account(runner: &mut Runner, user: &str) -> Result<(), String> {
     runner.exec(
         "usermod",

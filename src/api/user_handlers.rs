@@ -97,6 +97,7 @@ impl App {
                 quota_mb,
             },
             &hash,
+            password,
             Some(auth.user.id),
             created_at,
         )
@@ -151,11 +152,8 @@ impl App {
         let mut detail = "";
         if let Some(value) = body.get("password") {
             let password = field_str_value(value, "password")?;
-            auth::validate_password(password).map_err(ApiError::bad)?;
-            let hash = auth::hash_password(password).map_err(ApiError::internal)?;
-            self.store
-                .set_password(&target.username, &hash)
-                .map_err(super::users::map_account)?;
+            control::set_user_password(&mut self.store, &self.config, target.id, password, now())
+                .map_err(map_control)?;
             detail = "password";
         } else if let Some(value) = body.get("role") {
             let role = field_str_value(value, "role")?;

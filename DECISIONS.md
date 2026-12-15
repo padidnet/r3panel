@@ -309,10 +309,13 @@ tree `/home/<username>` must remain user-owned. The helper therefore keeps
 `ForceCommand internal-sftp -d /<username>`, and points the global
 `AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
 User keys are validated twice (panel and root helper) before no-follow
-writing; user-owned `.ssh/authorized_keys` is ignored. SFTP is public-key
-only, with forwarding, TTY and password authentication disabled. The helper
-unlocks system accounts to shadow `*` because `useradd --system` otherwise
-leaves them locked and OpenSSH refuses even public-key login. Rejected:
+writing; user-owned `.ssh/authorized_keys` is ignored. SFTP enables password
+authentication alongside optional public keys with forwarding and TTY
+disabled. New system accounts use shadow `*` so OpenSSH permits login before
+`chpasswd` installs the synced OS password (or keeps key-only when
+`ssh_password_auth = false`). The panel never stores the plaintext password:
+it stages a one-time private file under `<run_dir>/os-passwords/` consumed by
+the root helper and deleted after `chpasswd` succeeds. Rejected:
 `ChrootDirectory %h` (root-owned requirement), user-owned authorized keys
 (weaker authorization boundary), custom SFTP daemon (new privileged surface).
 
@@ -359,6 +362,18 @@ absent grants. Rejected: unprefixed names (collide across users and break
 namespace expectation), one MariaDB account per database (unix_socket identity
 is the uid), storing passwords. Phase 2 adds optional per-database password
 users on top of this baseline.
+
+## ADR-048 — One-time OS password sync for password SFTP
+
+Panel passwords remain argon2id hashes. With `ssh_password_auth = true`
+(default, alongside optional public keys), password create/change stages the
+plaintext once in root-helper-consumed files under
+`<run_dir>/os-passwords/<id>` (`0700` directory, `0600` file); the helper runs
+`chpasswd` over stdin, logs only `<user>:<redacted>`, deletes the file on
+success and retries on failure. With `ssh_password_auth = false` sshd stays
+key-only and no secret path is used. Rejected: storing plaintext panel
+passwords in SQLite, putting passwords in argv, or relying on the argon2 hash
+for shadow authentication.
 
 ## ADR-047 — Admin-only rename maintenance with backup and rollback
 

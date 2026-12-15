@@ -108,7 +108,7 @@ Isolation layers, each enforced by something we do not write:
 | filesystem | user tree owned `<username>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner user, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in user-private `0700` `dufs/` directory |
-| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/home`, start directory `/<username>`, root-owned `AuthorizedKeysFile`, public key only (password auth planned) |
+| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/home`, start directory `/<username>`, root-owned `AuthorizedKeysFile`, password auth (`ssh_password_auth = true`) plus optional public keys |
 | file access | Dufs as user uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
@@ -257,7 +257,7 @@ and a generated per-user `Match User <username>` block with
 ownership. The generated include sets the global `AuthorizedKeysFile` to the
 root-owned `/etc/r3panel/authorized_keys/%u`; the helper validates stored keys
 again before writing them and never trusts user-owned `.ssh/authorized_keys`.
-Root helper accounts use `*` in the shadow password field so OpenSSH permits
+New root-helper accounts use `*` in the shadow password field so OpenSSH permits
 public-key authentication while password/keyboard-interactive auth remains
 disabled.
 

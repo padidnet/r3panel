@@ -21,7 +21,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     store.migrate()?;
     match args.first().map(String::as_str) {
         Some("add") => add(&config, &mut store, args),
-        Some("password") => password(&mut store, args),
+        Some("password") => password(&config, &mut store, args),
         Some("list") => list(&store, args),
         Some("disable") => disabled(&mut store, args, true),
         Some("enable") => disabled(&mut store, args, false),
@@ -87,6 +87,7 @@ fn add(
             quota_mb,
         },
         &hash,
+        &password,
         None,
         super::now()?,
     )?;
@@ -100,11 +101,17 @@ fn add(
     )
 }
 
-fn password(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+fn password(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
+    let user = store
+        .user_by_login(&username)?
+        .ok_or_else(|| format!("user {username} does not exist"))?;
     let password = read_password()?;
-    let hash = auth::hash_password(&password)?;
-    store.set_password(&username, &hash)?;
+    control::set_user_password(store, config, user.id, &password, super::now()?)?;
     output(
         args,
         json!({ "username": username, "updated": true }),

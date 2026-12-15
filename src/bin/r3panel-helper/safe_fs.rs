@@ -5,8 +5,9 @@
 //! uses `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`.
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use rustix::fs::{
@@ -22,6 +23,7 @@ const OPEN_FILE: OFlags = OFlags::WRONLY
     .union(OFlags::CREATE)
     .union(OFlags::TRUNC)
     .union(OFlags::CLOEXEC);
+const OPEN_READ: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC);
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_SYMLINKS);
 
 /// An opened directory used as a trusted anchor.
@@ -87,6 +89,51 @@ impl Dir {
         file.flush().map_err(|error| format!("{name}: {error}"))?;
         apply(&file, mode, owner)?;
         Ok(())
+    }
+
+    /// Names of direct children in this directory.
+    pub fn entry_names(&self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut buffer = vec![std::mem::MaybeUninit::uninit(); 8192];
+        let mut entries = RawDir::new(&self.fd, buffer.as_mut_slice());
+        while let Some(entry) = entries.next() {
+            let entry = entry.map_err(|error| format!("readdir: {error}"))?;
+            let name = entry.file_name();
+            let bytes = name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                names.push(text.to_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Read a regular private child file without following symlinks.
+    pub fn read_private(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let fd = match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        let file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(format!("{name}: secret file must be regular and mode 0600"));
+        }
+        let mut bytes = Vec::new();
+        (&file)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if bytes.len() > limit {
+            return Err(format!("{name}: secret file is too large"));
+        }
+        Ok(Some(bytes))
     }
 
     /// Remove a child file; a missing file is not an error.
@@ -228,6 +275,27 @@ mod tests {
         anchor.remove_tree("top-link").unwrap();
         assert!(!root.join("top-link").exists());
         assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn private_file_read_and_listing_are_no_follow() {
+        let root = temp("read");
+        let anchor = Dir::open(&root).unwrap();
+        anchor.write("30000", b"secret", 0o600, None).unwrap();
+        let names = anchor.entry_names().unwrap();
+        assert_eq!(names, vec!["30000".to_string()]);
+        assert_eq!(
+            anchor.read_private("30000", 64).unwrap().unwrap(),
+            b"secret"
+        );
+        assert!(anchor.read_private("30000", 2).is_err());
+        std::fs::set_permissions(root.join("30000"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        assert!(anchor.read_private("30000", 64).is_err());
+        let outside = root.join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        symlink(&outside, root.join("30001")).unwrap();
+        assert!(anchor.read_private("30001", 64).is_err());
     }
 
     #[test]

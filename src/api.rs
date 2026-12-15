@@ -584,6 +584,9 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Secret(error) => ApiError::internal(error),
         control::ControlError::RenameConflict(message) => ApiError::new(409, "conflict", message),
         control::ControlError::RenameInvalid(message) => ApiError::bad(message),
+        control::ControlError::InvalidPassword(message) => ApiError::bad(message),
+        control::ControlError::Crypto(error) => ApiError::internal(error),
+        control::ControlError::OsPassword(error) => ApiError::internal(error),
         control::ControlError::MissingSecret(_) => ApiError::internal("database secret is missing"),
         control::ControlError::DatabasePasswordDisabled(_) => {
             ApiError::new(409, "conflict", "database password user is not enabled")

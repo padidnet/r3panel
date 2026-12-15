@@ -76,6 +76,8 @@ mysql_bin       = /usr/bin/mariadb
 mysqldump_bin   = /usr/bin/mariadb-dump
 crontab_bin     = /usr/bin/crontab
 cron_timeout_bin = /usr/bin/timeout
+chpasswd_bin    = /usr/sbin/chpasswd
+ssh_password_auth = true
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
@@ -629,7 +631,8 @@ Match User <username>
     ChrootDirectory /home
     ForceCommand internal-sftp -d /<username>
     ...
-    AuthenticationMethods publickey
+    PasswordAuthentication yes
+    PubkeyAuthentication yes
 ```
 
 `/home` stays root-owned `0755` because OpenSSH requires a root-owned
@@ -638,6 +641,14 @@ login starts inside that tree, and the full home is visible to the user. The
 helper writes each user's validated public keys to
 `/etc/r3panel/authorized_keys/<username>` (root-owned `0644`); user-owned
 `.ssh/authorized_keys` is not consulted.
+
+Password authentication is enabled alongside optional public keys by default
+(`ssh_password_auth = true` in `r3panel.conf`). When a panel password is created
+or changed, the plaintext is handed once to the root helper through a private
+`<run_dir>/os-passwords/<user-id>` file; the helper applies it with
+`chpasswd` over stdin and removes the file. Set `ssh_password_auth = false` to
+keep key-only SFTP; the panel then writes no OS password secret. Public keys
+remain optional and are managed through the panel or API.
 
 Manage keys through the panel:
 

@@ -55,6 +55,10 @@ pub struct Config {
     pub crontab_bin: String,
     /// timeout(1) binary used by generated per-job cron wrappers.
     pub cron_timeout_bin: String,
+    /// chpasswd(8) binary used to synchronize OS passwords.
+    pub chpasswd_bin: String,
+    /// Whether SSH/SFTP password authentication (and OS password sync) is enabled.
+    pub ssh_password_auth: bool,
     /// Database charset.
     pub db_charset: String,
     /// Database collation.
@@ -104,6 +108,8 @@ impl Default for Config {
             mysqldump_bin: "mysqldump".to_string(),
             crontab_bin: "/usr/bin/crontab".to_string(),
             cron_timeout_bin: "/usr/bin/timeout".to_string(),
+            chpasswd_bin: "/usr/sbin/chpasswd".to_string(),
+            ssh_password_auth: true,
             db_charset: "utf8mb4".to_string(),
             db_collation: "utf8mb4_unicode_ci".to_string(),
             retention_days: 7,
@@ -232,6 +238,21 @@ impl Config {
                 "mysqldump_bin" => config.mysqldump_bin = word(key, value)?,
                 "crontab_bin" => config.crontab_bin = word(key, value)?,
                 "cron_timeout_bin" => config.cron_timeout_bin = word(key, value)?,
+                "chpasswd_bin" => {
+                    config.chpasswd_bin = absolute(key, value)?.to_string_lossy().into_owned()
+                }
+                "ssh_password_auth" => {
+                    config.ssh_password_auth = match value {
+                        "true" | "yes" | "1" => true,
+                        "false" | "no" | "0" => false,
+                        _ => {
+                            return Err(ConfigError::Syntax {
+                                line: index + 1,
+                                message: "ssh_password_auth must be true or false".to_string(),
+                            })
+                        }
+                    };
+                }
                 "db_charset" => config.db_charset = identifier(key, value)?,
                 "db_collation" => config.db_collation = identifier(key, value)?,
                 "retention_days" => {
@@ -349,6 +370,19 @@ mod tests {
         assert!(config.user_root.is_absolute());
         assert_eq!(config.user_root, PathBuf::from("/home"));
         assert_eq!(config.php_versions, vec!["8.2", "8.3", "8.4", "8.5"]);
+    }
+
+    #[test]
+    fn os_password_sync_and_ssh_password_auth_parse() {
+        let config = Config::default();
+        assert!(config.ssh_password_auth);
+        assert_eq!(config.chpasswd_bin, "/usr/sbin/chpasswd");
+        let disabled =
+            Config::parse("ssh_password_auth = false\nchpasswd_bin = /usr/bin/chpasswd\n").unwrap();
+        assert!(!disabled.ssh_password_auth);
+        assert_eq!(disabled.chpasswd_bin, "/usr/bin/chpasswd");
+        assert!(Config::parse("ssh_password_auth = maybe\n").is_err());
+        assert!(Config::parse("chpasswd_bin = relative\n").is_err());
     }
 
     #[test]

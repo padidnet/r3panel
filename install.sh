@@ -898,6 +898,11 @@ NGINX_BIN=$(command -v nginx 2>/dev/null || printf '/usr/sbin/nginx')
 SSHD_BIN=$(command -v sshd 2>/dev/null || printf '/usr/sbin/sshd')
 CRONTAB_BIN=$(command -v crontab 2>/dev/null || printf '/usr/bin/crontab')
 TIMEOUT_BIN=$(command -v timeout 2>/dev/null || printf '/usr/bin/timeout')
+CHPASSWD_BIN=$(command -v chpasswd 2>/dev/null || true)
+case "$CHPASSWD_BIN" in
+    /*) ;;
+    *) CHPASSWD_BIN=/usr/sbin/chpasswd ;;
+esac
 DNS_TXT_BIN=${R3PANEL_DNS_TXT_BIN:-dig}
 
 write_file "$CONFIG_PATH" 0640 root:r3panel-web <<__R3PANEL_CONF__
@@ -923,6 +928,8 @@ mysql_bin       = $MYSQL_BIN
 mysqldump_bin   = $MYSQLDUMP_BIN
 crontab_bin     = $CRONTAB_BIN
 cron_timeout_bin = $TIMEOUT_BIN
+chpasswd_bin    = $CHPASSWD_BIN
+ssh_password_auth = true
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
