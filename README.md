@@ -111,7 +111,7 @@ wrapper that pins the login to `<username>`.
 
 The nginx map generator and the static site block
 is embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file. The web UI is
-the next milestone. See [DESIGN.md](DESIGN.md).
+the next milestone. See [docs/design.md](docs/design.md).
 
 ## Build
 
@@ -123,9 +123,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ## Documentation
 
-- [DESIGN.md](DESIGN.md) — architecture, identity, roles, domains, quotas and ADR decision records.
-- [SECURITY.md](SECURITY.md) — threat model, privilege surface, invariants.
-- [AUDIT.md](AUDIT.md) — invariant-to-code map, attack-class checklist, findings log.
+- [docs/design.md](docs/design.md) — architecture, identity, roles, domains, quotas and ADR decision records.
+- [docs/deployment.md](docs/deployment.md) — install/uninstall, configuration, TLS, API and operations guide.
+- [docs/security.md](docs/security.md) — threat model, privilege surface, invariants.
+- [docs/audit.md](docs/audit.md) — invariant-to-code map, attack-class checklist, findings log.
 
 ## Non-goals
 

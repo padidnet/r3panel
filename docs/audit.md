@@ -6,7 +6,7 @@ deployment assets embedded in `scripts/install.sh`.
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
-[SECURITY.md](SECURITY.md) to the code that enforces it and the test that
+[docs/security.md](docs/security.md) to the code that enforces it and the test that
 proves it, lists the attack classes to look for, and records findings.
 
 Auditors are expected to add findings to the log at the bottom. An invariant
@@ -14,9 +14,9 @@ without a test is a finding, not a note.
 
 ## How to audit
 
-1. Read [SECURITY.md](SECURITY.md): assets, adversaries, trust boundaries,
+1. Read [docs/security.md](docs/security.md): assets, adversaries, trust boundaries,
    routing-policy boundary, residual risks.
-2. Read [DESIGN.md](DESIGN.md): tenancy, lifecycle, queue contract, config
+2. Read [docs/design.md](docs/design.md): tenancy, lifecycle, queue contract, config
    generation.
 3. Walk the invariant table below in order. For each row, read the code, run the
    test, and try to break the invariant by hand.
