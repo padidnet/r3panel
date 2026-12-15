@@ -9,11 +9,11 @@ Type=oneshot
 ExecStart=/usr/local/libexec/r3panel-helper reconcile
 
 # The helper is the only privileged code in the project. It needs /etc for
-# useradd and php-fpm pools, /srv for user home trees, /run for readiness and
+# useradd and php-fpm pools, /home for user home trees, /run for readiness and
 # sockets, and /var/lib for panel state. It never listens on the network.
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=yes
+ProtectHome=no
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

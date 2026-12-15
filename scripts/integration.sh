@@ -168,7 +168,7 @@ wait_active() { systemctl is-active --quiet "$1"; }
 
 log "bootstrap root user and create hosting user via CLI"
 printf '%s\n' 'root integration password 123' | runuser -u r3panel -- \
-    r3panel --config "$CONFIG" user add admin --role root --json > /tmp/root.json
+    r3panel --config "$CONFIG" user add siteadmin --role root --json > /tmp/root.json
 ROOT_ID="$(python3 -c 'import json; print(json.load(open("/tmp/root.json"))["id"])')"
 printf '%s\n' "$SHOP_PASSWORD" | runuser -u r3panel -- \
     r3panel --config "$CONFIG" user add shop --php 8.2 --quota-mb 0 --json > /tmp/shop.json

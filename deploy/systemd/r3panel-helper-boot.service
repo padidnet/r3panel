@@ -14,7 +14,7 @@ ExecStart=/usr/local/libexec/r3panel-helper boot
 # but remains writable for SQLite WAL bookkeeping.
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=yes
+ProtectHome=no
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

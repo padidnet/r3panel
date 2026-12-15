@@ -874,13 +874,18 @@ fn files_authorize_accepts_cookie_and_basic_with_user_scope() {
 #[test]
 fn basic_auth_shares_login_throttling() {
     let mut fixture = fixture("files-throttle");
-    let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let admin = add_user(
+        &mut fixture.app,
+        "siteadmin",
+        "correct horse battery",
+        "root",
+    );
     let app = &mut fixture.app;
     for _ in 0..LOGIN_ATTEMPTS {
         let mut request = request("GET", "/v1/files/authorize", None);
         request.headers.push((
             "authorization".to_string(),
-            basic_header("admin", "wrong horse battery"),
+            basic_header("siteadmin", "wrong horse battery"),
         ));
         request.headers.push((
             "x-original-uri".to_string(),
@@ -891,7 +896,7 @@ fn basic_auth_shares_login_throttling() {
     let mut blocked = request("GET", "/v1/files/authorize", None);
     blocked.headers.push((
         "authorization".to_string(),
-        basic_header("admin", "correct horse battery"),
+        basic_header("siteadmin", "correct horse battery"),
     ));
     blocked.headers.push((
         "x-original-uri".to_string(),

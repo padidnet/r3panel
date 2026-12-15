@@ -2,12 +2,12 @@
 //!
 //! A hosting user has two identifiers with different jobs:
 //!
-//! - `id`: immutable, numeric, allocated once, also the Unix uid and gid.
-//!   It is the key for every system object.
-//! - `username`: changeable, human-readable login label.
-//!   It never appears in a path, unit name or database name.
+//! - `username`: immutable login and OS identity used in paths, units and
+//!   database prefixes.
+//! - `id`: immutable, numeric, allocated once, also the Unix uid and gid and
+//!   the relational key.
 //!
-//! Panel users follow the same split: immutable `id`, changeable `username`.
+//! An optional `display_name` is the only human-facing label that can change.
 
 use std::fmt;
 
@@ -158,6 +158,12 @@ pub fn validate_username(value: &str) -> Result<String, HostingError> {
             | "nginx"
             | "php-fpm"
             | "cron"
+            | "admin"
+            | "adm"
+            | "sudo"
+            | "users"
+            | "staff"
+            | "wheel"
             | "r3panel"
     ) || name.starts_with("r3panel_")
         || name.starts_with("r3panel-")
