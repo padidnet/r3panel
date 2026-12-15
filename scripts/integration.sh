@@ -382,7 +382,7 @@ wait_for "renamed user running" bash -c '
 test -f /etc/php/8.2/fpm/pool.d/store.conf
 test ! -e /etc/php/8.2/fpm/pool.d/shop.conf
 RENAMED_WEB="/home/store/sites/shop"
-sed -i "s/'shop'/'store'/" "$RENAMED_WEB/index.php"
+sed -i -e "s/'shop'/'store'/g" -e "s/shop_shopdb/store_shopdb/g" "$RENAMED_WEB/index.php"
 wait_for "renamed site serves PHP against renamed database" bash -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'

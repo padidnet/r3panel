@@ -843,7 +843,6 @@ fn password_database_user_is_converged_rotated_disabled_and_redacted() {
 
 fn started_stopped_user_with_password_database(
     fixture: &mut Fixture,
-    name: &str,
 ) -> (store::User, store::UserDatabase) {
     let user = add(fixture, hosting::State::Starting);
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
@@ -866,7 +865,6 @@ fn started_stopped_user_with_password_database(
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();
     reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
-    let _ = name;
     let user = fixture.store.user(user.id).unwrap().unwrap();
     let database = fixture.store.user_database(database.id).unwrap().unwrap();
     (user, database)
@@ -875,7 +873,7 @@ fn started_stopped_user_with_password_database(
 #[test]
 fn admin_rename_moves_home_databases_secrets_and_keeps_backup() {
     let mut fixture = fixture("rename");
-    let (user, database) = started_stopped_user_with_password_database(&mut fixture, "rename");
+    let (user, database) = started_stopped_user_with_password_database(&mut fixture);
     let old_home = names::home(&fixture.config.user_root, &user.username);
     let new_home = names::home(&fixture.config.user_root, "store");
     assert!(old_home.is_dir());
@@ -940,7 +938,7 @@ fn admin_rename_moves_home_databases_secrets_and_keeps_backup() {
 #[test]
 fn failed_rename_rolls_back_os_home_databases_and_services() {
     let mut fixture = fixture("rename-rollback");
-    let (user, database) = started_stopped_user_with_password_database(&mut fixture, "rollback");
+    let (user, database) = started_stopped_user_with_password_database(&mut fixture);
     let old_home = names::home(&fixture.config.user_root, &user.username);
     let new_home = names::home(&fixture.config.user_root, "store");
     let job = fixture

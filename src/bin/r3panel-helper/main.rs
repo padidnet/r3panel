@@ -660,9 +660,8 @@ fn execute_rename(
             return Ok(());
         }
     };
-    let backup_result = create_rename_backup(config, store, runner, &manifest, job.id);
-    let (backup_dir, backup_error) = match backup_result {
-        Ok(path) => (path, None),
+    let backup_dir = match create_rename_backup(config, store, runner, &manifest, job.id) {
+        Ok(path) => path,
         Err(error) => {
             update_rename_job(
                 store,
@@ -686,9 +685,6 @@ fn execute_rename(
         "",
         None,
     )?;
-    if let Some(error) = backup_error {
-        return Err(error);
-    }
     let result = rename_steps(config, store, runner, job, &manifest, &backup_dir);
     if let Err(error) = result {
         let current = store
