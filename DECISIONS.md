@@ -418,7 +418,7 @@ edge cases), keeping the old `cron.php` systemd timer (not arbitrary commands).
 
 `/usr/share/r3panel/index.php` is a root-owned wrapper around the pinned
 Adminer file. nginx derives `R3PANEL_DB_USER=<username>` from the authenticated
-URL id; the wrapper pins Adminer's credentials to `localhost` / that account /
+URL; the wrapper pins Adminer's credentials to `localhost` / that account /
 empty password, overrides `login()` to accept only that identity, and
 auto-submits the prefilled form once. MariaDB authenticates the PHP-FPM worker
 by unix_socket uid; multiple user databases appear in Adminer's database list.
@@ -429,10 +429,10 @@ database CRUD endpoints.
 ## ADR-046 — Adminer is fetched and verified, not vendored
 
 The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
-third-party code, so it is not tracked in this repository. `install.sh` embedded Adminer wrapper
-contains only the 61-line r3panel wrapper and a root-only `fetch.sh` that
-downloads the pinned upstream release URL, verifies its SHA-256, and installs
-it root-owned `/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
+third-party code, so it is not tracked in this repository. `install.sh` embeds
+the 61-line root-owned wrapper and downloads the pinned upstream release URL,
+verifies its SHA-256, and installs it root-owned
+`/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
 minified upstream file in the audit surface (first tried in rc.46), or running
 Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP and
 breaks per-user uid/unix_socket authentication).
@@ -440,9 +440,9 @@ breaks per-user uid/unix_socket authentication).
 
 ## ADR-047 — Dufs is fetched and verified, not vendored
 
-Like Adminer, Dufs is an external root-owned dependency. `install.sh` pinned Dufs download
-pins Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release
-tarball, verifies both tarball and extracted binary SHA-256, and installs it
+Like Adminer, Dufs is an external root-owned dependency. `install.sh` pins
+Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release tarball,
+verifies both tarball and extracted binary SHA-256, and installs it
 root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
 or a local cache/mirror; runtime services remain local. Rejected: vendoring the
 binary in Git (large opaque blob), unpinned latest download (supply-chain drift).
