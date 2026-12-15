@@ -137,7 +137,7 @@ The fuzz job runs weekly in CI with a 180-second budget per target.
 | F-005 | 2026-12-13 | Domain add was not idempotent after a map write failure | low | same-owner retry accepted | code review |
 | F-006 | 2026-12-13 | Purge left the Unix user/group behind | low | `userdel`/`groupdel` on purge | rehearsal |
 | F-007 | 2026-12-13 | Helper sandbox blocked FPM logging and nginx socket creation | low | four documented exceptions | ADR-034 |
-| F-008 | 2026-12-13 | Panel could have replaced the static nginx site block | high | `site.conf` root-owned; panel has no write access | deploy |
+| F-008 | 2026-12-13 | Panel could have replaced the static nginx site block | high | `site.conf` root-owned; panel has no write access | install.sh |
 | F-009 | 2026-12-13 | Map file writable by the panel | critical | map dir root-owned; panel write denied | rehearsal |
 | F-010 | 2026-12-13 | A compromised panel could bind any hostname to any user (cross-user binding) | medium | DNS TXT verification; proof stored root-only; panel status advisory only | ADR-036, helper verification tests |
 | F-011 | 2026-12-13 | Storing `verified` in the panel database would be forgeable by a compromised panel | high | proof moved to `/var/lib/r3panel-verified` (root `0700`, DB `0600`); map reads only that store | `verified.rs` tests; rehearsal forge test |

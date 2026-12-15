@@ -6,8 +6,8 @@ filesystem project quotas. Debian 12/13 are the reference platforms.
 
 ## 1. Install with install.sh
 
-`install.sh` is a POSIX root installer that replaces the old `deploy/`
-directory. It embeds the systemd units, nginx configuration, tmpfiles rules,
+`install.sh` is a POSIX root installer that replaces the old file-by-file
+deployment layout. It embeds the systemd units, nginx configuration, tmpfiles rules,
 `files.env`, `r3panel.conf` template and Adminer wrapper, so a release archive
 only needs the `r3panel` and `r3panel-helper` binaries:
 
@@ -327,8 +327,8 @@ an untested configuration.
 
 ### nginx
 
-Copy [the TLS section above](nginx/r3panel-site-tls.conf.example)
-to `/etc/nginx/r3panel/site-tls.conf`, edit the certificate paths, and include it
+Create `/etc/nginx/r3panel/site-tls.conf` (the install script ships the HTTP site
+and the default `:8443` panel server), edit the certificate paths, and include it
 from `http {}`:
 
 ```nginx
@@ -410,7 +410,7 @@ Create the first root user. Passwords are read from stdin, never argv:
 
 ```sh
 read -rsp 'password: ' PW
-printf '%s\n' "$PW" | r3panel user add admin --role root
+printf '%s\n' "$PW" | r3panel user add siteadmin --role root
 unset PW
 r3panel user add alice --php 8.2 --quota-mb 2048
 r3panel user password alice
@@ -550,17 +550,17 @@ absolute limit, at most five per user. Passwords are argon2id; session tokens
 are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json`
 and stored as [`openapi.json`](../openapi.json).
 
-**Schema v9 was a breaking model change (current schema is v11).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v13).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
-recreate hosting users/data. Schema v10 added per-domain PHP versions and cron job timeout/memory/log fields.
-Schema v11 made the immutable username the OS account/home/DB prefix key
-(`/home/<username>`, `<username>_<suffix>` databases, PHP version list from
-`php_versions`). Schema v12 added optional per-database password users with
-encrypted secret storage/rotation and database backup metadata. Schema v13 adds
-admin-only rename maintenance jobs with backups and rollback. Upgrading older
-RC data requires recreating/migrating accounts.
+recreate hosting users/data. Schema v10 added per-domain PHP versions and cron
+job timeout/memory/log fields. Schema v11 made the immutable username the OS
+account/home/DB prefix key (`/home/<username>`, `<username>_<suffix>` databases,
+PHP version list from `php_versions`). Schema v12 added optional per-database
+password users with encrypted secret storage/rotation and database backup
+metadata. Schema v13 adds admin-only rename maintenance jobs with backups and
+rollback. Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
