@@ -1198,7 +1198,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                             .parse()?;
                         index += 2;
                     }
-                    "--sha256" => {
+                    "--sha256" | "--checksum-sha256" => {
                         checksum = Some(
                             args.get(index + 1)
                                 .ok_or("--sha256 needs a value")?
@@ -1306,6 +1306,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let mut index = 2;
             let mut timeout_seconds = None;
             let mut memory_mb = None;
+            let mut enabled = true;
             while index < args.len() {
                 match args[index].as_str() {
                     "--timeout" => {
@@ -1324,6 +1325,14 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                         );
                         index += 2;
                     }
+                    "--enabled" => {
+                        enabled = parse_bool(args.get(index + 1).ok_or("--enabled needs true or false")?)?;
+                        index += 2;
+                    }
+                    "--disabled" => {
+                        enabled = false;
+                        index += 1;
+                    }
                     _ => break,
                 }
             }
@@ -1340,7 +1349,120 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 &control::CronJobFields {
                     schedule: Some(schedule),
                     command: Some(&command),
-                    enabled: Some(true),
+                    enabled: Some(enabled),
+                    timeout_seconds,
+                    memory_mb,
+                },
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::cron_job(&job));
+            } else {
+                println!(
+                    "cron {} user={} enabled={} timeout={}s memory={}MiB schedule='{}' command={}",
+                    job.id,
+                    job.user_id,
+                    job.enabled,
+                    job.timeout_seconds,
+                    job.memory_mb,
+                    job.schedule,
+                    job.command
+                );
+            }
+            Ok(())
+        }
+        Some("update") => {
+            let id = resolve_user(
+                &store,
+                args.get(1).ok_or("cron update needs a username or id")?,
+            )?;
+            let job_id: i64 = args
+                .get(2)
+                .ok_or("cron update needs a job id")?
+                .parse()
+                .map_err(|_| "job id must be a number")?;
+            if job_id <= 0 {
+                return Err("job id must be positive".into());
+            }
+            let mut schedule: Option<String> = None;
+            let mut command: Option<String> = None;
+            let mut enabled: Option<bool> = None;
+            let mut timeout_seconds = None;
+            let mut memory_mb = None;
+            let mut index = 3;
+            let mut changed = false;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--schedule" => {
+                        schedule = Some(
+                            args.get(index + 1)
+                                .ok_or("--schedule needs a value")?
+                                .to_string(),
+                        );
+                        index += 2;
+                        changed = true;
+                    }
+                    "--command" => {
+                        command = Some(
+                            args.get(index + 1)
+                                .ok_or("--command needs a value")?
+                                .to_string(),
+                        );
+                        index += 2;
+                        changed = true;
+                    }
+                    "--enabled" => {
+                        enabled = Some(parse_bool(
+                            args.get(index + 1)
+                                .ok_or("--enabled needs true or false")?,
+                        )?);
+                        index += 2;
+                        changed = true;
+                    }
+                    "--enable" => {
+                        enabled = Some(true);
+                        index += 1;
+                        changed = true;
+                    }
+                    "--disable" => {
+                        enabled = Some(false);
+                        index += 1;
+                        changed = true;
+                    }
+                    "--timeout" => {
+                        timeout_seconds = Some(
+                            args.get(index + 1)
+                                .ok_or("--timeout needs seconds")?
+                                .parse()?,
+                        );
+                        index += 2;
+                        changed = true;
+                    }
+                    "--memory-mb" => {
+                        memory_mb = Some(
+                            args.get(index + 1)
+                                .ok_or("--memory-mb needs MiB")?
+                                .parse()?,
+                        );
+                        index += 2;
+                        changed = true;
+                    }
+                    other => return Err(format!("unknown cron update option `{other}`").into()),
+                }
+            }
+            if !changed {
+                return Err("cron update needs at least one option".into());
+            }
+            let job = control::update_cron_job(
+                &mut store,
+                &config,
+                id,
+                job_id,
+                &control::CronJobFields {
+                    schedule: schedule.as_deref(),
+                    command: command.as_deref(),
+                    enabled,
                     timeout_seconds,
                     memory_mb,
                 },
@@ -1413,7 +1535,15 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: cron list <user> | cron add <user> [--timeout S] [--memory-mb N] '<schedule>' <command...> | cron remove <user> <job-id> | cron enable|disable <user> <job-id>".into()),
+        _ => Err("usage: cron list <user> | cron add <user> [--timeout S] [--memory-mb N] [--disabled] '<schedule>' <command...> | cron update <user> <job-id> [--schedule S] [--command C] [--enabled true|false|--enable|--disable] [--timeout S] [--memory-mb N] | cron remove <user> <job-id> | cron enable|disable <user> <job-id>".into()),
+    }
+}
+
+fn parse_bool(value: &str) -> Result<bool, Box<dyn Error>> {
+    match value {
+        "true" | "yes" | "1" => Ok(true),
+        "false" | "no" | "0" => Ok(false),
+        _ => Err(format!("`{value}` must be true or false").into()),
     }
 }
 

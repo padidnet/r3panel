@@ -4,6 +4,8 @@
 //! `system`, mutates through `control`, and keeps rendering/state transitions
 //! in separate pure modules for `TestBackend` tests.
 
+pub mod actions;
+mod apply;
 pub mod model;
 pub mod ui;
 
@@ -20,9 +22,10 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::{config, control, store, system};
+use crate::{config, store};
 
-use self::model::{apply_key, load, Effect, Key, Message, TuiState};
+use self::apply::apply_effect;
+use self::model::{apply_key, load, Key, TuiState};
 
 /// Enter the terminal UI and block until the operator quits.
 pub fn run(config_path: &Path) -> Result<(), Box<dyn Error>> {
@@ -83,81 +86,13 @@ fn map_key(event: KeyEvent) -> Option<Key> {
         KeyCode::BackTab => Some(Key::BackTab),
         KeyCode::Enter => Some(Key::Enter),
         KeyCode::Esc => Some(Key::Esc),
+        KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::Home => Some(Key::Home),
         KeyCode::End => Some(Key::End),
         KeyCode::Char('c') if event.modifiers.contains(KeyModifiers::CONTROL) => Some(Key::CtrlC),
         KeyCode::Char(character) => Some(Key::Char(character)),
         _ => None,
     }
-}
-
-fn apply_effect(
-    store: &mut store::Store,
-    config: &config::Config,
-    state: &mut TuiState,
-    effect: Effect,
-) {
-    if effect == Effect::Refresh {
-        match reload(store, config, state) {
-            Ok(()) => state.set_message(Message::info("refreshed")),
-            Err(error) => state.set_message(Message::error(error)),
-        }
-        return;
-    }
-    let result = match effect {
-        Effect::Refresh => unreachable!(),
-        Effect::StartUser { id, username } => control::user_action(
-            store,
-            config,
-            id,
-            control::UserAction::Start,
-            None,
-            system::now(),
-        )
-        .map(|_| format!("start queued for {username}"))
-        .map_err(|error| error.to_string()),
-        Effect::StopUser { id, username } => control::user_action(
-            store,
-            config,
-            id,
-            control::UserAction::Stop,
-            None,
-            system::now(),
-        )
-        .map(|_| format!("stop queued for {username}"))
-        .map_err(|error| error.to_string()),
-        Effect::SetUserPackage {
-            user_id,
-            username,
-            package_id,
-            package_label,
-        } => control::set_user_package(store, config, user_id, package_id, None, system::now())
-            .map(|_| {
-                if package_id.is_some() {
-                    format!("{username} assigned package {package_label}")
-                } else {
-                    format!("{username} package cleared")
-                }
-            })
-            .map_err(|error| error.to_string()),
-    };
-    match result {
-        Ok(message) => match reload(store, config, state) {
-            Ok(()) => state.set_message(Message::info(message)),
-            Err(error) => state.set_message(Message::error(error)),
-        },
-        Err(error) => state.set_message(Message::error(error)),
-    }
-}
-
-fn reload(
-    store: &store::Store,
-    config: &config::Config,
-    state: &mut TuiState,
-) -> Result<(), String> {
-    let data = load(store, config).map_err(|error| error.to_string())?;
-    state.set_data(data);
-    Ok(())
 }
 
 fn install_panic_hook() {
@@ -190,9 +125,14 @@ impl Drop for TerminalGuard {
 }
 
 #[cfg(test)]
+#[path = "parity.rs"]
+mod parity;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::packages::PackageFields;
+    use crate::tui::model::Effect;
     use std::fs;
 
     fn fixture(name: &str) -> (std::path::PathBuf, config::Config, store::Store) {
@@ -305,6 +245,316 @@ mod tests {
             state.message.as_ref().map(|m| m.text.as_str()),
             Some("refreshed")
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn apply_effect_executes_mutation_families() {
+        let (root, config, mut store) = fixture("all-actions");
+        let data = load(&store, &config).unwrap();
+        let mut state = TuiState::new(data);
+
+        let fields = crate::packages::PackageFields {
+            name: "starter".to_string(),
+            quota_mb: 1024,
+            quota_inodes: 0,
+            bandwidth_mb: 0,
+            max_domains: 5,
+            max_databases: 5,
+            max_ssh_keys: 5,
+            max_cron_jobs: 5,
+            default_php: "8.2".to_string(),
+        };
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddPackage { fields },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        assert_eq!(state.data.packages.len(), 1);
+        let package_id = state.data.packages[0].id;
+
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddUser {
+                username: "carol".to_string(),
+                display_name: String::new(),
+                password: "correct horse battery".to_string(),
+                role: "user".to_string(),
+                php: None,
+                quota_mb: None,
+                quota_inodes: None,
+                bandwidth_mb: None,
+                max_domains: None,
+                max_databases: None,
+                max_ssh_keys: None,
+                max_cron_jobs: None,
+                package_id: Some(package_id),
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        let user_id = state.data.users[0].id;
+        let username = state.data.users[0].username.clone();
+
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetDisplayName {
+                user_id,
+                username: username.clone(),
+                display_name: "Carol".to_string(),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetUserDisabled {
+                user_id,
+                username: username.clone(),
+                disabled: true,
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetUserRole {
+                user_id,
+                username: username.clone(),
+                role: "user".to_string(),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetUserOverrides {
+                user_id,
+                username: username.clone(),
+                patch: crate::control::OverridePatch {
+                    quota_mb: Some(Some(2048)),
+                    ..crate::control::OverridePatch::default()
+                },
+                clear_all: false,
+            },
+        );
+        assert_eq!(state.data.users[0].quota_mb, 2048);
+
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddDomain {
+                user_id,
+                username: username.clone(),
+                host: "shop.example.com".to_string(),
+                web_path: Some("sites/shop".to_string()),
+                php: Some("8.2".to_string()),
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::UpdateDomain {
+                user_id,
+                username: username.clone(),
+                host: "shop.example.com".to_string(),
+                web_path: Some("public_html".to_string()),
+                php: None,
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::VerifyDomain {
+                user_id,
+                username: username.clone(),
+                host: "shop.example.com".to_string(),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemoveDomain {
+                user_id,
+                username: username.clone(),
+                host: "shop.example.com".to_string(),
+            },
+        );
+        assert_eq!(state.data.domains.len(), 0);
+
+        let public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX laptop".to_string();
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddKey {
+                user_id,
+                username: username.clone(),
+                name: "laptop".to_string(),
+                public_key,
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        let key_id = state.data.keys[0].key.id;
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemoveKey {
+                user_id,
+                username: username.clone(),
+                key_id,
+                name: "laptop".to_string(),
+            },
+        );
+
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddDatabase {
+                user_id,
+                username: username.clone(),
+                name: "appdb".to_string(),
+                password_user: false,
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        let database_id = state.data.databases[0].database.id;
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetDatabasePassword {
+                user_id,
+                username: username.clone(),
+                database_id,
+                name: "carol_appdb".to_string(),
+                enabled: false,
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddBackup {
+                user_id,
+                username: username.clone(),
+                database_id,
+                label: "nightly".to_string(),
+                size_bytes: 10,
+                checksum_sha256: None,
+                status: None,
+            },
+        );
+        assert_eq!(state.data.backups.len(), 1);
+        let backup_id = state.data.backups[0].backup.id;
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemoveBackup {
+                user_id,
+                username: username.clone(),
+                database_id,
+                database_name: "carol_appdb".to_string(),
+                backup_id,
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemoveDatabase {
+                user_id,
+                username: username.clone(),
+                database_id,
+                name: "carol_appdb".to_string(),
+            },
+        );
+
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::AddCronJob {
+                user_id,
+                username: username.clone(),
+                schedule: "*/5 * * * *".to_string(),
+                command: "echo hi".to_string(),
+                enabled: true,
+                timeout_seconds: None,
+                memory_mb: None,
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        let job_id = state.data.cron[0].job.id;
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::UpdateCronJob {
+                user_id,
+                username: username.clone(),
+                job_id,
+                schedule: None,
+                command: None,
+                enabled: Some(false),
+                timeout_seconds: Some(60),
+                memory_mb: Some(128),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemoveCronJob {
+                user_id,
+                username: username.clone(),
+                job_id,
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::DeleteUser {
+                id: user_id,
+                username,
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
         let _ = fs::remove_dir_all(root);
     }
 

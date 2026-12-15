@@ -440,9 +440,10 @@ The first root user is the API bootstrap and is also a hosting user with its
 own home directory and uid. A normal user can manage only its own account
 resources (domains, databases, keys, cron); root can manage every user.
 `r3panel user start|stop|delete` changes the lifecycle; usernames are immutable
-for users, and `r3panel user display-name <username> <label>` sets the optional
-display label; `stop` disables PHP/web and cron while SFTP, Dufs and databases
-remain available.
+for users, `r3panel user display-name <username> <label>` sets the optional
+display label, and `r3panel user role <username> root|user` changes the role.
+`stop` disables PHP/web and cron while SFTP, Dufs and databases remain
+available.
 
 An operator can run an explicit rename maintenance operation only for a
 stopped user:
@@ -787,6 +788,7 @@ cPanel-style cron jobs are real per-user crontabs managed by the standard
 ```sh
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 r3panel cron list shop
+r3panel cron update shop 1 --schedule '*/10 * * * *' --command 'php cron.php' --timeout 120 --memory-mb 256
 r3panel cron disable shop 1
 r3panel cron enable shop 1
 r3panel cron remove shop 1
@@ -868,12 +870,23 @@ functions as the CLI; it never shells out to `r3panel` and never uses the HTTP
 API. It requires an interactive terminal and drops from root to the state
 directory owner like other CLI commands. Screens cover dashboard, users,
 packages, domains, databases, SSH keys, cron, audit and queue/rename jobs.
-Users can be started/stopped and assigned packages after a confirmation; every
-mutation is queued and audited exactly like the CLI/API path.
 
-Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `j`/`k` or arrows
-select, `r` reloads, `?` shows help and `q` quits. On the users screen `s`
-starts, `x` stops and `p` opens the package picker.
+Pressing `a` opens the action palette for the selected screen/row. It exposes
+all CLI/API mutations: user add/password/role/disable/delete/rename/package/
+overrides, package add/update/remove, domain add/update/verify/remove, key
+add/remove, database add/remove/password toggle/rotate/reveal and backup
+metadata, and cron add/update/enable/disable/remove. Forms use the same field
+names as the local API JSON parameters; destructive/rotation actions require a
+`[y]` confirmation. Every mutation is queued and audited exactly like the
+CLI/API path. User shortcuts `s` start, `x` stop and `p` package picker remain.
+A test (`cli_and_tui_cover_local_api_mutation_parameters`) measures both CLI
+and TUI against the generated local OpenAPI operation parameters and fails if
+coverage drops below 100%.
+
+Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `Up`/`Down` or
+`j`/`k` select, `a` actions, `r` reloads, `?` shows help and `q` quits. In a
+form, type to edit, `Tab`/arrows move fields, Space toggles booleans,
+Backspace deletes, `Enter` submits and `Esc` cancels.
 
 The same read models are available non-interactively:
 

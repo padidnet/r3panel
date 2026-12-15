@@ -44,6 +44,7 @@ r3panel user stop shop
 r3panel user delete shop --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
+r3panel user role shop user
 r3panel package add starter --quota-mb 2048 --max-domains 2 --default-php 8.2
 r3panel user add blog --package starter            # inherits package limits
 r3panel user package shop starter                   # preserve explicit overrides
@@ -63,6 +64,7 @@ r3panel database rotate shop 1
 r3panel database password shop 1
 r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel cron update shop 1 --timeout 120 --enable
 r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
@@ -84,7 +86,9 @@ stdin. Add `--json` to `init`, `doctor`, and `user`, `package`, `domain`, `key`,
 automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
 present. `doctor` exits non-zero if any check fails. `tui` is local-only, uses
 the same in-process service functions as the CLI, and refuses a non-interactive
-terminal.
+terminal. Its action palette (`a`) exposes every CLI/API mutation through
+forms with the same parameter names as the local API, measured by a parity
+test against the generated OpenAPI document.
 
 `r3panel serve` listens on `/run/r3panel/api.sock` (mode `0660`,
 `r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;

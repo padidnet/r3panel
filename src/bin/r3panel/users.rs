@@ -19,7 +19,7 @@ const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
-user display-name <username> <label> | user bandwidth <username|id> | \
+user display-name <username> <label> | user role <username> <root|user> | user bandwidth <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
 user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
@@ -50,6 +50,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("rename") => rename(&config, &mut store, args),
         Some("rename-status") => rename_status(&store, args),
         Some("display-name") => display_name(&mut store, args),
+        Some("role") => role(&mut store, args),
         Some("bandwidth") => bandwidth(&store, args),
         Some("package") => user_package(&config, &mut store, args),
         Some("overrides") => user_overrides(&store, args),
@@ -241,7 +242,7 @@ fn disabled(
     disabled: bool,
 ) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
-    store.set_disabled(&username, disabled)?;
+    control::set_user_disabled(store, &username, disabled, None, super::now()?)?;
     output(
         args,
         json!({ "username": username, "disabled": disabled }),
@@ -329,6 +330,17 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
         println!("user {} display_name={}", user.username, user.display_name);
     }
     Ok(())
+}
+
+fn role(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let username = auth::validate_username(required(args, 1, "username")?)?;
+    let role = required(args, 2, "role")?;
+    let user = control::set_user_role(store, &username, role, None, super::now()?)?;
+    output(
+        args,
+        present::user(&user),
+        &format!("user {} role={}", user.username, user.role),
+    )
 }
 
 fn bandwidth(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {

@@ -7,7 +7,8 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Table
 use ratatui::Frame;
 
 use super::model::{
-    ConfirmAction, CronRow, DatabaseRow, KeyRow, Message, Modal, Screen, TuiState, SCREENS,
+    ActionChoice, CronRow, DatabaseRow, FieldKind, FormState, KeyRow, Message, Modal, Screen,
+    TuiState, SCREENS,
 };
 use crate::domains;
 
@@ -332,10 +333,7 @@ fn render_packages(frame: &mut Frame, area: Rect, state: &TuiState) {
                 field("name", package.name.clone()),
                 field("quota_mb", package.quota_mb.to_string()),
                 field("quota_inodes", package.quota_inodes.to_string()),
-                field(
-                    "bandwidth_mb",
-                    format!("{} (metadata)", package.bandwidth_mb),
-                ),
+                field("bandwidth_mb", package.bandwidth_mb.to_string()),
                 field("max_domains", package.max_domains.to_string()),
                 field("max_databases", package.max_databases.to_string()),
                 field("max_ssh_keys", package.max_ssh_keys.to_string()),
@@ -452,7 +450,7 @@ fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
         .get(state.selected())
         .map(|row| {
             let database = &row.database;
-            vec![
+            let mut lines = vec![
                 field("id", database.id.to_string()),
                 field("user", row.username.clone()),
                 field("name", database.name.clone()),
@@ -464,7 +462,27 @@ fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
                 field("password_version", database.password_version.to_string()),
                 field("rotated_at", option_i64(database.password_rotated_at)),
                 field("created_at", database.created_at.to_string()),
-            ]
+            ];
+            let backups: Vec<_> = state
+                .data
+                .backups
+                .iter()
+                .filter(|backup| backup.database_id == database.id)
+                .collect();
+            if backups.is_empty() {
+                lines.push(field("backups", "-"));
+            } else {
+                for backup in backups {
+                    lines.push(field(
+                        &format!("backup {}", backup.backup.id),
+                        format!(
+                            "{} status={} size={}",
+                            backup.backup.label, backup.backup.status, backup.backup.size_bytes
+                        ),
+                    ));
+                }
+            }
+            lines
         })
         .unwrap_or_default();
     render_list(
@@ -752,9 +770,9 @@ fn render_list(
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {
     let hints = if state.screen == Screen::Users {
-        "Tab/←→ screen  ↑↓/jk select  r refresh  s start  x stop  p package  ? help  q quit"
+        "Tab/←→ screen  ↑↓ select  a actions  r refresh  s start  x stop  p package  ? help  q quit"
     } else {
-        "Tab/←→ screen  ↑↓/jk select  1-9 jump  r refresh  ? help  q quit"
+        "Tab/←→ screen  ↑↓ select  a actions  1-9 jump  r refresh  ? help  q quit"
     };
     let mut lines = vec![Line::from(Span::styled(
         hints,
@@ -785,7 +803,11 @@ fn message_line(message: &Message) -> Line<'static> {
 fn render_modal(frame: &mut Frame, area: Rect, state: &TuiState, modal: &Modal) {
     match modal {
         Modal::Help => render_help(frame, area),
-        Modal::Confirm { action } => render_confirm(frame, area, action),
+        Modal::Confirm { prompt, .. } => render_confirm(frame, area, prompt),
+        Modal::ActionMenu { choices, selected } => {
+            render_action_menu(frame, area, choices, *selected)
+        }
+        Modal::Form(form) => render_form(frame, area, form),
         Modal::PackagePicker {
             username, selected, ..
         } => render_package_picker(frame, area, state, username, *selected),
@@ -793,7 +815,7 @@ fn render_modal(frame: &mut Frame, area: Rect, state: &TuiState, modal: &Modal) 
 }
 
 fn render_help(frame: &mut Frame, area: Rect) {
-    let popup = centered(area, 72, 18);
+    let popup = centered(area, 72, 24);
     frame.render_widget(Clear, popup);
     let lines = vec![
         Line::from(Span::styled("Navigation", Style::default().fg(Color::Cyan))),
@@ -802,16 +824,15 @@ fn render_help(frame: &mut Frame, area: Rect) {
         Line::from("  Up / Down / j / k             select a row"),
         Line::from("  Home / End / g / G            first / last row"),
         Line::from("  r                             reload panel state"),
+        Line::from("  a                             open action palette for this screen"),
         Line::from("  ? / Esc / Enter               close this help"),
         Line::from("  q / Ctrl-C                    quit"),
         Line::from(""),
-        Line::from(Span::styled(
-            "Users screen",
-            Style::default().fg(Color::Cyan),
-        )),
-        Line::from("  s                             start selected user (confirm)"),
-        Line::from("  x                             stop selected user (confirm)"),
-        Line::from("  p                             assign or clear package (confirm)"),
+        Line::from(Span::styled("Actions", Style::default().fg(Color::Cyan))),
+        Line::from("  a                             all actions for selected screen/row"),
+        Line::from("  forms: type to edit, Tab/Up/Down move, Space toggles bool,"),
+        Line::from("         Enter submits, Esc cancels; destructive actions confirm"),
+        Line::from("  users: s start, x stop, p package picker (direct shortcuts)"),
         Line::from(""),
         Line::from("All mutations use the shared in-process service layer and are audited."),
     ];
@@ -821,19 +842,91 @@ fn render_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, popup);
 }
 
-fn render_confirm(frame: &mut Frame, area: Rect, action: &ConfirmAction) {
-    let popup = centered(area, 64, 9);
+fn render_confirm(frame: &mut Frame, area: Rect, prompt: &str) {
+    let popup = centered(area, 64, 10);
     frame.render_widget(Clear, popup);
-    let text = match action {
-        ConfirmAction::StartUser { id, username } => format!(
-            "Start user {username} (id {id})?\n\nThe helper will converge the account to running.\n\n[y] confirm   [n] cancel"
-        ),
-        ConfirmAction::StopUser { id, username } => format!(
-            "Stop user {username} (id {id})?\n\nThe helper will stop PHP pools and clear cron jobs.\n\n[y] confirm   [n] cancel"
-        ),
-    };
-    let paragraph = Paragraph::new(text)
+    let paragraph = Paragraph::new(prompt.to_string())
         .block(panel("Confirm"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup);
+}
+
+fn render_action_menu(frame: &mut Frame, area: Rect, choices: &[ActionChoice], selected: usize) {
+    let height = (choices.len() as u16 + 5).min(area.height);
+    let popup = centered(area, 72, height);
+    frame.render_widget(Clear, popup);
+    let mut lines = vec![Line::from("Choose an action:"), Line::from("")];
+    for (index, choice) in choices.iter().enumerate() {
+        let marker = if index == selected { "> " } else { "  " };
+        let style = if index == selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{marker}{}", choice.label),
+            style,
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from("Up/Down select  Enter open  Esc cancel"));
+    let paragraph = Paragraph::new(lines)
+        .block(panel("Actions"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup);
+}
+
+fn render_form(frame: &mut Frame, area: Rect, form: &FormState) {
+    let height = (form.fields.len() as u16 + 7).min(area.height);
+    let popup = centered(area, 84, height);
+    frame.render_widget(Clear, popup);
+    let mut lines = vec![
+        Line::from(format!(
+            "{} for {}",
+            form.kind.title(),
+            form.context
+                .username
+                .clone()
+                .or_else(|| form.context.package_name.clone())
+                .or_else(|| form.context.host.clone())
+                .or_else(|| form.context.database_name.clone())
+                .unwrap_or_else(|| "panel".to_string())
+        )),
+        Line::from(""),
+    ];
+    for (index, field) in form.fields.iter().enumerate() {
+        let selected = index == form.selected;
+        let value = if field.kind == FieldKind::Secret && !field.value.is_empty() {
+            "*".repeat(field.value.chars().count())
+        } else {
+            field.value.clone()
+        };
+        let marker = if selected { "> " } else { "  " };
+        let style = if selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{marker}{:<18} {}", format!("{}:", field.label), value),
+            style,
+        )));
+    }
+    lines.push(Line::from(""));
+    if let Some(field) = form.selected_field() {
+        lines.push(Line::from(format!("Hint: {}", field.hint)));
+    }
+    if let Some(error) = &form.error {
+        lines.push(Line::from(Span::styled(
+            format!("Error: {error}"),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    lines.push(Line::from(
+        "Up/Down/Tab field  Space toggles bool  Enter submit  Esc cancel",
+    ));
+    let paragraph = Paragraph::new(lines)
+        .block(panel(form.kind.title()))
         .wrap(Wrap { trim: false });
     frame.render_widget(paragraph, popup);
 }
@@ -902,7 +995,7 @@ mod tests {
     use crate::packages::Package;
     use crate::store;
     use crate::system::Status;
-    use crate::tui::model::{ConfirmAction, Data, Modal, Screen, TuiState};
+    use crate::tui::model::{ActionKind, Data, Effect, Modal, Screen, TuiState};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -1062,6 +1155,22 @@ mod tests {
                     },
                 },
             ],
+            backups: vec![super::super::model::DatabaseBackupRow {
+                username: "alice".to_string(),
+                database_id: 3,
+                backup: store::DatabaseBackup {
+                    id: 9,
+                    database_id: 3,
+                    user_id: 30_000,
+                    label: "nightly".to_string(),
+                    size_bytes: 4096,
+                    checksum_sha256: "a".repeat(64),
+                    status: "verified".to_string(),
+                    created_at: 20,
+                    completed_at: Some(21),
+                },
+            }],
+            php_versions: vec!["8.2".to_string(), "8.3".to_string()],
             jobs: crate::system::Jobs {
                 queue_pending: vec![30_000],
                 active_rename_jobs: vec![store::RenameJob {
@@ -1157,16 +1266,36 @@ mod tests {
         state.modal = Some(Modal::Help);
         let screen = draw(&state);
         assert!(screen.contains("Navigation"));
-        assert!(screen.contains("Users screen"));
+        assert!(screen.contains("Actions"));
         state.modal = Some(Modal::Confirm {
-            action: ConfirmAction::StartUser {
+            prompt: "Start user alice?\n\n[y] confirm   [n] cancel".to_string(),
+            effect: Box::new(Effect::StartUser {
                 id: 30_000,
                 username: "alice".to_string(),
-            },
+            }),
         });
         let screen = draw(&state);
         assert!(screen.contains("Start user alice"));
         assert!(screen.contains("[y] confirm"));
+        state.modal = Some(Modal::ActionMenu {
+            choices: vec![ActionChoice {
+                kind: ActionKind::AddUser,
+                label: "Add user".to_string(),
+                context: Default::default(),
+            }],
+            selected: 0,
+        });
+        let screen = draw(&state);
+        assert!(screen.contains("Choose an action"));
+        assert!(screen.contains("Add user"));
+        state.modal = Some(Modal::Form(crate::tui::actions::build_form(
+            ActionKind::AddUser,
+            Default::default(),
+            &sample_data(),
+        )));
+        let screen = draw(&state);
+        assert!(screen.contains("Username"));
+        assert!(screen.contains("Password"));
     }
 
     #[test]

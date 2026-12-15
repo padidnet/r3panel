@@ -96,6 +96,8 @@ pub enum ControlError {
     MissingPackage(i64),
     /// A package-defined count/resource limit was reached.
     PackageLimit(String),
+    /// A role value was not `root` or `user`.
+    InvalidRole(String),
 }
 
 impl fmt::Display for ControlError {
@@ -128,6 +130,7 @@ impl fmt::Display for ControlError {
             Self::Package(error) => write!(f, "{error}"),
             Self::MissingPackage(id) => write!(f, "package {id} does not exist"),
             Self::PackageLimit(message) => write!(f, "{message}"),
+            Self::InvalidRole(message) => write!(f, "{message}"),
         }
     }
 }
@@ -565,6 +568,48 @@ pub fn update_user_overrides(
         "update",
         now,
     )
+}
+
+/// Enable or disable one user, auditing the change.
+pub fn set_user_disabled(
+    store: &mut store::Store,
+    username: &str,
+    disabled: bool,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_username(username)?;
+    store.set_disabled(username, disabled)?;
+    let user = store
+        .user_by_login(username)?
+        .ok_or(ControlError::MissingUser(0))?;
+    audit(
+        store,
+        actor,
+        user.id,
+        "user.update",
+        if disabled { "disabled" } else { "enabled" },
+        now,
+    )?;
+    Ok(user)
+}
+
+/// Change one user's role, enforcing the last-root guard and auditing the change.
+pub fn set_user_role(
+    store: &mut store::Store,
+    username: &str,
+    role: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_username(username)?;
+    auth::validate_role(role).map_err(ControlError::InvalidRole)?;
+    store.set_role(username, role)?;
+    let user = store
+        .user_by_login(username)?
+        .ok_or(ControlError::MissingUser(0))?;
+    audit(store, actor, user.id, "user.update", "role", now)?;
+    Ok(user)
 }
 
 /// Update a user's optional display label. Usernames are immutable.

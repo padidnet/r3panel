@@ -966,13 +966,17 @@ source.
 CLI, TUI and future web UI call the same `control`, `system` and `store`
 functions; none shells out to another front end or talks to the panel over HTTP.
 `r3panel tui` is a local operator tool built with `ratatui`/`crossterm`, with a
-pure reducer for navigation and confirmation effects and `TestBackend` render
-tests. `src/system.rs` owns shared read models for status, throttle metrics,
-audit and queue/rename jobs; the API and CLI are thin presenters over it.
-OpenAPI remains generated from the route table. Rejected: a TUI that shells out
-to the CLI (fragile parsing and root re-exec complexity), HTTP-only UI coupling
-(requires nginx/TLS for local recovery), and UI-specific database queries that
-would drift from CLI/API behavior.
+pure reducer for navigation/forms/confirmation effects and `TestBackend` render
+tests. Its action palette exposes every mutation family through forms whose
+keys match local API JSON parameters; the
+`cli_and_tui_cover_local_api_mutation_parameters` test derives the expected
+parameters from the generated OpenAPI document and fails if CLI or TUI coverage
+drops below 100%. `src/system.rs` owns shared read models for status, throttle
+metrics, audit and queue/rename jobs; the API and CLI are thin presenters over
+it. OpenAPI remains generated from the route table. Rejected: a TUI that
+shells out to the CLI (fragile parsing and root re-exec complexity), HTTP-only
+UI coupling (requires nginx/TLS for local recovery), and UI-specific database
+queries that would drift from CLI/API behavior.
 
 ## ADR-054 — Bandwidth is monthly nginx transfer with an optional HTTP-only gate
 

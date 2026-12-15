@@ -399,6 +399,11 @@ if r3panel --config "$CONFIG" tui </dev/null >/tmp/tui.out 2>/tmp/tui.err; then
 fi
 grep -q 'interactive terminal' /tmp/tui.err
 
+r3panel --config "$CONFIG" user role store user --json >/tmp/role.json
+jq -e '.username == "store" and .role == "user"' /tmp/role.json >/dev/null
+r3panel --config "$CONFIG" cron update store "$JOB_ID" --timeout 10 --enable --json >/tmp/cron-updated.json
+jq -e '.id == '"$JOB_ID"' and .timeout_seconds == 10 and .enabled == true' /tmp/cron-updated.json >/dev/null
+
 r3panel --config "$CONFIG" user package store none --json >/tmp/store-no-package.json
 jq -e '.package == null' /tmp/store-no-package.json >/dev/null
 r3panel --config "$CONFIG" package remove starter --json >/tmp/package-remove.json

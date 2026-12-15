@@ -5,7 +5,13 @@
 //! shared service layer. This keeps navigation and action confirmation
 //! deterministic and unit-testable.
 
+use crate::control::OverridePatch;
 use crate::{config, packages, store, system};
+
+use super::actions::{build_form, confirm_prompt, palette_for, parse_form};
+pub use super::actions::{
+    ActionChoice, ActionContext, ActionKind, ActionSpec, FieldKind, FormField, FormState,
+};
 
 /// Screens in tab order.
 pub const SCREENS: [Screen; 9] = [
@@ -95,6 +101,17 @@ pub struct BandwidthRow {
     pub view: system::UserBandwidthView,
 }
 
+/// A database backup row joined with its owner and database id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseBackupRow {
+    /// Owning username.
+    pub username: String,
+    /// Owning database id.
+    pub database_id: i64,
+    /// Backup metadata.
+    pub backup: store::DatabaseBackup,
+}
+
 /// A cron job row joined with its owning username.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronRow {
@@ -127,6 +144,10 @@ pub struct Data {
     pub jobs: system::Jobs,
     /// Current-month bandwidth usage per user.
     pub bandwidth: Vec<BandwidthRow>,
+    /// Recorded database backup metadata rows.
+    pub backups: Vec<DatabaseBackupRow>,
+    /// Configured PHP versions from the panel config.
+    pub php_versions: Vec<String>,
 }
 
 impl Data {
@@ -171,6 +192,7 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
     let mut keys = Vec::new();
     let mut cron = Vec::new();
     let mut bandwidth = Vec::new();
+    let mut backups = Vec::new();
     let now = system::now();
     for user in &users {
         bandwidth.push(BandwidthRow {
@@ -178,6 +200,13 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
             view: system::user_bandwidth(store, user.id, now)?,
         });
         for database in store.user_databases(user.id)? {
+            for backup in store.database_backups(user.id, database.id)? {
+                backups.push(DatabaseBackupRow {
+                    username: user.username.clone(),
+                    database_id: database.id,
+                    backup,
+                });
+            }
             databases.push(DatabaseRow {
                 username: user.username.clone(),
                 database,
@@ -207,6 +236,8 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
         audit,
         jobs,
         bandwidth,
+        backups,
+        php_versions: config.php_versions.clone(),
     })
 }
 
@@ -229,6 +260,8 @@ pub enum Key {
     Enter,
     /// Escape.
     Esc,
+    /// Backspace.
+    Backspace,
     /// Home.
     Home,
     /// End.
@@ -239,35 +272,28 @@ pub enum Key {
     CtrlC,
 }
 
-/// Confirmation-gated mutation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfirmAction {
-    /// Start a user.
-    StartUser {
-        /// User id.
-        id: i64,
-        /// Display name in prompts.
-        username: String,
-    },
-    /// Stop a user.
-    StopUser {
-        /// User id.
-        id: i64,
-        /// Display name in prompts.
-        username: String,
-    },
-}
-
 /// Open modal overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Modal {
     /// Keyboard help.
     Help,
-    /// Yes/no confirmation for an action.
+    /// Yes/no confirmation for a pending effect.
     Confirm {
-        /// Action awaiting confirmation.
-        action: ConfirmAction,
+        /// Prompt text.
+        prompt: String,
+        /// Effect executed on confirm.
+        effect: Box<Effect>,
     },
+    /// Action palette for the active screen.
+    ActionMenu {
+        /// Available actions.
+        choices: Vec<ActionChoice>,
+        /// Selected index.
+        selected: usize,
+    },
+    /// Editable action form.
+    Form(FormState),
     /// Package picker for one user.
     PackagePicker {
         /// Target user id.
@@ -281,9 +307,66 @@ pub enum Modal {
 
 /// Effect requested by the pure reducer.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// Reload all data from the shared layer.
     Refresh,
+    /// Create a user.
+    AddUser {
+        /// Username.
+        username: String,
+        /// Display name.
+        display_name: String,
+        /// Plaintext password for hashing/OS handoff.
+        password: String,
+        /// Role.
+        role: String,
+        /// Explicit PHP override (with package).
+        php: Option<String>,
+        /// Explicit quota override/base.
+        quota_mb: Option<u64>,
+        /// Explicit inode override.
+        quota_inodes: Option<u64>,
+        /// Explicit bandwidth override.
+        bandwidth_mb: Option<u64>,
+        /// Explicit domain limit override.
+        max_domains: Option<u32>,
+        /// Explicit database limit override.
+        max_databases: Option<u32>,
+        /// Explicit key limit override.
+        max_ssh_keys: Option<u32>,
+        /// Explicit cron limit override.
+        max_cron_jobs: Option<u32>,
+        /// Optional package id.
+        package_id: Option<i64>,
+    },
+    /// Set a user's password.
+    SetUserPassword {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// New plaintext password.
+        password: String,
+    },
+    /// Enable or disable a user.
+    SetUserDisabled {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// Disabled flag.
+        disabled: bool,
+    },
+    /// Change a user's role.
+    SetUserRole {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// Role.
+        role: String,
+    },
     /// Start one user.
     StartUser {
         /// User id.
@@ -298,6 +381,31 @@ pub enum Effect {
         /// Display name for the status message.
         username: String,
     },
+    /// Soft-delete one user.
+    DeleteUser {
+        /// User id.
+        id: i64,
+        /// Username.
+        username: String,
+    },
+    /// Request a rename maintenance job.
+    RenameUser {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// New username.
+        new_username: String,
+    },
+    /// Set a user's display name.
+    SetDisplayName {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// Display label.
+        display_name: String,
+    },
     /// Assign or clear a user's package.
     SetUserPackage {
         /// Target user id.
@@ -308,6 +416,236 @@ pub enum Effect {
         package_id: Option<i64>,
         /// Package name for the status message.
         package_label: String,
+    },
+    /// Patch per-user overrides.
+    SetUserOverrides {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Override patch.
+        patch: OverridePatch,
+        /// Clear all overrides first.
+        clear_all: bool,
+    },
+    /// Create a package.
+    AddPackage {
+        /// Package fields.
+        fields: packages::PackageFields,
+    },
+    /// Update a package.
+    UpdatePackage {
+        /// Package id.
+        id: i64,
+        /// Current package name for the message.
+        name: String,
+        /// Updated fields.
+        fields: packages::PackageFields,
+    },
+    /// Remove a package.
+    RemovePackage {
+        /// Package id.
+        id: i64,
+        /// Package name.
+        name: String,
+    },
+    /// Create a domain binding.
+    AddDomain {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Hostname.
+        host: String,
+        /// Optional relative web path.
+        web_path: Option<String>,
+        /// Optional PHP version.
+        php: Option<String>,
+    },
+    /// Update a domain binding.
+    UpdateDomain {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Hostname.
+        host: String,
+        /// Optional relative web path.
+        web_path: Option<String>,
+        /// Optional PHP version.
+        php: Option<String>,
+    },
+    /// Queue domain verification.
+    VerifyDomain {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Hostname.
+        host: String,
+    },
+    /// Remove a domain binding.
+    RemoveDomain {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Hostname.
+        host: String,
+    },
+    /// Add an SSH key.
+    AddKey {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Key name.
+        name: String,
+        /// Public key line.
+        public_key: String,
+    },
+    /// Remove an SSH key.
+    RemoveKey {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Key id.
+        key_id: i64,
+        /// Key name.
+        name: String,
+    },
+    /// Add a database.
+    AddDatabase {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database suffix.
+        name: String,
+        /// Whether to create a password user.
+        password_user: bool,
+    },
+    /// Delete a database.
+    RemoveDatabase {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Database name.
+        name: String,
+    },
+    /// Enable/disable a database password user.
+    SetDatabasePassword {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Database name.
+        name: String,
+        /// Enabled flag.
+        enabled: bool,
+    },
+    /// Rotate a database password.
+    RotateDatabasePassword {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Database name.
+        name: String,
+    },
+    /// Reveal a database password.
+    RevealDatabasePassword {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Database name.
+        name: String,
+    },
+    /// Record backup metadata.
+    AddBackup {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Backup label.
+        label: String,
+        /// Size in bytes.
+        size_bytes: u64,
+        /// Optional SHA-256.
+        checksum_sha256: Option<String>,
+        /// Optional status.
+        status: Option<String>,
+    },
+    /// Remove backup metadata.
+    RemoveBackup {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Database id.
+        database_id: i64,
+        /// Database name.
+        database_name: String,
+        /// Backup id.
+        backup_id: i64,
+    },
+    /// Add a cron job.
+    AddCronJob {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Schedule.
+        schedule: String,
+        /// Command.
+        command: String,
+        /// Enabled flag.
+        enabled: bool,
+        /// Optional timeout seconds.
+        timeout_seconds: Option<u32>,
+        /// Optional memory MiB.
+        memory_mb: Option<u32>,
+    },
+    /// Update a cron job.
+    UpdateCronJob {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Job id.
+        job_id: i64,
+        /// Optional schedule.
+        schedule: Option<String>,
+        /// Optional command.
+        command: Option<String>,
+        /// Optional enabled flag.
+        enabled: Option<bool>,
+        /// Optional timeout seconds.
+        timeout_seconds: Option<u32>,
+        /// Optional memory MiB.
+        memory_mb: Option<u32>,
+    },
+    /// Remove a cron job.
+    RemoveCronJob {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Job id.
+        job_id: i64,
     },
 }
 
@@ -440,6 +778,18 @@ pub fn apply_key(state: &mut TuiState, key: Key) -> Option<Effect> {
             None
         }
         Key::Char('r') => Some(Effect::Refresh),
+        Key::Char('a') => {
+            let choices = palette_for(state.screen, &state.data, state.selected());
+            if choices.is_empty() {
+                state.set_message(Message::info("no actions on this screen"));
+            } else {
+                state.modal = Some(Modal::ActionMenu {
+                    choices,
+                    selected: 0,
+                });
+            }
+            None
+        }
         Key::Tab | Key::Right => {
             switch_screen(state, (state.screen.index() + 1) % SCREENS.len());
             None
@@ -478,44 +828,101 @@ pub fn apply_key(state: &mut TuiState, key: Key) -> Option<Effect> {
         }
         Key::Char('s') if state.screen == Screen::Users => {
             let user = state.data.users.get(state.selected())?;
-            state.modal = Some(Modal::Confirm {
-                action: ConfirmAction::StartUser {
-                    id: user.id,
-                    username: user.username.clone(),
-                },
-            });
+            let ctx = user_context(user);
+            let effect = Effect::StartUser {
+                id: user.id,
+                username: user.username.clone(),
+            };
+            open_confirm(state, ActionKind::StartUser, &ctx, effect);
             None
         }
         Key::Char('x') if state.screen == Screen::Users => {
             let user = state.data.users.get(state.selected())?;
-            state.modal = Some(Modal::Confirm {
-                action: ConfirmAction::StopUser {
-                    id: user.id,
-                    username: user.username.clone(),
-                },
-            });
+            let ctx = user_context(user);
+            let effect = Effect::StopUser {
+                id: user.id,
+                username: user.username.clone(),
+            };
+            open_confirm(state, ActionKind::StopUser, &ctx, effect);
             None
         }
         Key::Char('p') if state.screen == Screen::Users => {
             let user = state.data.users.get(state.selected())?;
-            let selected = user
-                .package_id
-                .and_then(|id| {
-                    state
-                        .data
-                        .packages
-                        .iter()
-                        .position(|package| package.id == id)
-                })
-                .map_or(0, |index| index + 1);
-            state.modal = Some(Modal::PackagePicker {
-                user_id: user.id,
-                username: user.username.clone(),
-                selected,
-            });
+            open_package_picker(state, user.id, user.username.clone());
             None
         }
         _ => None,
+    }
+}
+
+fn user_context(user: &store::User) -> ActionContext {
+    ActionContext {
+        user_id: Some(user.id),
+        username: Some(user.username.clone()),
+        ..ActionContext::default()
+    }
+}
+
+fn open_package_picker(state: &mut TuiState, user_id: i64, username: String) {
+    let selected = state
+        .data
+        .users
+        .iter()
+        .find(|user| user.id == user_id)
+        .and_then(|user| user.package_id)
+        .and_then(|id| {
+            state
+                .data
+                .packages
+                .iter()
+                .position(|package| package.id == id)
+        })
+        .map_or(0, |index| index + 1);
+    state.modal = Some(Modal::PackagePicker {
+        user_id,
+        username,
+        selected,
+    });
+}
+
+fn open_confirm(state: &mut TuiState, kind: ActionKind, context: &ActionContext, effect: Effect) {
+    state.modal = Some(Modal::Confirm {
+        prompt: confirm_prompt(kind, context),
+        effect: Box::new(effect),
+    });
+}
+
+fn start_action(state: &mut TuiState, choice: ActionChoice) -> Option<Effect> {
+    if choice.kind == ActionKind::SetUserPackage {
+        let user_id = choice.context.user_id?;
+        let username = choice
+            .context
+            .username
+            .unwrap_or_else(|| state.data.username(user_id));
+        open_package_picker(state, user_id, username);
+        return None;
+    }
+    let form = build_form(choice.kind, choice.context, &state.data);
+    if form.fields.is_empty() {
+        match parse_form(&form, &state.data) {
+            Ok(effect) => {
+                if choice.kind.requires_confirm() {
+                    open_confirm(state, choice.kind, &form.context, effect);
+                    None
+                } else {
+                    state.modal = None;
+                    Some(effect)
+                }
+            }
+            Err(error) => {
+                state.modal = None;
+                state.set_message(Message::error(error));
+                None
+            }
+        }
+    } else {
+        state.modal = Some(Modal::Form(form));
+        None
     }
 }
 
@@ -548,25 +955,23 @@ fn apply_modal(state: &mut TuiState, modal: Modal, key: Key) -> Option<Effect> {
             }
             None
         }
-        Modal::Confirm { action } => match key {
-            Key::Char('y') | Key::Char('Y') => {
-                state.modal = None;
-                match action {
-                    ConfirmAction::StartUser { id, username } => {
-                        Some(Effect::StartUser { id, username })
-                    }
-                    ConfirmAction::StopUser { id, username } => {
-                        Some(Effect::StopUser { id, username })
-                    }
+        Modal::Confirm { prompt, effect } => {
+            let _ = prompt;
+            match key {
+                Key::Char('y') | Key::Char('Y') => {
+                    state.modal = None;
+                    Some(*effect)
                 }
+                Key::Char('n') | Key::Char('N') | Key::Esc => {
+                    state.modal = None;
+                    state.set_message(Message::info("cancelled"));
+                    None
+                }
+                _ => None,
             }
-            Key::Char('n') | Key::Char('N') | Key::Esc => {
-                state.modal = None;
-                state.set_message(Message::info("cancelled"));
-                None
-            }
-            _ => None,
-        },
+        }
+        Modal::ActionMenu { choices, selected } => apply_action_menu(state, choices, selected, key),
+        Modal::Form(form) => apply_form(state, form, key),
         Modal::PackagePicker {
             user_id,
             username,
@@ -609,6 +1014,129 @@ fn apply_modal(state: &mut TuiState, modal: Modal, key: Key) -> Option<Effect> {
                 _ => None,
             }
         }
+    }
+}
+
+fn apply_action_menu(
+    state: &mut TuiState,
+    choices: Vec<ActionChoice>,
+    selected: usize,
+    key: Key,
+) -> Option<Effect> {
+    let count = choices.len();
+    match key {
+        Key::Up | Key::Char('k') => {
+            let next = selected.saturating_sub(1);
+            state.modal = Some(Modal::ActionMenu {
+                choices,
+                selected: next,
+            });
+            None
+        }
+        Key::Down | Key::Char('j') => {
+            let next = if count == 0 {
+                0
+            } else {
+                (selected + 1).min(count - 1)
+            };
+            state.modal = Some(Modal::ActionMenu {
+                choices,
+                selected: next,
+            });
+            None
+        }
+        Key::Esc | Key::Char('q') => {
+            state.modal = None;
+            state.set_message(Message::info("cancelled"));
+            None
+        }
+        Key::Enter => {
+            let Some(choice) = choices.get(selected).cloned() else {
+                state.modal = None;
+                return None;
+            };
+            state.modal = None;
+            start_action(state, choice)
+        }
+        _ => None,
+    }
+}
+
+fn apply_form(state: &mut TuiState, mut form: FormState, key: Key) -> Option<Effect> {
+    let count = form.fields.len();
+    match key {
+        Key::Esc => {
+            state.modal = None;
+            state.set_message(Message::info("cancelled"));
+            None
+        }
+        Key::Tab | Key::Down => {
+            if count > 0 {
+                form.selected = (form.selected + 1) % count;
+            }
+            state.modal = Some(Modal::Form(form));
+            None
+        }
+        Key::BackTab | Key::Up => {
+            if count > 0 {
+                form.selected = if form.selected == 0 {
+                    count - 1
+                } else {
+                    form.selected - 1
+                };
+            }
+            state.modal = Some(Modal::Form(form));
+            None
+        }
+        Key::Backspace => {
+            if let Some(field) = form.selected_field_mut() {
+                field.value.pop();
+            }
+            form.error = None;
+            state.modal = Some(Modal::Form(form));
+            None
+        }
+        Key::Char(' ') => {
+            if let Some(field) = form.selected_field_mut() {
+                if field.kind == FieldKind::Bool {
+                    field.value = if field.value == "true" {
+                        "false".to_string()
+                    } else {
+                        "true".to_string()
+                    };
+                } else {
+                    field.value.push(' ');
+                }
+            }
+            form.error = None;
+            state.modal = Some(Modal::Form(form));
+            None
+        }
+        Key::Char(character) if !character.is_control() => {
+            if let Some(field) = form.selected_field_mut() {
+                field.value.push(character);
+            }
+            form.error = None;
+            state.modal = Some(Modal::Form(form));
+            None
+        }
+        Key::Enter => match parse_form(&form, &state.data) {
+            Ok(effect) => {
+                if form.kind.requires_confirm() {
+                    open_confirm(state, form.kind, &form.context, effect);
+                    None
+                } else {
+                    state.modal = None;
+                    Some(effect)
+                }
+            }
+            Err(error) => {
+                form.error = Some(error);
+                state.modal = Some(Modal::Form(form));
+                None
+            }
+        },
+        _ => None,
     }
 }
 
@@ -673,6 +1201,7 @@ mod tests {
                 },
             ],
             packages: vec![package],
+            php_versions: vec!["8.2".to_string(), "8.3".to_string()],
             ..Data::default()
         }
     }
@@ -729,15 +1258,19 @@ mod tests {
         let mut state = TuiState::new(data());
         apply_key(&mut state, Key::Char('2'));
         apply_key(&mut state, Key::Char('s'));
-        assert_eq!(
-            state.modal,
-            Some(Modal::Confirm {
-                action: ConfirmAction::StartUser {
-                    id: 30_000,
-                    username: "alice".to_string(),
-                },
-            })
-        );
+        match state.modal.clone() {
+            Some(Modal::Confirm { prompt, effect }) => {
+                assert!(prompt.contains("Start user"));
+                assert_eq!(
+                    *effect,
+                    Effect::StartUser {
+                        id: 30_000,
+                        username: "alice".to_string(),
+                    }
+                );
+            }
+            other => panic!("unexpected modal: {other:?}"),
+        }
         apply_key(&mut state, Key::Char('n'));
         assert_eq!(state.modal, None);
         assert_eq!(state.message, Some(Message::info("cancelled")));
@@ -791,5 +1324,180 @@ mod tests {
                 package_label: "starter".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn action_palette_opens_and_forms_edit_fields() {
+        let mut state = TuiState::new(data());
+        apply_key(&mut state, Key::Char('2'));
+        apply_key(&mut state, Key::Char('a'));
+        match &state.modal {
+            Some(Modal::ActionMenu { choices, selected }) => {
+                assert_eq!(*selected, 0);
+                assert_eq!(choices[0].kind, ActionKind::AddUser);
+                assert!(choices.iter().any(|c| c.kind == ActionKind::SetUserRole));
+            }
+            other => panic!("unexpected modal: {other:?}"),
+        }
+        // Select Add user (first) and fill required fields.
+        apply_key(&mut state, Key::Enter);
+        let form = match &state.modal {
+            Some(Modal::Form(form)) => form.clone(),
+            other => panic!("unexpected modal: {other:?}"),
+        };
+        assert_eq!(form.kind, ActionKind::AddUser);
+        assert_eq!(form.fields[0].key, "username");
+        // Type username, move to display_name, move to password.
+        for c in "carol".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        apply_key(&mut state, Key::Tab);
+        apply_key(&mut state, Key::Tab);
+        for c in "correct horse battery".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        apply_key(&mut state, Key::Enter);
+        // Reopen and submit cleanly.
+        let mut state = TuiState::new(data());
+        apply_key(&mut state, Key::Char('2'));
+        apply_key(&mut state, Key::Char('a'));
+        apply_key(&mut state, Key::Enter);
+        for c in "carol".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        apply_key(&mut state, Key::Tab);
+        apply_key(&mut state, Key::Tab);
+        for c in "correct horse battery".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        let effect = apply_key(&mut state, Key::Enter);
+        match effect {
+            Some(Effect::AddUser {
+                username, password, ..
+            }) => {
+                assert_eq!(username, "carol");
+                assert_eq!(password, "correct horse battery");
+            }
+            other => panic!("unexpected effect: {other:?}"),
+        }
+        assert_eq!(state.modal, None);
+    }
+
+    #[test]
+    fn form_validation_keeps_modal_open_and_destructive_action_confirms() {
+        let mut state = TuiState::new(data());
+        state.screen = Screen::Packages;
+        apply_key(&mut state, Key::Char('a'));
+        // Down to Update package, open form, submit valid prefilled values.
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Enter);
+        assert!(matches!(state.modal, Some(Modal::Form(_))));
+        let effect = apply_key(&mut state, Key::Enter);
+        assert!(matches!(effect, Some(Effect::UpdatePackage { id: 7, .. })));
+
+        // Removal requires confirmation.
+        apply_key(&mut state, Key::Char('a'));
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Down);
+        assert_eq!(apply_key(&mut state, Key::Enter), None);
+        assert!(matches!(state.modal, Some(Modal::Confirm { .. })));
+        let effect = apply_key(&mut state, Key::Char('y'));
+        assert_eq!(
+            effect,
+            Some(Effect::RemovePackage {
+                id: 7,
+                name: "starter".to_string(),
+            })
+        );
+
+        // Invalid override form stays open and records the error.
+        state.screen = Screen::Users;
+        apply_key(&mut state, Key::Char('a'));
+        for _ in 0..10 {
+            apply_key(&mut state, Key::Down);
+        }
+        apply_key(&mut state, Key::Enter);
+        match &state.modal {
+            Some(Modal::Form(form)) => assert_eq!(form.kind, ActionKind::SetUserOverrides),
+            other => panic!("unexpected modal: {other:?}"),
+        }
+        assert_eq!(apply_key(&mut state, Key::Enter), None);
+        match &state.modal {
+            Some(Modal::Form(form)) => assert!(form.error.is_some()),
+            other => panic!("unexpected modal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn action_forms_prefill_and_parse_domain_database_cron_actions() {
+        let mut state = TuiState::new(data());
+        // Domain add form fields are prefilled and parse.
+        state.data.domains.push(store::Domain {
+            host: "shop.example.com".to_string(),
+            user_id: 30_000,
+            web_path: "public_html".to_string(),
+            php: "8.52".to_string(),
+            token: "a".repeat(64),
+            status: "pending".to_string(),
+            verified_at: None,
+            checked_at: None,
+            failed_at: None,
+        });
+        state.screen = Screen::Domains;
+        apply_key(&mut state, Key::Char('a'));
+        apply_key(&mut state, Key::Enter);
+        let form = match &state.modal {
+            Some(Modal::Form(form)) => form.clone(),
+            other => panic!("unexpected modal: {other:?}"),
+        };
+        assert_eq!(form.kind, ActionKind::AddDomain);
+        assert_eq!(form.value("user_id"), "alice");
+        assert_eq!(form.value("web_path"), "public_html");
+        // Move from prefilled user_id to host and fill it before submitting.
+        apply_key(&mut state, Key::Tab);
+        for c in "new.example.com".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        let effect = apply_key(&mut state, Key::Enter);
+        assert!(matches!(effect, Some(Effect::AddDomain { .. })));
+
+        // Database backup add parses optional fields.
+        state.data.databases.push(super::DatabaseRow {
+            username: "alice".to_string(),
+            database: store::UserDatabase {
+                id: 3,
+                user_id: 30_000,
+                name: "alice_shop".to_string(),
+                state: "active".to_string(),
+                created_at: 1,
+                password_user: true,
+                password_version: 1,
+                password_rotated_at: None,
+            },
+        });
+        state.screen = Screen::Databases;
+        apply_key(&mut state, Key::Char('a'));
+        // AddDatabase is index 0; move to AddBackup: after AddDatabase, 6 actions: remove,setpw,rotate,reveal,addbackup
+        for _ in 0..5 {
+            apply_key(&mut state, Key::Down);
+        }
+        apply_key(&mut state, Key::Enter);
+        match &state.modal {
+            Some(Modal::Form(form)) => assert_eq!(form.kind, ActionKind::AddBackup),
+            other => panic!("unexpected modal: {other:?}"),
+        }
+        for c in "nightly".chars() {
+            apply_key(&mut state, Key::Char(c));
+        }
+        let effect = apply_key(&mut state, Key::Enter);
+        match effect {
+            Some(Effect::AddBackup {
+                label, size_bytes, ..
+            }) => {
+                assert_eq!(label, "nightly");
+                assert_eq!(size_bytes, 0);
+            }
+            other => panic!("unexpected effect: {other:?}"),
+        }
     }
 }
