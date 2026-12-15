@@ -41,7 +41,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | **php-fpm** | user PHP execution | root master, per-pool uid drop |
 | **MariaDB** | user databases | unix socket |
 | **OpenSSH** | user SFTP over `internal-sftp`, parent chroot | root daemon, user session uid |
-| **Dufs** | per-user web file manager and WebDAV over a Unix socket | user uid, always-on `r3panel-dufs@<id>.service` |
+| **Dufs** | per-user web file manager and WebDAV over a Unix socket | user uid, always-on `r3panel-dufs@<username>.service` |
 | **cron** | per-user crontabs written by the helper from SQLite | user uid |
 | **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
@@ -82,9 +82,9 @@ The helper's sandbox has four deliberate, documented exceptions:
 ```
 internet :80[/:443]
   → nginx            host → user via map, private paths
-  → FastCGI unix     /run/r3panel/<id>/web.sock
-  → php-fpm pool     user=r3panel_<id>
-  → user app       /srv/r3panel/<id>/…
+  → FastCGI unix     /run/r3panel/<username>/web.sock
+  → php-fpm pool     user=<username>
+  → user app       /home/<username>/…
 ```
 
 The panel is not in this path.
@@ -104,10 +104,10 @@ Isolation layers, each enforced by something we do not write:
 
 | Layer | Mechanism |
 |---|---|
-| filesystem | user tree owned `r3panel_<id>:r3panel-web`, mode `2750` (setgid) |
+| filesystem | user tree owned `<username>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner user, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in user-private `0700` `dufs/` directory |
-| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/srv/r3panel`, start directory `/<id>`, root-owned `AuthorizedKeysFile`, public key only |
+| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/home`, start directory `/<id>`, root-owned `AuthorizedKeysFile`, public key only |
 | file access | Dufs as user uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
@@ -153,19 +153,19 @@ builds these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
-| file tree | `<user_root>/<id>` | `/srv/r3panel/30000` |
+| file tree | `<user_root>/<id>` | `/home/shop` |
 | runtime dir | `<run_dir>/<id>` | `/run/r3panel/30000` |
 | FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3panel/30000/web.sock` |
 | public files socket | `<run_dir>/<id>/files.sock` | `/run/r3panel/30000/files.sock` |
 | Dufs backend socket | `<run_dir>/<id>/dufs/dufs.sock` | `/run/r3panel/30000/dufs/dufs.sock` |
-| authorized_keys file | `<authorized_keys_dir>/r3panel_<id>` | `/etc/r3panel/authorized_keys/r3panel_30000` |
-| Unix user | `r3panel_<id>` | `r3panel_30000` |
-| database | `r3panel_<id>` | `r3panel_30000` |
-| database user | `r3panel_<id>` | `r3panel_30000` |
+| authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/authorized_keys/r3panel_30000` |
+| Unix user | `<username>` | `r3panel_30000` |
+| database | `<username>` | `r3panel_30000` |
+| database user | `<username>` | `r3panel_30000` |
 | cron timer | `r3panel-cron@<id>.timer` | `r3panel-cron@30000.timer` |
 | cron service | `r3panel-cron@<id>.service` | `r3panel-cron@30000.service` |
-| Dufs service | `r3panel-dufs@<id>.service` | `r3panel-dufs@30000.service` |
-| files proxy | `r3panel-files@<id>.socket` / `.service` | `r3panel-files@30000.socket` |
+| Dufs service | `r3panel-dufs@<username>.service` | `r3panel-dufs@30000.service` |
+| files proxy | `r3panel-files@<username>.socket` / `.service` | `r3panel-files@30000.socket` |
 | web group | `r3panel-web` | — |
 
 The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
@@ -217,7 +217,7 @@ Commands available to operators: `user add`, `user start`, `user stop`,
 
 cPanel-like cron jobs are real per-user crontabs managed by the standard `cron`
 daemon. Jobs live in SQLite (`cron_jobs`); the helper validates schedule and
-command again and writes the crontab with `crontab -u r3panel_<id> -`. Running
+command again and writes the crontab with `crontab -u <username> -`. Running
 users get their enabled jobs; stopped users have an empty crontab and deletion
 removes it. Commands run as the user uid, never root, and `%` is escaped for
 crontab syntax. The old `r3panel-cron@` timer running `cron.php` was removed.
@@ -239,8 +239,8 @@ boundary in SECURITY.
 
 ## Files: SFTP and Dufs
 
-OpenSSH `internal-sftp` uses the root-owned parent `/srv/r3panel` as its chroot
-and a generated per-user `Match User r3panel_<id>` block with
+OpenSSH `internal-sftp` uses the root-owned parent `/home` as its chroot
+and a generated per-user `Match User <username>` block with
 `ForceCommand internal-sftp -d /<id>`. The user tree stays user-owned
 `2750`, so the whole tree is visible to the user and new files get user
 ownership. The generated include sets the global `AuthorizedKeysFile` to the
@@ -251,10 +251,10 @@ public-key authentication while password/keyboard-interactive auth remains
 disabled.
 
 Dufs is always-on per user (`r3panel-dufs@../.service`) and runs as the user
-uid/gid against `/srv/r3panel/<id>`. It binds a private backend socket under
-`/run/r3panel/<id>/dufs/`; the public `/run/r3panel/<id>/files.sock` is owned
-root:`r3panel-web` by `r3panel-files@<id>.socket` and bridged by the
-socket-activated `systemd-socket-proxyd` template `r3panel-files@<id>.service`.
+uid/gid against `/home/<username>`. It binds a private backend socket under
+`/run/r3panel/<username>/dufs/`; the public `/run/r3panel/<username>/files.sock` is owned
+root:`r3panel-web` by `r3panel-files@<username>.socket` and bridged by the
+socket-activated `systemd-socket-proxyd` template `r3panel-files@<username>.service`.
 nginx terminates the panel host route `/files/<id>/` and calls
 `/v1/files/authorize` with `auth_request`. That endpoint accepts either the
 panel session cookie or HTTP Basic panel credentials (for WebDAV clients),
@@ -306,7 +306,7 @@ and `failing` (re-validation failed, routing continues through the grace
 window). The status lives in the panel database for operators; routing decisions
 still come from the root proof store, so a forged status cannot route a host.
 
-Readiness is a per-user file, `/run/r3panel/<id>/ready`, created by the helper
+Readiness is a per-user file, `/run/r3panel/<username>/ready`, created by the helper
 when provisioning succeeds and removed on stop or delete. That is what makes a
 stopped user a clean **503** without touching nginx configuration. Unknown
 hosts get **421** from the `known` map.
@@ -336,7 +336,7 @@ The split is *static logic* versus *panel data*:
 | `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
 | `/etc/nginx/r3panel/generated/users.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
-| `/etc/php/*/fpm/pool.d/r3panel_<id>.conf` | r3panel-helper | one pool per user, from a template |
+| `/etc/php/*/fpm/pool.d/<username>.conf` | r3panel-helper | one pool per user, from a template |
 | `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3panel_%i`, paths via `/etc/r3panel/cron.env` |
 
 A `map` file cannot execute anything and cannot add directives. The panel writes
@@ -344,7 +344,7 @@ it atomically; a root-owned path unit runs `nginx -t` and reloads.
 
 ## Database credentials
 
-Every user gets a dedicated MariaDB account named `r3panel_<id>`, authenticated by
+Every user gets a dedicated MariaDB account named `<username>`, authenticated by
 `unix_socket`. Users start with zero databases; each custom-named database is
 created by the helper and granted to that one account:
 

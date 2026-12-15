@@ -31,6 +31,8 @@ pub struct Config {
     pub php_fpm_bin: String,
     /// PHP CLI binary; `{version}` is replaced.
     pub php_cli_bin: String,
+    /// Supported PHP versions.
+    pub php_versions: Vec<String>,
     /// php-fpm service; `{version}` is replaced.
     pub php_fpm_service: String,
     /// nginx binary used for configuration tests.
@@ -83,6 +85,12 @@ impl Default for Config {
             php_extension_dir: String::new(),
             php_fpm_bin: "php-fpm{version}".to_string(),
             php_cli_bin: "/usr/bin/php{version}".to_string(),
+            php_versions: vec![
+                "8.2".to_string(),
+                "8.3".to_string(),
+                "8.4".to_string(),
+                "8.5".to_string(),
+            ],
             php_fpm_service: "php{version}-fpm".to_string(),
             nginx_bin: "nginx".to_string(),
             nginx_service: "nginx".to_string(),
@@ -181,6 +189,34 @@ impl Config {
                 "php_fpm_bin" => config.php_fpm_bin = word(key, value)?,
                 "php_cli_bin" => {
                     config.php_cli_bin = absolute(key, value)?.to_string_lossy().into_owned()
+                }
+                "php_versions" => {
+                    config.php_versions = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| {
+                            if value
+                                .bytes()
+                                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                                && value.split_once('.').is_some()
+                            {
+                                Ok(value.to_string())
+                            } else {
+                                Err(ConfigError::Syntax {
+                                    line: index + 1,
+                                    message: "php_versions must be comma-separated x.y versions"
+                                        .to_string(),
+                                })
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if config.php_versions.is_empty() {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "php_versions must not be empty".to_string(),
+                        });
+                    }
                 }
                 "php_fpm_service" => config.php_fpm_service = word(key, value)?,
                 "nginx_bin" => config.nginx_bin = word(key, value)?,

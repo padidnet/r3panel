@@ -102,8 +102,8 @@ Rejected: names built at call sites, names derived from usernames.
 
 ## ADR-017 — Per-user database account with unix_socket authentication
 
-Each user gets a MariaDB account named `r3panel_<id>`, authenticated by
-`unix_socket`, granted only `r3panel_<id>.*`. The kernel uid is the credential; there
+Each user gets a MariaDB account named `<username>`, authenticated by
+`unix_socket`, granted only `<username>.*`. The kernel uid is the credential; there
 is no password to store or rotate. TCP-only applications can opt into a
 generated password account in their `.env` (`0600`), logged as an exception.
 Rejected: a shared account (cross-user read), password-only accounts,
@@ -208,8 +208,8 @@ VM. Rejected: untested sandbox claims, unsigned artifacts.
 ## ADR-031 — Uniform r3panel namespace, two binaries from one crate
 
 Every name — binaries, units, directories, user users and databases — uses the
-product prefix: `r3panel`, `r3panel-helper`, `r3panel_<id>`, `r3panel-cron@<id>`,
-`/srv/r3panel/<id>`. The unprivileged server and the privileged helper are two
+product prefix: `r3panel`, `r3panel-helper`, `<username>`, `r3panel-cron@<id>`,
+`/home/<username>`. The unprivileged server and the privileged helper are two
 bin targets over one library, so validation cannot drift; the helper lives in
 `libexec` and is never setuid. Rejected: a short `r3` namespace (cryptic CLI and
 harder to search), a separate helper crate (duplicated rules), a single binary
@@ -227,7 +227,7 @@ protocol (widens the privileged interface), direct systemd calls from the panel
 
 ## ADR-033 — Readiness is a file, not a config rewrite
 
-Stopping a user removes `/run/r3panel/<id>/ready`; nginx checks that file per
+Stopping a user removes `/run/r3panel/<username>/ready`; nginx checks that file per
 request. State changes therefore need no map rewrite and no reload. Domain
 changes rewrite the data-only map and enqueue a user so the helper reloads
 nginx once. Rejected: regenerating the map on every state change (reload storms,
@@ -298,9 +298,9 @@ letting the display column drive routing (forgeable), a separate status daemon
 ## ADR-040 — SFTP uses the parent chroot and root-owned authorized keys
 
 OpenSSH requires `ChrootDirectory` to be root-owned, while the whole user
-tree `/srv/r3panel/<id>` must remain user-owned. The helper therefore keeps
-`/srv/r3panel` root-owned `0755`, writes one generated `Match User
-r3panel_<id>` block per user with `ChrootDirectory /srv/r3panel` and
+tree `/home/<username>` must remain user-owned. The helper therefore keeps
+`/home` root-owned `0755`, writes one generated `Match User
+<username>` block per user with `ChrootDirectory /home` and
 `ForceCommand internal-sftp -d /<id>`, and points the global
 `AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
 User keys are validated twice (panel and root helper) before no-follow
@@ -315,9 +315,9 @@ leaves them locked and OpenSSH refuses even public-key login. Rejected:
 
 Dufs provides the user web file manager and WebDAV without a custom file
 protocol. It does not accept systemd `LISTEN_FDS`, so the helper enables an
-always-on `r3panel-dufs@<id>.service` (user uid/gid, private
-`/run/r3panel/<id>/dufs/dufs.sock`) and a `r3panel-files@<id>.socket` in the
-root-owned runtime directory (public `/run/r3panel/<id>/files.sock`, root:
+always-on `r3panel-dufs@<username>.service` (user uid/gid, private
+`/run/r3panel/<username>/dufs/dufs.sock`) and a `r3panel-files@<username>.socket` in the
+root-owned runtime directory (public `/run/r3panel/<username>/files.sock`, root:
 `r3panel-web`, `0660`, bridged by a socket-activated `systemd-socket-proxyd`
 service). nginx calls `/v1/files/authorize`, which accepts the panel session
 cookie or HTTP Basic panel credentials, applies the shared login throttle,
@@ -347,7 +347,7 @@ clean schema break because one old login could own several tenants.
 Users start with zero MariaDB databases. A database name is validated as a
 lowercase `[a-z0-9_]` identifier, globally unique, not server-reserved and not
 starting with `r3panel_`. The helper creates the database and grants it to the
-user's `r3panel_<id>@localhost` unix_socket account. Deletion uses a `deleting`
+user's `<username>@localhost` unix_socket account. Deletion uses a `deleting`
 row state, drops the database, clears all database grants for the user and
 re-grants remaining active databases because MariaDB revokes error on absent
 grants. Rejected: one MariaDB account per database (unix_socket identity is the
@@ -356,7 +356,7 @@ uid), forced name prefixes (user asked for custom names), storing passwords.
 ## ADR-044 — Real per-user crontabs through the cron daemon
 
 Cron jobs are stored in SQLite and rendered by the helper into the user's
-crontab via `crontab -u r3panel_<id> -`; disabled jobs are skipped; stop clears
+crontab via `crontab -u <username> -`; disabled jobs are skipped; stop clears
 the crontab; delete removes it. Both panel and helper validate five-field
 schedules and reject control characters in commands, escaping `%` for crontab
 syntax. Rejected: custom scheduler/daemon (time-zone, overlap and missed-run
@@ -365,7 +365,7 @@ edge cases), keeping the old `cron.php` systemd timer (not arbitrary commands).
 ## ADR-045 — Root-owned Adminer wrapper performs passwordless login
 
 `/usr/share/r3panel/index.php` is a root-owned wrapper around the pinned
-Adminer file. nginx derives `R3PANEL_DB_USER=r3panel_<id>` from the authenticated
+Adminer file. nginx derives `R3PANEL_DB_USER=<username>` from the authenticated
 URL id; the wrapper pins Adminer's credentials to `localhost` / that account /
 empty password, overrides `login()` to accept only that identity, and
 auto-submits the prefilled form once. MariaDB authenticates the PHP-FPM worker
@@ -398,7 +398,7 @@ binary in Git (large opaque blob), unpinned latest download (supply-chain drift)
 ## ADR-048 — Boot convergence, per-domain PHP, bounded cron, integration CI
 
 `r3panel-helper boot` runs as a systemd oneshot before php-fpm/nginx and
-recreates volatile `/run/r3panel/<id>` directories, Dufs backend dirs, readiness
+recreates volatile `/run/r3panel/<username>` directories, Dufs backend dirs, readiness
 files, and per-job cron wrappers/crontabs for running users without reprovisioning
 databases/pools. Domains carry a PHP version; the helper maintains one FPM pool
 and socket per (user, PHP version) used by their domains. Custom web paths are

@@ -18,7 +18,7 @@ use crate::{domains, hosting, names};
 ///
 /// Rows are sorted and deduplicated so the output is stable. Hostnames must
 /// already be normalized; the caller validates them.
-pub fn render(rows: &[(String, i64, String, String)], config: &Config) -> String {
+pub fn render(rows: &[(String, String, String, String)], config: &Config) -> String {
     let mut rows = rows.to_vec();
     rows.sort();
     rows.dedup();
@@ -30,8 +30,8 @@ pub fn render(rows: &[(String, i64, String, String)], config: &Config) -> String
     }
     out.push_str("}\n");
     out.push_str("map $host $r3panel_root { hostnames;\n    default \"/nonexistent\";\n");
-    for (host, id, web_path, _) in &rows {
-        let root = names::home(&config.user_root, *id).join(web_path);
+    for (host, username, web_path, _) in &rows {
+        let root = names::home(&config.user_root, username).join(web_path);
         let _ = writeln!(out, "    {host} {};", root.display());
     }
     out.push_str("}\n");
@@ -41,11 +41,11 @@ pub fn render(rows: &[(String, i64, String, String)], config: &Config) -> String
     }
     out.push_str("}\n");
     out.push_str("map $host $r3panel_ready { hostnames;\n    default \"\";\n");
-    for (host, id, _, _) in &rows {
+    for (host, username, _, _) in &rows {
         let _ = writeln!(
             out,
             "    {host} {};",
-            names::ready(&config.run_dir, *id).display()
+            names::ready(&config.run_dir, username).display()
         );
     }
     out.push_str("}\n");
@@ -57,8 +57,8 @@ pub fn render(rows: &[(String, i64, String, String)], config: &Config) -> String
 pub enum MapError {
     /// A hostname was not in canonical form.
     Host(String),
-    /// A user id was outside the accepted range.
-    Id(i64),
+    /// A username was not valid.
+    Username(String),
     /// A web path was not a canonical relative path.
     WebPath(String),
     /// A socket path was not derived from the tenant/user run directory.
@@ -69,7 +69,7 @@ impl std::fmt::Display for MapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Host(host) => write!(f, "map: invalid hostname `{host}`"),
-            Self::Id(id) => write!(f, "map: invalid user id {id}"),
+            Self::Username(name) => write!(f, "map: invalid username `{name}`"),
             Self::WebPath(path) => write!(f, "map: invalid web path `{path}`"),
             Self::Socket(path) => write!(f, "map: invalid socket path `{path}`"),
         }
@@ -84,24 +84,27 @@ impl std::error::Error for MapError {}
 /// untrusted, so a hostname must already be canonical and every id must be in
 /// range. The targets themselves are derived from the id, never stored.
 pub fn render_checked(
-    rows: &[(String, i64, String, String)],
+    rows: &[(String, String, String, String)],
     config: &Config,
 ) -> Result<String, MapError> {
-    for (host, id, web_path, socket) in rows {
+    for (host, username, web_path, socket) in rows {
         match domains::normalize(host) {
             Ok(normalized) if normalized == *host => {}
             _ => return Err(MapError::Host(host.clone())),
         }
-        hosting::validate_id(*id).map_err(|_| MapError::Id(*id))?;
+        hosting::validate_username(username).map_err(|_| MapError::Username(username.clone()))?;
         match domains::normalize_web_path(web_path) {
             Ok(normalized) if normalized == *web_path => {}
             _ => return Err(MapError::WebPath(web_path.clone())),
         }
-        let default_socket = names::socket(&config.run_dir, *id).display().to_string();
-        let php_sockets: Vec<String> = hosting::PHP_VERSIONS
+        let default_socket = names::socket(&config.run_dir, username)
+            .display()
+            .to_string();
+        let php_sockets: Vec<String> = config
+            .php_versions
             .iter()
             .map(|php| {
-                names::php_socket(&config.run_dir, *id, php)
+                names::php_socket(&config.run_dir, username, php)
                     .display()
                     .to_string()
             })
@@ -155,23 +158,23 @@ mod tests {
         let rows = vec![
             (
                 "b.example.com".to_string(),
-                30_001,
+                "blog".to_string(),
                 "public_html".to_string(),
-                "/srv/run/30001/web-8.5.sock".to_string(),
+                "/srv/run/blog/web-8.5.sock".to_string(),
             ),
             (
                 "a.example.com".to_string(),
-                30_000,
+                "shop".to_string(),
                 "sites/a".to_string(),
-                "/srv/run/30000/web.sock".to_string(),
+                "/srv/run/shop/web.sock".to_string(),
             ),
         ];
         let rendered = render(&rows, &config);
-        assert!(rendered.contains("a.example.com /srv/tenants/30000/sites/a;"));
-        assert!(rendered.contains("b.example.com /srv/tenants/30001/public_html;"));
-        assert!(rendered.contains("a.example.com unix:/srv/run/30000/web.sock;"));
-        assert!(rendered.contains("b.example.com unix:/srv/run/30001/web-8.5.sock;"));
-        assert!(rendered.contains("a.example.com /srv/run/30000/ready;"));
+        assert!(rendered.contains("a.example.com /srv/tenants/shop/sites/a;"));
+        assert!(rendered.contains("b.example.com /srv/tenants/blog/public_html;"));
+        assert!(rendered.contains("a.example.com unix:/srv/run/shop/web.sock;"));
+        assert!(rendered.contains("b.example.com unix:/srv/run/blog/web-8.5.sock;"));
+        assert!(rendered.contains("a.example.com /srv/run/shop/ready;"));
         assert!(!rendered.contains("listen "));
         assert!(!rendered.contains("proxy_pass"));
         let a = rendered.find("a.example.com").unwrap();
@@ -190,29 +193,29 @@ mod tests {
         ] {
             let rows = vec![(
                 host.to_string(),
-                30_000,
+                "shop".to_string(),
                 "public_html".to_string(),
-                "/srv/run/30000/web.sock".to_string(),
+                "/srv/run/shop/web.sock".to_string(),
             )];
             assert!(render_checked(&rows, &config).is_err(), "{host}");
         }
-        for (id, web_path, socket) in [
-            (99_999, "public_html", "/srv/run/99999/web.sock"),
-            (30_000, "../etc", "/srv/run/30000/web.sock"),
-            (30_000, "public_html", "/etc/passwd"),
+        for (username, web_path, socket) in [
+            ("../bad", "public_html", "/srv/run/bad/web.sock"),
+            ("shop", "../etc", "/srv/run/shop/web.sock"),
+            ("shop", "public_html", "/etc/passwd"),
         ] {
             let rows = vec![(
                 "shop.example.com".to_string(),
-                id,
+                username.to_string(),
                 web_path.to_string(),
                 socket.to_string(),
             )];
             assert!(render_checked(&rows, &config).is_err());
         }
-        for socket in ["/srv/run/30000/web.sock", "/srv/run/30000/web-8.5.sock"] {
+        for socket in ["/srv/run/shop/web.sock", "/srv/run/shop/web-8.5.sock"] {
             let rows = vec![(
                 "shop.example.com".to_string(),
-                30_000,
+                "shop".to_string(),
                 "public_html".to_string(),
                 socket.to_string(),
             )];
@@ -226,21 +229,21 @@ mod tests {
         let rows = vec![
             (
                 "*.example.com".to_string(),
-                30_000,
+                "shop".to_string(),
                 "public_html".to_string(),
-                "/srv/run/30000/web.sock".to_string(),
+                "/srv/run/shop/web.sock".to_string(),
             ),
             (
                 "xn--bcher-kva.example".to_string(),
-                30_001,
                 "blog".to_string(),
-                "/srv/run/30001/web.sock".to_string(),
+                "blog".to_string(),
+                "/srv/run/blog/web.sock".to_string(),
             ),
         ];
         let rendered = render_checked(&rows, &config).unwrap();
         assert!(rendered.contains("hostnames;"));
-        assert!(rendered.contains("*.example.com /srv/tenants/30000/public_html;"));
-        assert!(rendered.contains("xn--bcher-kva.example /srv/tenants/30001/blog;"));
+        assert!(rendered.contains("*.example.com /srv/tenants/shop/public_html;"));
+        assert!(rendered.contains("xn--bcher-kva.example /srv/tenants/blog/blog;"));
     }
 
     #[test]

@@ -17,8 +17,6 @@ pub const ID_MIN: i64 = 20_000;
 pub const ID_MAX: i64 = 59_999;
 /// Largest quota the panel accepts, in MiB.
 pub const MAX_QUOTA_MB: u64 = 1_000_000;
-/// PHP versions the zone knows how to run.
-pub const PHP_VERSIONS: [&str; 2] = ["8.2", "8.5"];
 /// Shortest accepted username.
 pub const NAME_MIN: usize = 2;
 /// Longest accepted username.
@@ -85,6 +83,10 @@ pub enum HostingError {
     State(String),
     /// The role is not `root` or `user`.
     Role(String),
+    /// The username collides with a reserved system name.
+    Reserved(String),
+    /// The optional display name is invalid.
+    DisplayName,
 }
 
 impl fmt::Display for HostingError {
@@ -93,12 +95,13 @@ impl fmt::Display for HostingError {
             Self::Id => write!(f, "user id must be between {ID_MIN} and {ID_MAX}"),
             Self::Username => write!(
                 f,
-                "username must be {NAME_MIN}-{NAME_MAX} characters of a-z, 0-9, `_` or `-`, \
-                 starting with a letter or digit"
+                "username must be {NAME_MIN}-{NAME_MAX} lowercase letters, digits or `_`, starting with a letter"
             ),
             Self::Php(v) => write!(f, "unsupported PHP version `{v}`"),
             Self::State(v) => write!(f, "unknown state `{v}`"),
             Self::Role(v) => write!(f, "role `{v}` must be root or user"),
+            Self::Reserved(v) => write!(f, "username `{v}` is reserved"),
+            Self::DisplayName => write!(f, "display name must be at most 64 printable characters"),
         }
     }
 }
@@ -114,88 +117,78 @@ pub fn validate_id(id: i64) -> Result<(), HostingError> {
     }
 }
 
-/// Validate a changeable username.
-///
-/// Usernames are display labels. The grammar is still conservative because a
-/// username appears in logs, CLI output and the web UI; it never becomes a
-/// path, database or unit name.
-pub fn validate_username(value: &str) -> Result<(), HostingError> {
-    let bytes = value.as_bytes();
-    if bytes.len() < NAME_MIN || bytes.len() > NAME_MAX {
+/// Validate an immutable username / OS account name.
+pub fn validate_username(value: &str) -> Result<String, HostingError> {
+    let name = value.trim();
+    if name.len() < NAME_MIN || name.len() > NAME_MAX {
         return Err(HostingError::Username);
     }
-    if !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit() {
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_lowercase()
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+    {
         return Err(HostingError::Username);
     }
-    let valid = bytes
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
-    if !valid {
-        return Err(HostingError::Username);
+    if matches!(
+        name,
+        "root"
+            | "daemon"
+            | "bin"
+            | "sys"
+            | "sync"
+            | "games"
+            | "man"
+            | "lp"
+            | "mail"
+            | "news"
+            | "uucp"
+            | "proxy"
+            | "www-data"
+            | "backup"
+            | "list"
+            | "irc"
+            | "gnats"
+            | "nobody"
+            | "mysql"
+            | "mariadb"
+            | "postgres"
+            | "sshd"
+            | "nginx"
+            | "php-fpm"
+            | "cron"
+            | "r3panel"
+    ) || name.starts_with("r3panel_")
+        || name.starts_with("r3panel-")
+    {
+        return Err(HostingError::Reserved(name.to_string()));
+    }
+    Ok(name.to_string())
+}
+
+/// Validate an optional human display label.
+pub fn validate_display_name(value: &str) -> Result<(), HostingError> {
+    if value.len() > 64 || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(HostingError::DisplayName);
     }
     Ok(())
 }
 
-/// Validate a PHP version against the supported set.
+/// Validate the shape of a PHP version string.
 pub fn validate_php(value: &str) -> Result<(), HostingError> {
-    if PHP_VERSIONS.contains(&value) {
-        Ok(())
-    } else {
-        Err(HostingError::Php(value.to_string()))
+    if value.is_empty() || value.len() > 16 {
+        return Err(HostingError::Php(value.to_string()));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_usernames() {
-        for name in ["shop", "my-shop", "shop_2", "8090600505", "a1"] {
-            assert!(validate_username(name).is_ok(), "{name}");
-        }
+    let Some((major, minor)) = value.split_once('.') else {
+        return Err(HostingError::Php(value.to_string()));
+    };
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|byte| byte.is_ascii_digit())
+        || !minor.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(HostingError::Php(value.to_string()));
     }
-
-    #[test]
-    fn rejects_unsafe_usernames() {
-        for name in [
-            "",
-            "a",
-            "Shop",
-            "../etc",
-            "a/b",
-            "-shop",
-            "_shop",
-            "a.b",
-            "a b",
-            "shop!",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        ] {
-            assert!(validate_username(name).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn ids_are_bounded() {
-        assert!(validate_id(ID_MIN).is_ok());
-        assert!(validate_id(ID_MAX).is_ok());
-        assert!(validate_id(ID_MIN - 1).is_err());
-        assert!(validate_id(ID_MAX + 1).is_err());
-    }
-
-    #[test]
-    fn state_round_trip() {
-        for state in [
-            State::Starting,
-            State::Running,
-            State::Stopping,
-            State::Stopped,
-            State::Deleting,
-            State::Deleted,
-            State::Error,
-        ] {
-            assert_eq!(State::parse(state.as_str()), Ok(state));
-        }
-        assert!(State::parse("paused").is_err());
-    }
+    Ok(())
 }

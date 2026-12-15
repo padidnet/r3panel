@@ -1,103 +1,94 @@
 //! Canonical names for every object r3panel creates.
 //!
-//! `r3panel` is the fixed namespace and the immutable tenant id is the only
-//! variable. Usernames are labels and never appear here. The separator follows
-//! the target grammar: `/` for paths, `_` for SQL and Unix names, `-`/`@` for
-//! systemd. These functions are the single source of truth; no other module may
-//! build a tenant name by hand.
+//! The immutable username is the OS account key; numeric `users.id` remains an
+//! internal UID/GID and relational key but never appears in a system name.
+//! `src/names.rs` is the only place that builds a path, unit or socket name.
 
 use std::path::{Path, PathBuf};
 
-/// Namespace prefix shared by every system object.
+/// Namespace prefix shared by every service object.
 pub const NAMESPACE: &str = "r3panel";
 
-/// Group that may connect to tenant FastCGI sockets.
+/// Group that may connect to user FastCGI/file sockets.
 pub const WEB_GROUP: &str = "r3panel-web";
 
-/// Tenant file tree: `<root>/<id>`.
-pub fn home(root: &Path, id: i64) -> PathBuf {
-    root.join(id.to_string())
+/// User home: `<root>/<username>`.
+pub fn home(root: &Path, username: &str) -> PathBuf {
+    root.join(username)
 }
 
-/// Tenant runtime directory: `<run>/<id>`.
-pub fn run_dir(run: &Path, id: i64) -> PathBuf {
-    run.join(id.to_string())
+/// User runtime directory: `<run>/<username>`.
+pub fn run_dir(run: &Path, username: &str) -> PathBuf {
+    run.join(username)
 }
 
-/// Tenant readiness marker: `<run>/<id>/ready`.
-pub fn ready(run: &Path, id: i64) -> PathBuf {
-    run_dir(run, id).join("ready")
+/// User readiness marker: `<run>/<username>/ready`.
+pub fn ready(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join("ready")
 }
 
-/// Tenant FastCGI socket: `<run>/<id>/web.sock`.
-pub fn socket(run: &Path, id: i64) -> PathBuf {
-    run_dir(run, id).join("web.sock")
+/// Default FastCGI socket: `<run>/<username>/web.sock`.
+pub fn socket(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join("web.sock")
 }
 
-/// Sockets for a PHP version: `web.sock` for the user's default PHP, else
-/// `web-<version>.sock`.
-pub fn php_socket(run: &Path, id: i64, php: &str) -> PathBuf {
-    run_dir(run, id).join(format!("web-{php}.sock"))
+/// Sockets for a non-default PHP version: `<run>/<username>/web-<version>.sock`.
+pub fn php_socket(run: &Path, username: &str, php: &str) -> PathBuf {
+    run_dir(run, username).join(format!("web-{php}.sock"))
 }
 
 /// Socket selected for a domain's PHP version relative to the user default.
-pub fn domain_socket(run: &Path, id: i64, domain_php: &str, user_php: &str) -> PathBuf {
+pub fn domain_socket(run: &Path, username: &str, domain_php: &str, user_php: &str) -> PathBuf {
     if domain_php == user_php {
-        socket(run, id)
+        socket(run, username)
     } else {
-        php_socket(run, id, domain_php)
+        php_socket(run, username, domain_php)
     }
 }
 
-/// Public file-access socket: `<run>/<id>/files.sock`.
-pub fn files_socket(run: &Path, id: i64) -> PathBuf {
-    run_dir(run, id).join("files.sock")
+/// Public file-access socket: `<run>/<username>/files.sock`.
+pub fn files_socket(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join("files.sock")
 }
 
-/// Tenant-private backend directory for Dufs: `<run>/<id>/dufs`.
-pub fn files_backend_dir(run: &Path, id: i64) -> PathBuf {
-    run_dir(run, id).join("dufs")
+/// User-private backend directory for Dufs: `<run>/<username>/dufs`.
+pub fn files_backend_dir(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join("dufs")
 }
 
-/// Dufs backend socket: `<run>/<id>/dufs/dufs.sock`.
-pub fn files_backend_socket(run: &Path, id: i64) -> PathBuf {
-    files_backend_dir(run, id).join("dufs.sock")
+/// Dufs backend socket: `<run>/<username>/dufs/dufs.sock`.
+pub fn files_backend_socket(run: &Path, username: &str) -> PathBuf {
+    files_backend_dir(run, username).join("dufs.sock")
 }
 
-/// Root-owned per-tenant authorized_keys file name: `r3panel_<id>`.
-pub fn authorized_keys_file(directory: &Path, id: i64) -> PathBuf {
-    directory.join(unix_user(id))
+/// Root-owned per-user authorized_keys file name: `<username>`.
+pub fn authorized_keys_file(directory: &Path, username: &str) -> PathBuf {
+    directory.join(username)
 }
 
-/// Unix user owning the tenant tree: `r3panel_<id>`. The id is also the uid.
-pub fn unix_user(id: i64) -> String {
-    format!("{NAMESPACE}_{id}")
+/// Unix user owning the user tree; this is the immutable username itself.
+pub fn unix_user(username: &str) -> String {
+    username.to_string()
 }
 
-/// Tenant database: `r3panel_<id>`.
-pub fn database(id: i64) -> String {
-    format!("{NAMESPACE}_{id}")
+/// MariaDB unix_socket account; identical to the Unix username.
+pub fn database_user(username: &str) -> String {
+    username.to_string()
 }
 
-/// Tenant database user: `r3panel_<id>`; identical to the Unix user so MariaDB
-/// `unix_socket` authentication can map uid to account.
-pub fn database_user(id: i64) -> String {
-    unix_user(id)
+/// Always-on Dufs service unit: `r3panel-dufs@<username>.service`.
+pub fn dufs_service(username: &str) -> String {
+    format!("{NAMESPACE}-dufs@{username}.service")
 }
 
-/// Always-on Dufs service unit: `r3panel-dufs@<id>.service`.
-pub fn dufs_service(id: i64) -> String {
-    format!("{NAMESPACE}-dufs@{id}.service")
+/// Socket-activated nginx-facing proxy socket: `r3panel-files@<username>.socket`.
+pub fn files_socket_unit(username: &str) -> String {
+    format!("{NAMESPACE}-files@{username}.socket")
 }
 
-/// Socket-activated nginx-facing proxy socket: `r3panel-files@<id>.socket`.
-pub fn files_socket_unit(id: i64) -> String {
-    format!("{NAMESPACE}-files@{id}.socket")
-}
-
-/// Socket-activated nginx-facing proxy service: `r3panel-files@<id>.service`.
-pub fn files_proxy_service(id: i64) -> String {
-    format!("{NAMESPACE}-files@{id}.service")
+/// Socket-activated nginx-facing proxy service: `r3panel-files@<username>.service`.
+pub fn files_proxy_service(username: &str) -> String {
+    format!("{NAMESPACE}-files@{username}.service")
 }
 
 #[cfg(test)]
@@ -105,52 +96,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_carry_the_id_unchanged() {
+    fn paths_carry_the_username_unchanged() {
         assert_eq!(
-            home(Path::new("/srv/r3panel"), 30000),
-            PathBuf::from("/srv/r3panel/30000")
+            home(Path::new("/home"), "shop"),
+            PathBuf::from("/home/shop")
         );
         assert_eq!(
-            socket(Path::new("/run/r3panel"), 30000),
-            PathBuf::from("/run/r3panel/30000/web.sock")
+            socket(Path::new("/run/r3panel"), "shop"),
+            PathBuf::from("/run/r3panel/shop/web.sock")
         );
         assert_eq!(
-            files_socket(Path::new("/run/r3panel"), 30000),
-            PathBuf::from("/run/r3panel/30000/files.sock")
+            files_socket(Path::new("/run/r3panel"), "shop"),
+            PathBuf::from("/run/r3panel/shop/files.sock")
         );
         assert_eq!(
-            php_socket(Path::new("/run/r3panel"), 30000, "8.5"),
-            PathBuf::from("/run/r3panel/30000/web-8.5.sock")
+            files_backend_socket(Path::new("/run/r3panel"), "shop"),
+            PathBuf::from("/run/r3panel/shop/dufs/dufs.sock")
         );
         assert_eq!(
-            domain_socket(Path::new("/run/r3panel"), 30000, "8.2", "8.2"),
-            PathBuf::from("/run/r3panel/30000/web.sock")
+            authorized_keys_file(Path::new("/etc/r3panel/authorized_keys"), "shop"),
+            PathBuf::from("/etc/r3panel/authorized_keys/shop")
         );
         assert_eq!(
-            domain_socket(Path::new("/run/r3panel"), 30000, "8.5", "8.2"),
-            PathBuf::from("/run/r3panel/30000/web-8.5.sock")
+            php_socket(Path::new("/run/r3panel"), "shop", "8.5"),
+            PathBuf::from("/run/r3panel/shop/web-8.5.sock")
         );
         assert_eq!(
-            files_backend_socket(Path::new("/run/r3panel"), 30000),
-            PathBuf::from("/run/r3panel/30000/dufs/dufs.sock")
+            domain_socket(Path::new("/run/r3panel"), "shop", "8.2", "8.2"),
+            PathBuf::from("/run/r3panel/shop/web.sock")
         );
         assert_eq!(
-            authorized_keys_file(Path::new("/etc/r3panel/authorized_keys"), 30000),
-            PathBuf::from("/etc/r3panel/authorized_keys/r3panel_30000")
+            domain_socket(Path::new("/run/r3panel"), "shop", "8.5", "8.2"),
+            PathBuf::from("/run/r3panel/shop/web-8.5.sock")
         );
     }
 
     #[test]
-    fn unix_and_database_users_are_identical() {
-        assert_eq!(unix_user(30000), "r3panel_30000");
-        assert_eq!(database_user(30000), unix_user(30000));
+    fn unix_and_database_users_are_the_username() {
+        assert_eq!(unix_user("shop"), "shop");
+        assert_eq!(database_user("shop"), "shop");
     }
 
     #[test]
     fn units_follow_the_contract() {
-        assert_eq!(database(30000), "r3panel_30000");
-        assert_eq!(dufs_service(30000), "r3panel-dufs@30000.service");
-        assert_eq!(files_socket_unit(30000), "r3panel-files@30000.socket");
-        assert_eq!(files_proxy_service(30000), "r3panel-files@30000.service");
+        assert_eq!(dufs_service("shop"), "r3panel-dufs@shop.service");
+        assert_eq!(files_socket_unit("shop"), "r3panel-files@shop.socket");
+        assert_eq!(files_proxy_service("shop"), "r3panel-files@shop.service");
     }
 }

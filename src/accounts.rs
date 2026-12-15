@@ -77,11 +77,12 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT id, username, role, disabled, root, php, state, quota_mb,
-                        quota_inodes, deleted_at, created_at, password_hash
+                "SELECT id, username, display_name, role, disabled, root, php,
+                        state, quota_mb, quota_inodes, deleted_at, created_at,
+                        password_hash
                    FROM users WHERE username = ?1",
                 params![username],
-                |row| Ok((crate::store::row_to_user(row)?, row.get(11)?)),
+                |row| Ok((crate::store::row_to_user(row)?, row.get(12)?)),
             )
             .optional()?;
         Ok(row)
@@ -218,18 +219,18 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT u.id, u.username, u.role, u.disabled, u.root, u.php, u.state,
-                        u.quota_mb, u.quota_inodes, u.deleted_at, u.created_at,
-                        s.csrf, s.expires_at, s.absolute_expires_at
+                "SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.root,
+                        u.php, u.state, u.quota_mb, u.quota_inodes, u.deleted_at,
+                        u.created_at, s.csrf, s.expires_at, s.absolute_expires_at
                    FROM sessions s JOIN users u ON u.id = s.user_id
                   WHERE s.token_hash = ?1",
                 params![token_hash],
                 |row| {
                     Ok(Session {
                         user: crate::store::row_to_user(row)?,
-                        csrf: row.get(11)?,
-                        expires_at: row.get(12)?,
-                        absolute_expires_at: row.get(13)?,
+                        csrf: row.get(12)?,
+                        expires_at: row.get(13)?,
+                        absolute_expires_at: row.get(14)?,
                     })
                 },
             )

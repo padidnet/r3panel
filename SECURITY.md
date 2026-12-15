@@ -138,7 +138,7 @@ queue, `0600` database), enforced by `init` and `doctor --fix`.
 
 ## Database identity
 
-Each user's MariaDB account is named `r3panel_<id>` and authenticated by
+Each user's MariaDB account is named `<username>` and authenticated by
 `unix_socket`. The credential is the kernel uid; no password exists.
 
 | Property | Result |

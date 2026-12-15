@@ -20,6 +20,7 @@ fn make(store: &mut Store, name: &str, role: &str) -> User {
         .add_user(
             &crate::store::NewUser {
                 username: name.to_string(),
+                display_name: String::new(),
                 role: role.to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,
@@ -49,6 +50,7 @@ fn users_are_created_and_looked_up() {
         store.add_user(
             &crate::store::NewUser {
                 username: "admin".to_string(),
+                display_name: String::new(),
                 role: "user".to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,

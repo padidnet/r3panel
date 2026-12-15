@@ -7,8 +7,8 @@ Wants=r3panel-dufs@%i.service
 
 [Service]
 Type=simple
-User=r3panel_%i
-Group=r3panel_%i
+User=%i
+Group=%i
 EnvironmentFile=/etc/r3panel/files.env
 ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30s "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock"'
 

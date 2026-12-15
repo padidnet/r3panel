@@ -17,6 +17,7 @@ fn open(name: &str) -> Store {
 fn new_user(name: &str) -> NewUser {
     NewUser {
         username: name.to_string(),
+        display_name: String::new(),
         role: "user".to_string(),
         php: "8.2".to_string(),
         quota_mb: 512,
@@ -38,8 +39,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 10);
-    assert_eq!(store.migrate().unwrap(), 10);
+    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.migrate().unwrap(), 11);
 }
 
 #[test]
@@ -50,7 +51,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 10);
+    assert_eq!(store.migrate().unwrap(), 11);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -76,11 +77,11 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 10);
+    assert_eq!(store.migrate().unwrap(), 11);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
-    assert_eq!(user.root, "/srv/r3panel/30000");
+    assert_eq!(user.root, "/srv/r3panel/shop");
 }
 
 #[test]
@@ -132,26 +133,15 @@ fn invalid_usernames_are_rejected_by_the_database() {
 }
 
 #[test]
-fn rename_changes_only_the_label() {
-    let mut store = open("rename");
+fn display_name_changes_without_changing_username_or_home() {
+    let mut store = open("display-name");
     let user = add(&mut store, "shop", 30_000);
-    store.rename(user.id, "store", 2).unwrap();
+    store.set_display_name("shop", "Shop Inc", 2).unwrap();
     let renamed = store.user(user.id).unwrap().unwrap();
     assert_eq!(renamed.id, user.id);
-    assert_eq!(renamed.username, "store");
+    assert_eq!(renamed.username, "shop");
+    assert_eq!(renamed.display_name, "Shop Inc");
     assert_eq!(renamed.root, user.root);
-}
-
-#[test]
-fn rename_rejects_duplicate_usernames() {
-    let mut store = open("rename-duplicate");
-    let first = add(&mut store, "shop", 30_000);
-    let second = add(&mut store, "blog", 30_000);
-    assert!(matches!(
-        store.rename(second.id, "shop", 3),
-        Err(StoreError::DuplicateUsername(_))
-    ));
-    assert_eq!(store.user(first.id).unwrap().unwrap().username, "shop");
 }
 
 #[test]
@@ -403,11 +393,11 @@ fn databases_have_custom_names_and_deleting_state() {
     let mut store = open("databases");
     let first = add(&mut store, "shop", 30_000);
     let second = add(&mut store, "blog", 30_001);
-    let shop = store.add_user_database(first.id, "shop", 10).unwrap();
-    assert_eq!(shop.name, "shop");
+    let shop = store.add_user_database(first.id, "shop_db", 10).unwrap();
+    assert_eq!(shop.name, "shop_db");
     assert_eq!(shop.state, "active");
     assert!(matches!(
-        store.add_user_database(second.id, "shop", 11),
+        store.add_user_database(second.id, "shop_db", 11),
         Err(StoreError::DuplicateDatabaseName(_))
     ));
     assert!(store.mark_database_deleting(first.id, shop.id).unwrap());

@@ -28,7 +28,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
-ReadWritePaths=/srv/r3panel /run/r3panel /var/lib/r3panel /var/spool/cron/crontabs
+ReadWritePaths=/home /run/r3panel /var/lib/r3panel /var/spool/cron/crontabs
 
 [Install]
 WantedBy=multi-user.target

@@ -39,16 +39,16 @@ impl fmt::Display for DatabaseError {
 
 impl std::error::Error for DatabaseError {}
 
-/// Validate and normalize a custom database name.
-pub fn validate_name(input: &str) -> Result<String, DatabaseError> {
-    let name = input.trim();
-    if name.is_empty() {
+/// Validate a cPanel-style database suffix and return the full prefixed name.
+pub fn validate_name(username: &str, input: &str) -> Result<String, DatabaseError> {
+    let suffix = input.trim();
+    if suffix.is_empty() {
         return Err(DatabaseError::Empty);
     }
-    if name.len() > MAX_NAME {
+    if suffix.len() > MAX_NAME {
         return Err(DatabaseError::TooLong);
     }
-    let bytes = name.as_bytes();
+    let bytes = suffix.as_bytes();
     if !bytes[0].is_ascii_alphanumeric()
         || !bytes
             .iter()
@@ -56,15 +56,24 @@ pub fn validate_name(input: &str) -> Result<String, DatabaseError> {
     {
         return Err(DatabaseError::Invalid);
     }
+    let full = format!("{username}_{suffix}");
+    if full.len() > MAX_NAME {
+        return Err(DatabaseError::TooLong);
+    }
     if matches!(
-        name,
+        full.as_str(),
         "mysql" | "information_schema" | "performance_schema" | "sys"
-    ) || name.starts_with("r3panel_")
-        || name == "r3panel"
-    {
+    ) {
         return Err(DatabaseError::Reserved);
     }
-    Ok(name.to_string())
+    Ok(full)
+}
+
+/// Validate a stored cPanel-style full database name for a username.
+pub fn validate_stored_name(username: &str, name: &str) -> Result<String, DatabaseError> {
+    let prefix = format!("{username}_");
+    let suffix = name.strip_prefix(&prefix).ok_or(DatabaseError::Invalid)?;
+    validate_name(username, suffix)
 }
 
 #[cfg(test)]
@@ -74,25 +83,22 @@ mod tests {
     #[test]
     fn accepts_custom_lowercase_names() {
         for name in ["shop", "blog_db", "app2", "a"] {
-            assert_eq!(validate_name(name).unwrap(), name);
+            assert_eq!(validate_name("acct", name).unwrap(), format!("acct_{name}"));
         }
     }
 
     #[test]
     fn rejects_unsafe_or_reserved_names() {
-        for name in [
-            "",
-            "Shop",
-            "my-db",
-            "my db",
-            "a;DROP",
-            "r3panel_30000",
-            "mysql",
-            &"a".repeat(65),
-        ] {
-            assert!(validate_name(name).is_err(), "{name}");
+        for name in ["", "Shop", "my-db", "my db", "a;DROP", &"a".repeat(65)] {
+            assert!(validate_name("acct", name).is_err(), "{name}");
         }
-        assert_eq!(validate_name("mysql"), Err(DatabaseError::Reserved));
-        assert_eq!(validate_name("bad-name"), Err(DatabaseError::Invalid));
+        assert_eq!(
+            validate_name("acct", "bad-name"),
+            Err(DatabaseError::Invalid)
+        );
+        assert_eq!(
+            validate_name(&"a".repeat(60), "suffix"),
+            Err(DatabaseError::TooLong)
+        );
     }
 }

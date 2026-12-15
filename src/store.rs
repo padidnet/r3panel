@@ -25,15 +25,18 @@ const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
 const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
 const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
 const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
+const SCHEMA_VERSION: i64 = 11;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
     /// Immutable user id; also the Unix uid and gid.
     pub id: i64,
-    /// Changeable login/display label.
+    /// Immutable login and OS account name.
     pub username: String,
+    /// Optional human-friendly display label.
+    pub display_name: String,
     /// `root` (all users) or `user` (own account only).
     pub role: String,
     /// Disabled users cannot log in and lose their sessions.
@@ -57,8 +60,10 @@ pub struct User {
 /// A hosting user to insert.
 #[derive(Debug, Clone)]
 pub struct NewUser {
-    /// Changeable login label.
+    /// Immutable login and OS account name.
     pub username: String,
+    /// Optional human-friendly display label.
+    pub display_name: String,
     /// `root` or `user`.
     pub role: String,
     /// PHP version.
@@ -227,6 +232,7 @@ impl Store {
             // New databases start directly at the current consolidated schema.
             self.conn.execute_batch(SCHEMA_V9)?;
             self.conn.execute_batch(SCHEMA_V10)?;
+            self.conn.execute_batch(SCHEMA_V11)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -263,6 +269,10 @@ impl Store {
         }
         if version == 9 {
             self.conn.execute_batch(SCHEMA_V10)?;
+            version = 10;
+        }
+        if version == 10 {
+            self.conn.execute_batch(SCHEMA_V11)?;
         }
         self.schema_version()
     }
@@ -291,7 +301,7 @@ impl Store {
         let next: i64 = stored.parse().unwrap_or(hosting::ID_MIN);
         let id = next.max(id_floor);
         hosting::validate_id(id).map_err(|_| StoreError::IdExhausted)?;
-        let root = crate::names::home(user_root, id)
+        let root = crate::names::home(user_root, &new.username)
             .to_str()
             .ok_or(StoreError::InvalidRoot)?
             .to_string();
@@ -301,12 +311,13 @@ impl Store {
         )?;
         let inserted = tx.execute(
             "INSERT INTO users
-                 (id, username, password_hash, role, disabled, root, php, state,
-                  quota_mb, quota_inodes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 'stopped', ?7, 0, ?8, ?8)",
+                 (id, username, display_name, password_hash, role, disabled, root,
+                  php, state, quota_mb, quota_inodes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, 'stopped', ?8, 0, ?9, ?9)",
             params![
                 id,
                 new.username,
+                new.display_name,
                 password_hash,
                 new.role,
                 root,
@@ -333,8 +344,8 @@ impl Store {
         let user = self
             .conn
             .query_row(
-                "SELECT id, username, role, disabled, root, php, state, quota_mb,
-                        quota_inodes, deleted_at, created_at
+                "SELECT id, username, display_name, role, disabled, root, php,
+                        state, quota_mb, quota_inodes, deleted_at, created_at
                    FROM users WHERE id = ?1",
                 params![id],
                 row_to_user,
@@ -348,8 +359,8 @@ impl Store {
         let user = self
             .conn
             .query_row(
-                "SELECT id, username, role, disabled, root, php, state, quota_mb,
-                        quota_inodes, deleted_at, created_at
+                "SELECT id, username, display_name, role, disabled, root, php,
+                        state, quota_mb, quota_inodes, deleted_at, created_at
                    FROM users WHERE username = ?1",
                 params![username],
                 row_to_user,
@@ -361,9 +372,9 @@ impl Store {
     /// List all hosting users ordered by id.
     pub fn users(&self) -> Result<Vec<User>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, username, role, disabled, root, php, state, quota_mb,
-                    quota_inodes, deleted_at, created_at
-               FROM users ORDER BY id",
+            "SELECT id, username, display_name, role, disabled, root, php, state,
+                    quota_mb, quota_inodes, deleted_at, created_at
+               FROM users ORDER BY username",
         )?;
         let rows = statement.query_map([], row_to_user)?;
         let mut users = Vec::new();
@@ -373,22 +384,21 @@ impl Store {
         Ok(users)
     }
 
-    /// Change the display/login label of a user.
-    pub fn rename(&mut self, id: i64, username: &str, now: i64) -> Result<(), StoreError> {
+    /// Update the optional human-friendly display name.
+    pub fn set_display_name(
+        &mut self,
+        username: &str,
+        display_name: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE users SET username = ?1, updated_at = ?2 WHERE id = ?3",
-            params![username, now, id],
-        );
-        match changed {
-            Ok(0) => Err(StoreError::NotFound(id)),
-            Ok(_) => Ok(()),
-            Err(rusqlite::Error::SqliteFailure(error, _))
-                if error.code == ErrorCode::ConstraintViolation =>
-            {
-                Err(StoreError::DuplicateUsername(username.to_string()))
-            }
-            Err(error) => Err(error.into()),
+            "UPDATE users SET display_name = ?1, updated_at = ?2 WHERE username = ?3",
+            params![display_name, now, username],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(0));
         }
+        Ok(())
     }
 
     /// Change a user's lifecycle state.
@@ -416,8 +426,8 @@ impl Store {
     pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<User>, StoreError> {
         let cutoff = now - retention_days.max(0) * 86_400;
         let mut statement = self.conn.prepare(
-            "SELECT id, username, role, disabled, root, php, state, quota_mb,
-                    quota_inodes, deleted_at, created_at
+            "SELECT id, username, display_name, role, disabled, root, php, state,
+                    quota_mb, quota_inodes, deleted_at, created_at
                FROM users
               WHERE state = 'deleted' AND deleted_at <= ?1
               ORDER BY deleted_at",
@@ -871,15 +881,16 @@ pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
         id: row.get(0)?,
         username: row.get(1)?,
-        role: row.get(2)?,
-        disabled: row.get::<_, i64>(3)? != 0,
-        root: row.get(4)?,
-        php: row.get(5)?,
-        state: row.get(6)?,
-        quota_mb: row.get::<_, i64>(7)? as u64,
-        quota_inodes: row.get::<_, i64>(8)? as u64,
-        deleted_at: row.get(9)?,
-        created_at: row.get(10)?,
+        display_name: row.get(2)?,
+        role: row.get(3)?,
+        disabled: row.get::<_, i64>(4)? != 0,
+        root: row.get(5)?,
+        php: row.get(6)?,
+        state: row.get(7)?,
+        quota_mb: row.get::<_, i64>(8)? as u64,
+        quota_inodes: row.get::<_, i64>(9)? as u64,
+        deleted_at: row.get(10)?,
+        created_at: row.get(11)?,
     })
 }
 

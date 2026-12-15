@@ -47,6 +47,7 @@ fn add_user(app: &mut App, name: &str, password: &str, role: &str) -> store::Use
         .add_user(
             &store::NewUser {
                 username: name.to_string(),
+                display_name: String::new(),
                 role: role.to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,
@@ -184,13 +185,8 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     assert_eq!(value(&replay), first);
     let user_id = first["id"].as_i64().unwrap();
     assert_eq!(first["state"], json!("starting"));
-    assert_eq!(first["unix_user"], json!(format!("r3panel_{user_id}")));
-    let expected_root = fixture
-        .root
-        .join("homes")
-        .join(user_id.to_string())
-        .display()
-        .to_string();
+    assert_eq!(first["unix_user"], json!("shop"));
+    let expected_root = fixture.root.join("homes/shop").display().to_string();
     assert_eq!(first["root"], json!(expected_root));
     assert!(first.get("password_hash").is_none());
 
@@ -586,8 +582,8 @@ fn keys_databases_and_cron_are_managed_per_user() {
     assert_eq!(db.status, 201, "{}", db.body);
     let database = value(&db);
     let database_id = database["id"].as_i64().unwrap();
-    assert_eq!(database["name"], json!("blog_db"));
-    for (name, status) in [("blog_db", 409), ("mysql", 400), ("bad-name", 400)] {
+    assert_eq!(database["name"], json!("alice_blog_db"));
+    for (name, status) in [("blog_db", 409), ("bad-name", 400)] {
         assert_eq!(
             app.handle(authed(
                 "POST",
@@ -601,17 +597,15 @@ fn keys_databases_and_cron_are_managed_per_user() {
             "{name}"
         );
     }
-    assert_eq!(
-        app.handle(authed(
-            "POST",
-            &format!("/v1/users/{}/databases", bob.id),
-            &bob_cookie,
-            &bob_csrf,
-            Some(r#"{"name":"blog_db"}"#),
-        ))
-        .status,
-        409
-    );
+    let bob_db = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/databases", bob.id),
+        &bob_cookie,
+        &bob_csrf,
+        Some(r#"{"name":"blog_db"}"#),
+    ));
+    assert_eq!(bob_db.status, 201);
+    assert_eq!(value(&bob_db)["name"], json!("bob_blog_db"));
     assert_eq!(
         app.handle(authed(
             "GET",
@@ -796,8 +790,8 @@ fn files_authorize_accepts_cookie_and_basic_with_user_scope() {
             .push(("x-original-uri".to_string(), uri.to_string()));
         request
     };
-    let alice_uri = format!("/files/{}/?x=1", alice.id);
-    let bob_uri = format!("/files/{}/", bob.id);
+    let alice_uri = format!("/files/{}/?x=1", alice.username);
+    let bob_uri = format!("/files/{}/", bob.username);
     assert_eq!(
         app.handle(with_uri(Some(&root_cookie), &alice_uri)).status,
         204
@@ -861,7 +855,7 @@ fn files_authorize_accepts_cookie_and_basic_with_user_scope() {
         .push(("authorization".to_string(), alice_basic));
     adminer.headers.push((
         "x-original-uri".to_string(),
-        format!("/adminer/{}/", alice.id),
+        format!("/adminer/{}/", alice.username),
     ));
     assert_eq!(app.handle(adminer).status, 204);
     let mut adminer_other = request("GET", "/v1/adminer/authorize", None);
@@ -871,7 +865,7 @@ fn files_authorize_accepts_cookie_and_basic_with_user_scope() {
     ));
     adminer_other.headers.push((
         "x-original-uri".to_string(),
-        format!("/adminer/{}/", alice.id),
+        format!("/adminer/{}/", alice.username),
     ));
     // bob password is "correct horse battery" too; unassigned must still fail.
     assert_eq!(app.handle(adminer_other).status, 403);
@@ -890,7 +884,7 @@ fn basic_auth_shares_login_throttling() {
         ));
         request.headers.push((
             "x-original-uri".to_string(),
-            format!("/files/{}/", admin.id),
+            format!("/files/{}/", admin.username),
         ));
         assert_eq!(app.handle(request).status, 401);
     }
@@ -901,7 +895,7 @@ fn basic_auth_shares_login_throttling() {
     ));
     blocked.headers.push((
         "x-original-uri".to_string(),
-        format!("/files/{}/", admin.id),
+        format!("/files/{}/", admin.username),
     ));
     assert_eq!(app.handle(blocked).status, 401);
 }

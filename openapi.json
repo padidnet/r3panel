@@ -8,7 +8,7 @@
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 10,
+  "x-r3panel-schema-version": 11,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -1534,6 +1534,7 @@
         "required": [
           "id",
           "username",
+          "display_name",
           "role",
           "disabled",
           "state",
@@ -1550,6 +1551,9 @@
             "type": "integer"
           },
           "username": {
+            "type": "string"
+          },
+          "display_name": {
             "type": "string"
           },
           "role": {
@@ -1615,6 +1619,9 @@
           "quota_mb": {
             "type": "integer",
             "minimum": 0
+          },
+          "display_name": {
+            "type": "string"
           }
         }
       },
@@ -1634,6 +1641,9 @@
           },
           "disabled": {
             "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
           }
         }
       },
@@ -1684,7 +1694,8 @@
             "enum": [
               "8.2",
               "8.5"
-            ]
+            ],
+            "description": "Configured PHP version (see config php_versions)."
           },
           "status": {
             "type": "string",
@@ -1843,7 +1854,8 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_]{0,63}$"
+            "pattern": "^[a-z0-9][a-z0-9_]{0,63}$",
+            "description": "Database suffix; stored as <username>_<suffix>."
           }
         }
       },

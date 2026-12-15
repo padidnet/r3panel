@@ -15,7 +15,7 @@ install -d -m 0750 /var/lib/r3panel
 install -d -m 0751 /etc/r3panel
 install -d -m 0711 /etc/r3panel/authorized_keys
 install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated
-install -d -m 0755 /srv/r3panel
+install -d -m 0755 /home
 chown r3panel:r3panel-web /var/lib/r3panel
 install -m 0644 deploy/nginx/empty.map /etc/nginx/r3panel/generated/tenants.map
 install -m 0644 deploy/tmpfiles/r3panel.conf /etc/tmpfiles.d/r3panel.conf
@@ -57,7 +57,7 @@ Create `/etc/r3panel/r3panel.conf` (mode `0640`, readable by the unprivileged
 
 ```ini
 state_dir       = /var/lib/r3panel
-user_root       = /srv/r3panel
+user_root       = /home
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
@@ -69,6 +69,7 @@ php_extension_dir =
 php_fpm_bin     = /usr/sbin/php-fpm{version}
 php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
+php_versions    = 8.2,8.3,8.4,8.5
 nginx_bin       = /usr/sbin/nginx
 nginx_service   = nginx
 authorized_keys_dir = /etc/r3panel/authorized_keys
@@ -126,15 +127,15 @@ systemctl enable --now r3panel.service
 ```
 
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
-at boot; it recreates `/run/r3panel/<id>` directories, the Dufs backend dir and
+at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir and
 each running user's `ready` file without reprovisioning databases/pools. The
 path unit and timer trigger `r3panel-helper.service` (`reconcile`) afterward; it
 is not enabled directly. Its sandbox deliberately allows writes to
 `/var/spool/cron/crontabs` (per-user crontabs) in addition to `/etc`, `/srv`,
-`/run` and the panel state directories. `r3panel-dufs@<id>.service` and
-`r3panel-files@<id>.socket` instances are managed by the helper. Dufs is
+`/run` and the panel state directories. `r3panel-dufs@<username>.service` and
+`r3panel-files@<username>.socket` instances are managed by the helper. Dufs is
 always-on for every provisioned user; the proxy service
-`r3panel-files@<id>.service` is socket-activated and exits after 30 idle seconds.
+`r3panel-files@<username>.service` is socket-activated and exits after 30 idle seconds.
 The old `r3panel-cron@` application timer units were removed in schema v9; cron
 jobs are now real per-user crontabs.
 
@@ -152,7 +153,7 @@ printf '%s\n' "$PW" | r3panel user add shop --php 8.2 --quota-mb 2048
 unset PW
 r3panel domain add 30000 shop.example.com --web-path public_html
 r3panel database add 30000 shop_db
-r3panel cron add 30000 '*/5 * * * *' 'php /srv/r3panel/30000/public_html/cron.php'
+r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 ```
 
 Adding the user writes a queue request; systemd starts the helper, which
@@ -190,7 +191,7 @@ r3panel domain list
 
 Pointing A/CNAME first also works, but the host answers `421` until verification
 succeeds. TXT first avoids that window. The optional `--web-path` is relative to
-`/srv/r3panel/<user-id>` (default `public_html`); the helper creates that path
+`/home/<username>` (default `public_html`); the helper creates that path
 safely with anchored no-follow operations, nginx serves it for the domain, and
 `disable_symlinks on` rejects symlink escapes. Each domain also carries a PHP
 version (`--php 8.2|8.5`, defaulting to the user's version); the helper keeps
@@ -322,7 +323,7 @@ the location behaviour means replacing that one file and reloading.
 ### Security notes
 
 - A wildcard private key covers every unbound subdomain of its base. Treat it
-  as a high-value secret: root-only, never inside `/srv/r3panel`, never in a
+  as a high-value secret: root-only, never inside `/home`, never in a
   user backup.
 - One shared wildcard means one key for all users. Per-user keys require
   per-host certificates and server blocks, which the core does not manage.
@@ -398,7 +399,7 @@ r3panel user password alice
 The first root user is the API bootstrap and is also a hosting user with its
 own home directory and uid. A normal user can manage only its own account
 resources (domains, databases, keys, cron); root can manage every user.
-`r3panel user start|stop|delete|rename` changes the lifecycle; `stop` disables
+`r3panel user start|stop|delete` changes the lifecycle; usernames are immutable, and `r3panel user display-name <username> <label>` sets the optional display label; `stop` disables
 PHP/web and cron while SFTP, Dufs and databases remain available.
 
 Expose the API from a **dedicated panel host** that terminates TLS. Do not add
@@ -509,12 +510,14 @@ absolute limit, at most five per user. Passwords are argon2id; session tokens
 are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json`
 and stored as [`openapi.json`](../openapi.json).
 
-**Schema v9 was a breaking model change (current schema is v10).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v11).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
-recreate hosting users/data. Schema v10 adds per-domain PHP versions and cron
-job timeout/memory/log fields on top of v9.
+recreate hosting users/data. Schema v10 added per-domain PHP versions and cron job timeout/memory/log fields.
+Schema v11 makes the immutable username the OS account/home/DB prefix key
+(`/home/<username>`, `<username>_<suffix>` databases, PHP version list from
+`php_versions`); upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -545,7 +548,7 @@ include /etc/nginx/r3panel/adminer.conf;
 include /etc/nginx/r3panel/files.conf;
 ```
 
-`r3panel-adminer.conf` passes `R3PANEL_DB_USER=r3panel_<id>` to the wrapper
+`r3panel-adminer.conf` passes `R3PANEL_DB_USER=<username>` to the wrapper
 from the numeric URL id. The wrapper pins Adminer to that account, uses
 `localhost` with an empty password (MariaDB `unix_socket`), and auto-submits
 the prefilled login form for a passwordless panel-to-Adminer hand-off. The
@@ -588,18 +591,18 @@ AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
 and one concrete block per user:
 
 ```text
-Match User r3panel_<id>
-    ChrootDirectory /srv/r3panel
+Match User <username>
+    ChrootDirectory /home
     ForceCommand internal-sftp -d /<id>
     ...
     AuthenticationMethods publickey
 ```
 
-`/srv/r3panel` stays root-owned `0755` because OpenSSH requires a root-owned
-chroot. Each user's `/srv/r3panel/<id>` home stays user-owned `2750`; the SFTP
+`/home` stays root-owned `0755` because OpenSSH requires a root-owned
+chroot. Each user's `/home/<username>` home stays user-owned `2750`; the SFTP
 login starts inside that tree, and the full home is visible to the user. The
 helper writes each user's validated public keys to
-`/etc/r3panel/authorized_keys/r3panel_<id>` (root-owned `0644`); user-owned
+`/etc/r3panel/authorized_keys/<username>` (root-owned `0644`); user-owned
 `.ssh/authorized_keys` is not consulted.
 
 Manage keys through the panel:
@@ -623,7 +626,7 @@ Dufs and databases keep working while a user is stopped. A future separate
 
 Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
 natively as the user uid/gid, so uploaded files are owned by the user and the
-kernel enforces isolation. The full user home `/srv/r3panel/<id>` is served.
+kernel enforces isolation. The full user home `/home/<username>` is served.
 
 Install Dufs 0.47.0 as a root-owned binary using the pinned fetcher (see
 [`deploy/dufs/README.md`](dufs/README.md) for URLs and checksums), then:
@@ -641,12 +644,12 @@ nginx -t && systemctl reload nginx
 
 Add the `files.conf` include to the dedicated panel HTTPS server (see section
 10), never to a hosted site block. Each provisioned user gets two runtime
-sockets under `/run/r3panel/<id>`:
+sockets under `/run/r3panel/<username>`:
 
 - `files.sock` is root-owned, group `r3panel-web`, mode `0660`, created by
-  `r3panel-files@<id>.socket`. nginx connects to it after `auth_request`.
+  `r3panel-files@<username>.socket`. nginx connects to it after `auth_request`.
 - `dufs/dufs.sock` is in the user-private `0700` backend directory, owned by
-  the user. `r3panel-files@<id>.service` (`systemd-socket-proxyd`) bridges
+  the user. `r3panel-files@<username>.service` (`systemd-socket-proxyd`) bridges
   the public socket to it when needed. Dufs itself does not support systemd's
   `LISTEN_FDS`.
 
@@ -692,7 +695,7 @@ r3panel database remove 30000 1
 Names use lowercase letters, digits and `_`, start with a letter/digit, are
 globally unique, and cannot be server-reserved or start with `r3panel_`. The
 helper creates the MariaDB database and grants it to the user's single
-`r3panel_<id>@localhost` unix_socket account; deletion marks the row and the
+`<username>@localhost` unix_socket account; deletion marks the row and the
 helper drops the database, clears database grants and re-grants the user's
 remaining active databases. No database passwords are stored or exposed.
 
@@ -703,7 +706,7 @@ cPanel-style cron jobs are real per-user crontabs managed by the standard
 `crontab_bin` is `/usr/bin/crontab` (configure it in `r3panel.conf` if needed).
 
 ```sh
-r3panel cron add 30000 '*/5 * * * *' 'php /srv/r3panel/30000/public_html/cron.php'
+r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 r3panel cron list 30000
 r3panel cron disable 30000 1
 r3panel cron enable 30000 1
@@ -715,9 +718,9 @@ such as `jan`/`mon`, ranges, lists and steps are accepted). Commands are
 arbitrary shell commands run as the owning Unix user, with newlines/control
 characters rejected. Each job has `timeout_seconds` (default 3600, 0 disables)
 and `memory_mb` (default 512, 0 disables; enforced with `ulimit -v`). The helper
-writes a root-owned wrapper in `/run/r3panel/<id>/cron/<job-id>`, invoked by the
+writes a root-owned wrapper in `/run/r3panel/<username>/cron/<job-id>`, invoked by the
 crontab through `/bin/sh`, with `timeout(1)` (`cron_timeout_bin`) and output
-appended to `/srv/r3panel/<id>/logs/cron/<job-id>.log` with start/exit timestamps.
+appended to `/home/<username>/logs/cron/<job-id>.log` with start/exit timestamps.
 The helper writes the crontab on `running`, clears it on `stop`/`stopped`, and
 removes it on deletion; jobs are stored in SQLite and re-validated by the helper
 before writing. Long running polling daemons are not supported by this

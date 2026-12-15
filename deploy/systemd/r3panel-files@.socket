@@ -9,7 +9,7 @@ SocketGroup=r3panel-web
 SocketMode=0660
 Accept=no
 # Recreate the per-user runtime directories after a reboot or tmpfs wipe.
-ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o r3panel_%i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o r3panel_%i -g r3panel_%i /run/r3panel/%i/dufs'
+ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o %i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o %i -g %i /run/r3panel/%i/dufs'
 
 [Install]
 WantedBy=sockets.target

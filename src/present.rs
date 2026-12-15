@@ -9,6 +9,7 @@ pub fn user(user: &store::User) -> Value {
     json!({
         "id": user.id,
         "username": user.username,
+        "display_name": user.display_name,
         "role": user.role,
         "disabled": user.disabled,
         "state": user.state,
@@ -16,9 +17,9 @@ pub fn user(user: &store::User) -> Value {
         "php": user.php,
         "quota_mb": user.quota_mb,
         "quota_inodes": user.quota_inodes,
-        "unix_user": names::unix_user(user.id),
-        "database_user": names::database_user(user.id),
-        "crontab": names::unix_user(user.id),
+        "unix_user": names::unix_user(&user.username),
+        "database_user": names::database_user(&user.username),
+        "crontab": names::unix_user(&user.username),
     })
 }
 
@@ -86,6 +87,7 @@ mod tests {
         store::User {
             id: 30_000,
             username: "shop".to_string(),
+            display_name: "Shop".to_string(),
             role: "user".to_string(),
             disabled: false,
             root: "/srv/r3panel/30000".to_string(),
@@ -102,8 +104,8 @@ mod tests {
     fn user_shape_has_paths_and_derived_names() {
         let value = user(&sample_user());
         assert_eq!(value["id"], json!(30_000));
-        assert_eq!(value["unix_user"], json!("r3panel_30000"));
-        assert_eq!(value["database_user"], json!("r3panel_30000"));
+        assert_eq!(value["unix_user"], json!("shop"));
+        assert_eq!(value["database_user"], json!("shop"));
         assert_eq!(value["root"], json!("/srv/r3panel/30000"));
         assert_eq!(value["state"], json!("running"));
     }

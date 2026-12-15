@@ -161,6 +161,7 @@ pub fn create_user(
 ) -> Result<store::User, ControlError> {
     hosting::validate_username(&new.username)?;
     hosting::validate_php(&new.php)?;
+    require_php(config, &new.php)?;
     quorum_role(&new.role)?;
     quota::validate(new.quota_mb)?;
     let user = store.add_user(new, password_hash, now, config.id_base, &config.user_root)?;
@@ -181,20 +182,31 @@ fn quorum_role(role: &str) -> Result<(), hosting::HostingError> {
     }
 }
 
-/// Change a user's display/login label.
-pub fn rename_user(
+/// Update a user's optional display label. Usernames are immutable.
+pub fn update_display_name(
     store: &mut store::Store,
-    id: i64,
     username: &str,
+    display_name: &str,
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
-    hosting::validate_id(id)?;
     hosting::validate_username(username)?;
-    store.rename(id, username, now)?;
-    let user = store.user(id)?.ok_or(ControlError::MissingUser(id))?;
-    audit(store, actor, id, "user.rename", username, now)?;
-    Ok(user)
+    hosting::validate_display_name(display_name)?;
+    let user = store
+        .user_by_login(username)?
+        .ok_or_else(|| ControlError::MissingUser(0))?;
+    store.set_display_name(username, display_name, now)?;
+    audit(
+        store,
+        actor,
+        user.id,
+        "user.display_name",
+        display_name,
+        now,
+    )?;
+    store
+        .user(user.id)?
+        .ok_or(ControlError::MissingUser(user.id))
 }
 
 /// Apply a start, stop or delete transition.
@@ -244,6 +256,7 @@ pub fn create_domain(
     let php = match php {
         Some(version) => {
             hosting::validate_php(version)?;
+            require_php(config, version)?;
             version.to_string()
         }
         None => owner.php,
@@ -291,6 +304,7 @@ pub fn update_domain(
     let php = match php {
         Some(version) => {
             hosting::validate_php(version)?;
+            require_php(config, version)?;
             version.to_string()
         }
         None => current.php,
@@ -402,10 +416,10 @@ pub fn add_user_database(
     now: i64,
 ) -> Result<store::UserDatabase, ControlError> {
     hosting::validate_id(user_id)?;
-    if store.user(user_id)?.is_none() {
-        return Err(ControlError::MissingUser(user_id));
-    }
-    let name = databases::validate_name(name)?;
+    let owner = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let name = databases::validate_name(&owner.username, name)?;
     let database = store.add_user_database(user_id, &name, now)?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(
@@ -568,6 +582,16 @@ pub fn remove_cron_job(
         now,
     )?;
     Ok(())
+}
+
+fn require_php(config: &config::Config, php: &str) -> Result<(), ControlError> {
+    if config.php_versions.iter().any(|version| version == php) {
+        Ok(())
+    } else {
+        Err(ControlError::Hosting(hosting::HostingError::Php(
+            php.to_string(),
+        )))
+    }
 }
 
 fn audit(

@@ -73,6 +73,10 @@ impl App {
             &self.config,
             &store::NewUser {
                 username,
+                display_name: match body.get("display_name") {
+                    Some(value) => field_str_value(value, "display_name")?.to_string(),
+                    None => String::new(),
+                },
                 role,
                 php,
                 quota_mb,
@@ -114,14 +118,19 @@ impl App {
             .map_err(super::map_store)?
             .ok_or_else(ApiError::not_found)?;
         let body = object(request)?;
-        only(&body, &["password", "role", "disabled"])?;
+        only(&body, &["password", "role", "disabled", "display_name"])?;
         let changes = body
             .keys()
-            .filter(|key| matches!(key.as_str(), "password" | "role" | "disabled"))
+            .filter(|key| {
+                matches!(
+                    key.as_str(),
+                    "password" | "role" | "disabled" | "display_name"
+                )
+            })
             .count();
         if changes != 1 {
             return Err(ApiError::bad(
-                "provide exactly one of `password`, `role` or `disabled`",
+                "provide exactly one of `password`, `role`, `disabled` or `display_name`",
             ));
         }
         let mut detail = "";
@@ -148,6 +157,17 @@ impl App {
                 .set_disabled(&target.username, disabled)
                 .map_err(super::users::map_account)?;
             detail = "disabled";
+        } else if let Some(value) = body.get("display_name") {
+            let display_name = field_str_value(value, "display_name")?;
+            control::update_display_name(
+                &mut self.store,
+                &target.username,
+                display_name,
+                Some(auth.user.id),
+                now(),
+            )
+            .map_err(map_control)?;
+            detail = "display_name";
         }
         let user = self
             .store

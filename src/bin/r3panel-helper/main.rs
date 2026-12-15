@@ -266,7 +266,7 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
         }
         derived_root(config, &user)?;
         ensure_run_dir(config, &user, web_gid)?;
-        let home = Dir::open(&names::home(&config.user_root, user.id))?;
+        let home = Dir::open(&names::home(&config.user_root, &user.username))?;
         ensure_web_dirs(config, store, &user, &home, web_gid)?;
         write_ready(config, &user)?;
         // /run is volatile: recreate per-job cron wrappers and the crontab.
@@ -333,21 +333,21 @@ fn converge(
         }
         "stopping" | "stopped" => {
             remove_ready(config, user)?;
-            remove_all_pools(config, runner, user.id)?;
+            remove_all_pools(config, runner, &user.username)?;
             let web_gid = if runner.is_mock() {
                 None
             } else {
                 Some(runner.group_gid(names::WEB_GROUP)?)
             };
-            let home_path = names::home(&config.user_root, user.id);
+            let home_path = names::home(&config.user_root, &user.username);
             if home_path.is_dir() {
                 let home = Dir::open(&home_path)?;
                 ensure_web_dirs(config, store, user, &home, web_gid)?;
             }
             write_authorized_keys(config, runner, store, user)?;
-            runner.sql(&plan::database_account_sql(user.id))?;
+            runner.sql(&plan::database_account_sql(&user.username))?;
             sync_databases(config, store, runner, user)?;
-            clear_crontab(config, runner, user.id)?;
+            clear_crontab(config, runner, &user.username)?;
             if user.state == "stopping" {
                 let now = now();
                 audit(store, Some(user.id), "helper.stop", "", now)?;
@@ -366,7 +366,7 @@ fn converge(
 }
 
 fn derived_root(config: &config::Config, user: &store::User) -> Result<PathBuf, String> {
-    let root = names::home(&config.user_root, user.id);
+    let root = names::home(&config.user_root, &user.username);
     if Path::new(&user.root) != root.as_path() {
         return Err(format!(
             "user {} root {} does not match derived {}",
@@ -408,7 +408,7 @@ fn provision(
     ensure_web_dirs(config, store, user, &home, web_gid)?;
     ensure_run_dir(config, user, web_gid)?;
     ensure_quota(config, runner, user, root)?;
-    runner.sql(&plan::database_account_sql(user.id))?;
+    runner.sql(&plan::database_account_sql(&user.username))?;
     sync_databases(config, store, runner, user)?;
     sync_pools(config, store, runner, user)?;
     write_authorized_keys(config, runner, store, user)?;
@@ -419,7 +419,7 @@ fn provision(
         &[
             "enable".into(),
             "--now".into(),
-            names::dufs_service(user.id),
+            names::dufs_service(&user.username),
         ],
     )?;
     runner.exec(
@@ -427,7 +427,7 @@ fn provision(
         &[
             "enable".into(),
             "--now".into(),
-            names::files_socket_unit(user.id),
+            names::files_socket_unit(&user.username),
         ],
     )?;
     let now = now();
@@ -438,7 +438,7 @@ fn provision(
 }
 
 fn ensure_user(runner: &mut Runner, account: &store::User, root: &Path) -> Result<(), String> {
-    let user = names::unix_user(account.id);
+    let user = names::unix_user(&account.username);
     let entry = runner.output("getent", &["passwd".into(), user.clone()])?;
     if let Some(entry) = entry {
         let fields: Vec<&str> = entry.trim().split(':').collect();
@@ -506,7 +506,7 @@ fn ensure_run_dir(
     let run = Dir::open(&config.run_dir)?;
     let owner = web_gid.map(|gid| (user.id as u32, gid));
     let mode = if web_gid.is_some() { 0o510 } else { 0o750 };
-    let dir = run.ensure_child(&user.id.to_string(), mode, owner)?;
+    let dir = run.ensure_child(&user.username, mode, owner)?;
     let backend_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
     dir.ensure_child("dufs", 0o700, backend_owner)?;
     Ok(())
@@ -520,7 +520,7 @@ fn ensure_tree(
     let anchor = Dir::open(&config.user_root)?;
     let home_owner = web_gid.map(|gid| (user.id as u32, gid));
     let home_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
-    let home = anchor.ensure_child(&user.id.to_string(), home_mode, home_owner)?;
+    let home = anchor.ensure_child(&user.username, home_mode, home_owner)?;
     let own_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
     home.ensure_child("tmp", 0o700, own_owner)?;
     home.ensure_child("public_html", home_mode, home_owner)?;
@@ -617,7 +617,7 @@ fn ensure_quota(
 }
 
 fn write_pool(config: &config::Config, user: &store::User, php: &str) -> Result<bool, String> {
-    let path = plan::pool_path(config, php, user.id);
+    let path = plan::pool_path(config, php, &user.username);
     let content = plan::pool_config(user, php, config);
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(false);
@@ -643,13 +643,24 @@ fn sync_pools(
     user: &store::User,
 ) -> Result<(), String> {
     let domains = store.domains().map_err(|error| error.to_string())?;
+    if !config.php_versions.iter().any(|php| php == &user.php) {
+        return Err(format!("user PHP version {} is not configured", user.php));
+    }
+    for domain in domains.iter().filter(|domain| domain.user_id == user.id) {
+        if !config.php_versions.iter().any(|php| php == &domain.php) {
+            return Err(format!(
+                "domain {} PHP version {} is not configured",
+                domain.host, domain.php
+            ));
+        }
+    }
     let mut changed = Vec::new();
-    for php in hosting::PHP_VERSIONS {
-        let wanted = php == user.php
+    for php in &config.php_versions {
+        let wanted = php.as_str() == user.php
             || domains
                 .iter()
-                .any(|domain| domain.user_id == user.id && domain.php == php);
-        let path = plan::pool_path(config, php, user.id);
+                .any(|domain| domain.user_id == user.id && domain.php == *php);
+        let path = plan::pool_path(config, php, &user.username);
         if wanted {
             if write_pool(config, user, php)? {
                 changed.push(php);
@@ -669,10 +680,10 @@ fn sync_pools(
 fn remove_all_pools(
     config: &config::Config,
     runner: &mut Runner,
-    user_id: i64,
+    username: &str,
 ) -> Result<(), String> {
-    for php in hosting::PHP_VERSIONS {
-        let path = plan::pool_path(config, php, user_id);
+    for php in &config.php_versions {
+        let path = plan::pool_path(config, php, username);
         if path.exists() {
             trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
             fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -885,10 +896,10 @@ fn sync_map(
                     continue;
                 };
                 let socket =
-                    names::domain_socket(&config.run_dir, domain.user_id, &domain.php, &owner.php);
+                    names::domain_socket(&config.run_dir, &owner.username, &domain.php, &owner.php);
                 rows.push((
                     domain.host,
-                    domain.user_id,
+                    owner.username.clone(),
                     domain.web_path.clone(),
                     socket.display().to_string(),
                 ));
@@ -915,27 +926,29 @@ fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), Stri
 
 fn write_ready(config: &config::Config, user: &store::User) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
-    let dir = run.child(&user.id.to_string())?;
+    let dir = run.child(&user.username)?;
     dir.write("ready", b"", 0o644, None)
 }
 
 fn remove_ready(config: &config::Config, user: &store::User) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
-    run.remove_in_child(&user.id.to_string(), "ready")
+    run.remove_in_child(&user.username, "ready")
 }
 
-fn remove_run_dir(config: &config::Config, id: i64) -> Result<(), String> {
+fn remove_run_dir(config: &config::Config, username: &str) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
-    run.remove_tree(&id.to_string())
+    run.remove_tree(username)
 }
 
-fn clear_crontab(config: &config::Config, runner: &mut Runner, user_id: i64) -> Result<(), String> {
+fn clear_crontab(
+    config: &config::Config,
+    runner: &mut Runner,
+    username: &str,
+) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
-    run.remove_in_child(&user_id.to_string(), "cron")
-        .map(|_| ())
-        .ok();
+    run.remove_in_child(username, "cron").map(|_| ()).ok();
     let content = cron::render_crontab(&[]);
-    runner.crontab(&names::unix_user(user_id), &content)
+    runner.crontab(&names::unix_user(username), &content)
 }
 
 fn write_crontab(
@@ -944,7 +957,7 @@ fn write_crontab(
     store: &store::Store,
     user: &store::User,
 ) -> Result<(), String> {
-    let home = Dir::open(&names::home(&config.user_root, user.id))?;
+    let home = Dir::open(&names::home(&config.user_root, &user.username))?;
     let own_owner = if runner.is_mock() {
         None
     } else {
@@ -953,7 +966,7 @@ fn write_crontab(
     let logs = home.ensure_child("logs", 0o700, own_owner)?;
     let _log_dir = logs.ensure_child("cron", 0o700, own_owner)?;
     let run = Dir::open(&config.run_dir)?;
-    let dir = run.child(&user.id.to_string())?;
+    let dir = run.child(&user.username)?;
     dir.remove_tree("cron")?;
     let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
     let cron_dir = dir.ensure_child("cron", 0o711, root_owner)?;
@@ -973,7 +986,7 @@ fn write_crontab(
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
         let memory = cron::validate_memory(job.memory_mb)
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
-        let log_path = names::home(&config.user_root, user.id)
+        let log_path = names::home(&config.user_root, &user.username)
             .join("logs/cron")
             .join(format!("{}.log", job.id))
             .display()
@@ -987,7 +1000,7 @@ fn write_crontab(
             memory,
         );
         cron_dir.write(&job.id.to_string(), script.as_bytes(), 0o644, root_owner)?;
-        let wrapper = names::run_dir(&config.run_dir, user.id)
+        let wrapper = names::run_dir(&config.run_dir, &user.username)
             .join("cron")
             .join(job.id.to_string())
             .display()
@@ -995,7 +1008,7 @@ fn write_crontab(
         lines.push((schedule, format!("/bin/sh {}", cron::shell_quote(&wrapper))));
     }
     let content = cron::render_crontab(&lines);
-    runner.crontab(&names::unix_user(user.id), &content)
+    runner.crontab(&names::unix_user(&user.username), &content)
 }
 
 fn sync_databases(
@@ -1010,7 +1023,7 @@ fn sync_databases(
     let mut active = Vec::new();
     let mut dropped = false;
     for database in rows {
-        let name = databases::validate_name(&database.name)
+        let name = databases::validate_stored_name(&user.username, &database.name)
             .map_err(|error| format!("database {}: {error}", database.id))?;
         match database.state.as_str() {
             "active" => active.push(name),
@@ -1030,11 +1043,11 @@ fn sync_databases(
         }
     }
     if dropped {
-        runner.sql(&plan::database_revoke_all_sql(user.id))?;
+        runner.sql(&plan::database_revoke_all_sql(&user.username))?;
     }
     for name in active {
         runner.sql(&plan::database_create_sql(
-            user.id,
+            &user.username,
             &name,
             &config.db_charset,
             &config.db_collation,
@@ -1068,10 +1081,15 @@ fn write_authorized_keys(
         content.push('\n');
     }
     let owner = if runner.is_mock() { None } else { Some((0, 0)) };
-    directory.write(&names::unix_user(user.id), content.as_bytes(), 0o644, owner)
+    directory.write(
+        &names::unix_user(&user.username),
+        content.as_bytes(),
+        0o644,
+        owner,
+    )
 }
 
-fn remove_authorized_keys(config: &config::Config, id: i64) -> Result<(), String> {
+fn remove_authorized_keys(config: &config::Config, username: &str) -> Result<(), String> {
     match fs::symlink_metadata(&config.authorized_keys_dir) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => {
@@ -1084,7 +1102,7 @@ fn remove_authorized_keys(config: &config::Config, id: i64) -> Result<(), String
         Err(error) => return Err(format!("{}: {error}", config.authorized_keys_dir.display())),
     }
     let directory = Dir::open(&config.authorized_keys_dir)?;
-    directory.remove_file(&names::unix_user(id))
+    directory.remove_file(&names::unix_user(username))
 }
 
 fn sync_sshd(
@@ -1092,14 +1110,14 @@ fn sync_sshd(
     store: &store::Store,
     runner: &mut Runner,
 ) -> Result<bool, String> {
-    let ids: Vec<i64> = store
+    let usernames: Vec<String> = store
         .users()
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|user| !matches!(user.state.as_str(), "deleted" | "deleting"))
-        .map(|user| user.id)
+        .map(|user| user.username)
         .collect();
-    let content = plan::sshd_config(&ids, config)?;
+    let content = plan::sshd_config(&usernames, config)?;
     let current = fs::read_to_string(&config.sshd_config).unwrap_or_default();
     if current == content {
         return Ok(false);
@@ -1134,22 +1152,26 @@ fn sync_sshd(
     Ok(true)
 }
 
-fn disable_files(runner: &mut Runner, id: i64) {
+fn disable_files(runner: &mut Runner, username: &str) {
     runner.exec_ok(
         "systemctl",
         &[
             "disable".into(),
             "--now".into(),
-            names::files_socket_unit(id),
+            names::files_socket_unit(username),
         ],
     );
     runner.exec_ok(
         "systemctl",
-        &["stop".into(), names::files_proxy_service(id)],
+        &["stop".into(), names::files_proxy_service(username)],
     );
     runner.exec_ok(
         "systemctl",
-        &["disable".into(), "--now".into(), names::dufs_service(id)],
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::dufs_service(username),
+        ],
     );
 }
 
@@ -1160,24 +1182,24 @@ fn delete(
     user: &store::User,
     root: &Path,
 ) -> Result<(), String> {
-    runner.crontab_remove(&names::unix_user(user.id));
-    disable_files(runner, user.id);
-    remove_authorized_keys(config, user.id)?;
+    runner.crontab_remove(&names::unix_user(&user.username));
+    disable_files(runner, &user.username);
+    remove_authorized_keys(config, &user.username)?;
 
-    remove_all_pools(config, runner, user.id)?;
+    remove_all_pools(config, runner, &user.username)?;
 
     let database_rows = store
         .user_databases(user.id)
         .map_err(|error| error.to_string())?;
     for database in &database_rows {
-        let name = databases::validate_name(&database.name)
+        let name = databases::validate_stored_name(&user.username, &database.name)
             .map_err(|error| format!("database {}: {error}", database.id))?;
         runner.sql(&plan::database_drop_sql(&name))?;
     }
     store
         .remove_user_databases(user.id)
         .map_err(|error| error.to_string())?;
-    runner.sql(&plan::database_account_drop_sql(user.id))?;
+    runner.sql(&plan::database_account_drop_sql(&user.username))?;
 
     let tree = root.to_path_buf();
     if tree.exists() {
@@ -1185,7 +1207,7 @@ fn delete(
         fs::create_dir_all(&trash).map_err(|error| format!("{}: {error}", trash.display()))?;
         fs::set_permissions(&trash, fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("{}: {error}", trash.display()))?;
-        let destination = trash.join(user.id.to_string());
+        let destination = trash.join(&user.username);
         if destination.exists() {
             fs::remove_dir_all(&destination)
                 .map_err(|error| format!("{}: {error}", destination.display()))?;
@@ -1193,7 +1215,7 @@ fn delete(
         fs::rename(&tree, &destination).map_err(|error| format!("{}: {error}", tree.display()))?;
     }
 
-    remove_run_dir(config, user.id)?;
+    remove_run_dir(config, &user.username)?;
     let now = now();
     audit(store, Some(user.id), "helper.delete", "", now)?;
     store
@@ -1211,25 +1233,25 @@ fn purge(
         .expired(now(), config.retention_days)
         .map_err(|error| error.to_string())?;
     for user in expired {
-        let trash = config.user_root.join(".trash").join(user.id.to_string());
+        let trash = config.user_root.join(".trash").join(&user.username);
         if trash.exists() {
             if let Err(error) = fs::remove_dir_all(&trash) {
                 eprintln!("user {}: purge {}: {error}", user.id, trash.display());
                 continue;
             }
         }
-        let unix_name = names::unix_user(user.id);
+        let unix_name = names::unix_user(&user.username);
         runner.crontab_remove(&unix_name);
-        remove_authorized_keys(config, user.id)?;
+        remove_authorized_keys(config, &user.username)?;
         let database_rows = store
             .user_databases(user.id)
             .map_err(|error| error.to_string())?;
         for database in &database_rows {
-            if let Ok(name) = databases::validate_name(&database.name) {
+            if let Ok(name) = databases::validate_stored_name(&user.username, &database.name) {
                 runner.sql(&plan::database_drop_sql(&name))?;
             }
         }
-        runner.sql(&plan::database_account_drop_sql(user.id))?;
+        runner.sql(&plan::database_account_drop_sql(&user.username))?;
         store
             .remove_user_databases(user.id)
             .map_err(|error| error.to_string())?;

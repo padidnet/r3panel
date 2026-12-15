@@ -5,8 +5,8 @@ for **rock**: as few moving parts as possible.
 
 One user is one hosting account:
 
-- one panel login and one Unix uid/gid (`r3panel_<id>`),
-- one user-owned home (`/srv/r3panel/<id>`),
+- one panel login and one Unix uid/gid (`<username>`),
+- one user-owned home (`/home/<username>`),
 - zero or more domains mapped to relative web paths under that home,
 - zero or more custom-named MariaDB databases (unix_socket auth, no passwords),
 - SFTP/Dufs file access, SSH keys, and a real per-user crontab.
@@ -38,7 +38,7 @@ r3panel user start 30000
 r3panel user stop 30000
 r3panel user delete 30000 --yes
 r3panel user list
-r3panel user rename 30000 store
+r3panel user display-name 30000 "Store Inc"
 r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
 r3panel key list 30000
 r3panel domain add 30000 shop.example.com --web-path public_html
@@ -47,7 +47,7 @@ r3panel domain verify shop.example.com
 # only after verification, point A/CNAME at the zone
 r3panel domain list
 r3panel database add 30000 shop_db
-r3panel cron add 30000 '*/5 * * * *' 'php /srv/r3panel/30000/public_html/cron.php'
+r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 
 # The first root user is also a hosting user; passwords are read from stdin.
 r3panel user add admin --role root
@@ -91,11 +91,11 @@ real crontabs through the standard cron daemon with per-job timeout/memory
 limits and output logs. Stopping a user disables web and cron but leaves SFTP,
 Dufs and databases available. Domains bind a host to `user_id + web_path + php`,
 are routed only after DNS TXT verification in a root-only proof store, and map
-to `/srv/r3panel/<id>/<web_path>` with per-PHP-version FPM pools. Custom web
+to `/home/<username>/<web_path>` with per-PHP-version FPM pools. Custom web
 paths are created by the helper safely. `r3panel-helper boot` restores volatile
 runtime directories, readiness and cron wrappers before php-fpm/nginx start.
 Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
-wrapper that pins the login to `r3panel_<id>`.
+wrapper that pins the login to `<username>`.
 
 The nginx map generator and the static site block
 ([`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf)) are in

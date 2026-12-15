@@ -32,7 +32,7 @@ Commands:
                                   panel-owned directories and the database
   version                         print the version
   serve                           run the unix-socket JSON API
-  user add|password|list|disable|enable|start|stop|delete|rename ...
+  user add|password|list|disable|enable|start|stop|delete|display-name ...
                                   manage hosting users; passwords are read from stdin
   domain add <user-id> <host> [--web-path PATH] [--php V]
                                   bind a hostname to a user's relative web path

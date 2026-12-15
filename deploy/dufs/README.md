@@ -30,10 +30,10 @@ review the upstream release, update `VERSION` and the per-architecture
 checksums in `fetch.sh`, then re-run it.
 
 The static systemd template `r3panel-dufs@.service` reads
-`/etc/r3panel/files.env` and runs Dufs as `r3panel_<id>:r3panel_<id>` against
-`/srv/r3panel/<id>`. It binds a user-private Unix socket
-(`/run/r3panel/<id>/dufs/dufs.sock`); the public nginx-facing socket
-`/run/r3panel/<id>/files.sock` is owned by `r3panel-files@<id>.socket` and
+`/etc/r3panel/files.env` and runs Dufs as `<username>:<username>` against
+`/home/<username>`. It binds a user-private Unix socket
+(`/run/r3panel/<username>/dufs/dufs.sock`); the public nginx-facing socket
+`/run/r3panel/<username>/files.sock` is owned by `r3panel-files@<username>.socket` and
 bridged by `systemd-socket-proxyd`.
 
 ## Optional theme

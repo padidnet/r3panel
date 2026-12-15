@@ -12,7 +12,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
-user start <id> | user stop <id> | user delete <id> --yes | user rename <id> <username>";
+user start <id> | user stop <id> | user delete <id> --yes | user display-name <username> <display>";
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
@@ -33,7 +33,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             transition(&config, &mut store, args, control::UserAction::Delete)
         }
-        Some("rename") => rename(&mut store, args),
+        Some("display-name") => display_name(&mut store, args),
         _ => Err(USAGE.into()),
     }
 }
@@ -75,6 +75,7 @@ fn add(
         config,
         &store::NewUser {
             username,
+            display_name: String::new(),
             role,
             php,
             quota_mb,
@@ -154,14 +155,14 @@ fn transition(
     Ok(())
 }
 
-fn rename(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
-    let id = parse_id(args.get(1).ok_or("user rename needs an id")?)?;
-    let username = required(args, 2, "username")?;
-    let user = control::rename_user(store, id, username, None, super::now()?)?;
+fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let username = auth::validate_username(required(args, 1, "username")?)?;
+    let display_name = required(args, 2, "display name")?;
+    let user = control::update_display_name(store, &username, display_name, None, super::now()?)?;
     if super::json_flag(args) {
-        super::print_json(json!({ "id": user.id, "username": user.username }));
+        super::print_json(present::user(&user));
     } else {
-        println!("user {} username={}", user.id, user.username);
+        println!("user {} display_name={}", user.username, user.display_name);
     }
     Ok(())
 }

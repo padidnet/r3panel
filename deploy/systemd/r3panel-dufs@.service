@@ -5,14 +5,14 @@ After=local-fs.target
 
 [Service]
 Type=simple
-User=r3panel_%i
-Group=r3panel_%i
+User=%i
+Group=%i
 EnvironmentFile=/etc/r3panel/files.env
 # Dufs does not accept systemd LISTEN_FDS. It binds the user-private backend
 # socket; the public /run/r3panel/%i/files.sock is owned by the socket unit and
 # bridged by systemd-socket-proxyd so nginx can connect without group access to
 # the user home tree.
-ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o r3panel_%i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o r3panel_%i -g r3panel_%i /run/r3panel/%i/dufs'
+ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o %i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o %i -g %i /run/r3panel/%i/dufs'
 ExecStart=/bin/sh -c 'if [ -n "$R3PANEL_DUFS_ASSETS" ]; then set -- --assets "$R3PANEL_DUFS_ASSETS"; else set --; fi; exec "$R3PANEL_DUFS_BIN" -b "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock" --path-prefix "/files/%i" --hidden ".*.part" --allow-upload --allow-delete --allow-search --allow-archive --allow-hash "$@" "$R3PANEL_TENANT_ROOT/%i"'
 Restart=on-failure
 RestartSec=2s
@@ -34,6 +34,6 @@ IPAddressDeny=any
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
-ReadWritePaths=/srv/r3panel /run/r3panel
+ReadWritePaths=/home /run/r3panel
 MemoryMax=256M
 TasksMax=64

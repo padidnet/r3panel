@@ -46,7 +46,7 @@ install -d -m 0750 /var/lib/r3panel
 chown r3panel:r3panel-web /var/lib/r3panel
 install -d -m 0751 /etc/r3panel
 install -d -m 0711 /etc/r3panel/authorized_keys
-install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated /srv/r3panel /usr/share/r3panel
+install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated /usr/share/r3panel
 install -d -m 0700 /var/lib/r3panel-verified
 rm -f /etc/nginx/sites-enabled/default
 
@@ -72,7 +72,7 @@ install -m 0644 "$REPO/deploy/adminer/index.php" /usr/share/r3panel/index.php
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 cat > "$CONFIG" <<CONF
 state_dir       = /var/lib/r3panel
-user_root       = /srv/r3panel
+user_root       = /home
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
@@ -173,6 +173,7 @@ ROOT_ID="$(python3 -c 'import json; print(json.load(open("/tmp/root.json"))["id"
 printf '%s\n' "$SHOP_PASSWORD" | runuser -u r3panel -- \
     r3panel --config "$CONFIG" user add shop --php 8.2 --quota-mb 0 --json > /tmp/shop.json
 SHOP_ID="$(python3 -c 'import json; print(json.load(open("/tmp/shop.json"))["id"])')"
+SHOP_USER=shop
 export SHOP_ID ROOT_ID
 wait_for "users running" bash -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
@@ -208,17 +209,17 @@ wait_for "domain verified and routed" bash -c '
   r3panel --config /etc/r3panel/r3panel.conf domain list --json |
   python3 -c "import json,sys; d=json.load(sys.stdin); assert any(x[\"host\"] == \"'$SITE_HOST'\" and x[\"status\"] == \"verified\" for x in d)"'
 wait_for "nginx map includes site" grep -q "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map
-wait_for "database created by helper" bash -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shopdb' >/dev/null 2>&1"
-wait_for "crontab installed" bash -c "crontab -u r3panel_$SHOP_ID -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_ID/cron/$JOB_ID'"
+wait_for "database created by helper" bash -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null 2>&1"
+wait_for "crontab installed" bash -c "crontab -u $SHOP_USER -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_USER/cron/$JOB_ID'"
 
-CUSTOM_WEB="/srv/r3panel/$SHOP_ID/sites/shop"
+CUSTOM_WEB="/home/$SHOP_USER/sites/shop"
 test -d "$CUSTOM_WEB"
 cat > "$CUSTOM_WEB/index.php" <<PHP
 <?php
-\$m = new mysqli('localhost', 'r3panel_$SHOP_ID', '', 'shopdb');
+\$m = new mysqli('localhost', '$SHOP_USER', '', 'shop_shopdb');
 echo \$m->connect_error ? 'db-fail:' . \$m->connect_error : 'db-ok';
 PHP
-chown "r3panel_$SHOP_ID:r3panel_$SHOP_ID" "$CUSTOM_WEB/index.php"
+chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/index.php"
 chmod 0644 "$CUSTOM_WEB/index.php"
 
 log "nginx -> php8.2-fpm -> MariaDB unix_socket site request"
@@ -228,53 +229,53 @@ wait_for "site executes PHP and DB" bash -c '
 echo "site response: $(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)"
 
 log "Dufs WebDAV upload as the user uid"
-wait_for "dufs socket active" test -S "/run/r3panel/$SHOP_ID/files.sock"
-wait_for "dufs service active" systemctl is-active --quiet "r3panel-dufs@$SHOP_ID.service"
+wait_for "dufs socket active" test -S "/run/r3panel/$SHOP_USER/files.sock"
+wait_for "dufs service active" systemctl is-active --quiet "r3panel-dufs@$SHOP_USER.service"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -X PUT \
     --data-binary 'dufs-ok' -o /dev/null -w 'dufs PUT %{http_code}\n' \
-    "https://127.0.0.1:8443/files/$SHOP_ID/dufs.txt"
-test "$(cat "/srv/r3panel/$SHOP_ID/dufs.txt")" = "dufs-ok"
-test "$(stat -c %u "/srv/r3panel/$SHOP_ID/dufs.txt")" = "$SHOP_ID"
+    "https://127.0.0.1:8443/files/$SHOP_USER/dufs.txt"
+test "$(cat "/home/$SHOP_USER/dufs.txt")" = "dufs-ok"
+test "$(stat -c %u "/home/$SHOP_USER/dufs.txt")" = "$SHOP_ID"
 test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
-    "https://127.0.0.1:8443/files/$SHOP_ID/dufs.txt")" = "dufs-ok"
+    "https://127.0.0.1:8443/files/$SHOP_USER/dufs.txt")" = "dufs-ok"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
-    "https://127.0.0.1:8443/files/$SHOP_ID/"
+    "https://127.0.0.1:8443/files/$SHOP_USER/"
 
 log "Adminer wrapper auto-login against MariaDB"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
-    "https://127.0.0.1:8443/adminer/$SHOP_ID/"
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/"
 grep -q "r3panel_adminer_autologin" /tmp/adminer.html
-grep -q "r3panel_$SHOP_ID" /tmp/adminer.html
+grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -D /tmp/adminer-post.headers -o /dev/null -X POST \
     --data-urlencode 'auth[driver]=server' --data-urlencode 'auth[server]=localhost' \
-    --data-urlencode "auth[username]=r3panel_$SHOP_ID" --data-urlencode 'auth[password]=' \
+    --data-urlencode "auth[username]=$SHOP_USER" --data-urlencode 'auth[password]=' \
     --data-urlencode 'auth[db]=' --data-urlencode "token=$TOKEN" \
-    "https://127.0.0.1:8443/adminer/$SHOP_ID/?username=r3panel_$SHOP_ID"
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/?username=$SHOP_USER"
 grep -qi '^location:' /tmp/adminer-post.headers
 LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print $2}')"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
-    "https://127.0.0.1:8443/adminer/$SHOP_ID/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
-grep -q 'shopdb' /tmp/adminer-db.html
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
+grep -q "shop_shopdb" /tmp/adminer-db.html
 
 log "per-job cron wrapper, limits and log file"
-CRON_SCRIPT="/run/r3panel/$SHOP_ID/cron/$JOB_ID"
+CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"
 test -f "$CRON_SCRIPT"
 grep -q 'ulimit -v 65536' "$CRON_SCRIPT"
 grep -q 'timeout.*5' "$CRON_SCRIPT"
-runuser -u "r3panel_$SHOP_ID" -- /bin/sh "$CRON_SCRIPT"
-LOG="/srv/r3panel/$SHOP_ID/logs/cron/$JOB_ID.log"
+runuser -u "$SHOP_USER" -- /bin/sh "$CRON_SCRIPT"
+LOG="/home/$SHOP_USER/logs/cron/$JOB_ID.log"
 wait_for "cron log output" grep -q 'cron-ok' "$LOG"
 grep -q 'start job' "$LOG"
 
 log "boot convergence restores runtime dirs/ready before php-fpm/nginx"
-systemctl stop nginx php8.2-fpm "r3panel-files@$SHOP_ID.socket" "r3panel-dufs@$SHOP_ID.service"
-rm -rf "/run/r3panel/$SHOP_ID"
+systemctl stop nginx php8.2-fpm "r3panel-files@$SHOP_USER.socket" "r3panel-dufs@$SHOP_USER.service"
+rm -rf "/run/r3panel/$SHOP_USER"
 systemctl start r3panel-helper-boot.service
-test -f "/run/r3panel/$SHOP_ID/ready"
-systemctl start "r3panel-dufs@$SHOP_ID.service" "r3panel-files@$SHOP_ID.socket" php8.2-fpm nginx
+test -f "/run/r3panel/$SHOP_USER/ready"
+systemctl start "r3panel-dufs@$SHOP_USER.service" "r3panel-files@$SHOP_USER.socket" php8.2-fpm nginx
 wait_for "site works after boot convergence" bash -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
@@ -285,12 +286,12 @@ wait_for "user stopped" bash -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
   python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"state\"] == \"stopped\" for u in d)"'
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
-test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_ID/")" = "200"
-test -S "/run/r3panel/$SHOP_ID/files.sock"
-if crontab -u "r3panel_$SHOP_ID" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_USER/")" = "200"
+test -S "/run/r3panel/$SHOP_USER/files.sock"
+if crontab -u "$SHOP_USER" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
     echo "crontab still contains job after stop" >&2
     exit 1
 fi
-$MYSQL_BIN --protocol=socket -uroot -e 'USE shopdb' >/dev/null
+$MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null
 
 log "integration checks passed"

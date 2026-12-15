@@ -3,7 +3,7 @@
  * Root-owned r3panel Adminer wrapper.
  *
  * nginx authenticates the panel session (or Basic credentials) with
- * auth_request and sets R3PANEL_DB_USER from the numeric id in the URL. The
+ * auth_request and sets R3PANEL_DB_USER from the username in the URL. The
  * user PHP-FPM pool runs as that Unix uid, so MariaDB's unix_socket
  * authentication accepts the account with an empty password. The wrapper
  * pins Adminer's login to that account and submits the prefilled login form
@@ -11,7 +11,7 @@
  */
 
 $r3panel_user = $_SERVER['R3PANEL_DB_USER'] ?? getenv('R3PANEL_DB_USER');
-if (!is_string($r3panel_user) || !preg_match('/^r3panel_[0-9]{5}$/', $r3panel_user)) {
+if (!is_string($r3panel_user) || !preg_match('/^[a-z][a-z0-9_]{1,31}$/', $r3panel_user)) {
     http_response_code(500);
     header('Content-Type: text/plain; charset=utf-8');
     exit("r3panel Adminer configuration error\n");

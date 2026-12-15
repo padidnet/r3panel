@@ -79,6 +79,7 @@ src/config.rs	field	php_extension_dir	1
 src/config.rs	field	php_fpm_bin	1
 src/config.rs	field	php_fpm_service	1
 src/config.rs	field	php_pool_dir	1
+src/config.rs	field	php_versions	1
 src/config.rs	field	quota_backend	1
 src/config.rs	field	retention_days	1
 src/config.rs	field	run_dir	1
@@ -112,8 +113,8 @@ src/control.rs	fn	delete_domain	1
 src/control.rs	fn	delete_user_database	1
 src/control.rs	fn	remove_cron_job	1
 src/control.rs	fn	remove_user_key	1
-src/control.rs	fn	rename_user	1
 src/control.rs	fn	update_cron_job	1
+src/control.rs	fn	update_display_name	1
 src/control.rs	fn	update_domain	1
 src/control.rs	fn	user_action	1
 src/control.rs	fn	verify_domain	1
@@ -159,6 +160,7 @@ src/cron.rs	variant	CronError::TooLong	1
 src/databases.rs	const	MAX_NAME	1
 src/databases.rs	enum	DatabaseError	1
 src/databases.rs	fn	validate_name	1
+src/databases.rs	fn	validate_stored_name	1
 src/databases.rs	variant	DatabaseError::Empty	1
 src/databases.rs	variant	DatabaseError::Invalid	1
 src/databases.rs	variant	DatabaseError::Reserved	1
@@ -190,16 +192,18 @@ src/hosting.rs	const	ID_MIN	1
 src/hosting.rs	const	MAX_QUOTA_MB	1
 src/hosting.rs	const	NAME_MAX	1
 src/hosting.rs	const	NAME_MIN	1
-src/hosting.rs	const	PHP_VERSIONS	1
 src/hosting.rs	enum	HostingError	1
 src/hosting.rs	enum	State	1
 src/hosting.rs	fn	as_str	1
 src/hosting.rs	fn	parse	1
+src/hosting.rs	fn	validate_display_name	1
 src/hosting.rs	fn	validate_id	1
 src/hosting.rs	fn	validate_php	1
 src/hosting.rs	fn	validate_username	1
+src/hosting.rs	variant	HostingError::DisplayName	1
 src/hosting.rs	variant	HostingError::Id	1
 src/hosting.rs	variant	HostingError::Php	1
+src/hosting.rs	variant	HostingError::Reserved	1
 src/hosting.rs	variant	HostingError::Role	1
 src/hosting.rs	variant	HostingError::State	1
 src/hosting.rs	variant	HostingError::Username	1
@@ -278,8 +282,8 @@ src/map.rs	fn	render	1
 src/map.rs	fn	render_checked	1
 src/map.rs	fn	write	1
 src/map.rs	variant	MapError::Host	1
-src/map.rs	variant	MapError::Id	1
 src/map.rs	variant	MapError::Socket	1
+src/map.rs	variant	MapError::Username	1
 src/map.rs	variant	MapError::WebPath	1
 src/modes.rs	const	DATABASE_MODE	1
 src/modes.rs	field	created	1
@@ -296,7 +300,6 @@ src/modes.rs	struct	DirectoryMode	1
 src/names.rs	const	NAMESPACE	1
 src/names.rs	const	WEB_GROUP	1
 src/names.rs	fn	authorized_keys_file	1
-src/names.rs	fn	database	1
 src/names.rs	fn	database_user	1
 src/names.rs	fn	domain_socket	1
 src/names.rs	fn	dufs_service	1
