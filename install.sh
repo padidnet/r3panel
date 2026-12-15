@@ -845,9 +845,14 @@ if [ -n "$CERT_SRC" ]; then
     record file /etc/r3panel/tls/panel.key
 else
     if [ ! -f /etc/r3panel/tls/panel.crt ] || [ ! -f /etc/r3panel/tls/panel.key ]; then
-        tls_cn=${R3PANEL_TLS_CN:-$(hostname -f 2>/dev/null || hostname || printf 'r3panel.local')}
+        tls_host=${R3PANEL_TLS_CN:-$(hostname -f 2>/dev/null || hostname || printf 'r3panel.local')}
+        tls_cn=$(printf '%s' "$tls_host" | cut -c1-64)
+        tls_san="IP:127.0.0.1"
+        if [ "${#tls_host}" -le 253 ]; then
+            tls_san="DNS:$tls_host,$tls_san"
+        fi
         if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
-            -subj "/CN=$tls_cn" -addext "subjectAltName=DNS:$tls_cn,IP:127.0.0.1" \
+            -subj "/CN=$tls_cn" -addext "subjectAltName=$tls_san" \
             -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >"$DL_TMP/openssl.log" 2>&1; then
             rm -f /etc/r3panel/tls/panel.key /etc/r3panel/tls/panel.crt
             if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
