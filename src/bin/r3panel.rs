@@ -17,10 +17,12 @@ use serde_json::{json, Value};
 
 use std::env;
 use std::error::Error;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
@@ -34,20 +36,21 @@ Commands:
   serve                           run the unix-socket JSON API
   openapi                         print the generated OpenAPI 3.0 document
   user add|password|list|disable|enable|start|stop|delete|display-name ...
-                                  manage hosting users; passwords are read from stdin
-  domain add <user-id> <host> [--web-path PATH] [--php V]
+                                  manage hosting users; passwords are prompted on a
+                                  terminal or read from one stdin line
+  domain add <user> <host> [--web-path PATH] [--php V]
                                   bind a hostname to a user's relative web path
-  domain update <user-id> <host> [--web-path PATH] [--php V]
+  domain update <user> <host> [--web-path PATH] [--php V]
                                   change a domain's web path or PHP version
   domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
-  key list|add|remove <user-id> ... manage a user's SSH public keys
+  key list|add|remove <user> ...  manage a user's SSH public keys
   database list|add|remove|enable-password|disable-password|rotate|password ...
                                   manage prefixed MariaDB databases and optional password users
-  database backups|backup-add|backup-remove <user-id> <db-id> ...
+  database backups|backup-add|backup-remove <user> <db-id> ...
                                   manage recorded database backup metadata
-  cron list|add|remove|enable|disable <user-id> ...
+  cron list|add|remove|enable|disable <user> ...
                                   manage the user's crontab entries
 
 Options:
@@ -70,6 +73,9 @@ impl std::fmt::Display for ReportedFailure {
 impl std::error::Error for ReportedFailure {}
 
 fn main() -> ExitCode {
+    if let Some(code) = reexec_as_state_owner() {
+        return code;
+    }
     let json_mode = env::args().any(|argument| argument == "--json");
     match run(env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -136,6 +142,74 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
         }
     }
     Ok((config, rest))
+}
+
+fn config_path_from_args(args: &[OsString]) -> PathBuf {
+    let mut config = env::var_os("R3PANEL_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(config::DEFAULT_PATH));
+    let mut iter = args.iter();
+    while let Some(argument) = iter.next() {
+        if argument == OsStr::new("--config") {
+            if let Some(value) = iter.next() {
+                config = PathBuf::from(value);
+            }
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|argument| argument.strip_prefix("--config="))
+        {
+            config = PathBuf::from(value);
+        }
+    }
+    config
+}
+
+/// Root CLI invocations (`sudo r3panel user add ...`) run as the owner of the
+/// panel state directory so SQLite/WAL and queue files never become root-owned.
+fn reexec_as_state_owner() -> Option<ExitCode> {
+    if rustix::process::geteuid().as_raw() != 0 {
+        return None;
+    }
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let config_path = config_path_from_args(&args);
+    let config = config::Config::load(&config_path).ok()?;
+    let metadata = fs::metadata(&config.state_dir).ok()?;
+    let (uid, gid) = (metadata.uid(), metadata.gid());
+    if uid == 0 {
+        return None;
+    }
+    let executable = env::current_exe().ok()?;
+    match Command::new(executable)
+        .args(&args)
+        .uid(uid)
+        .gid(gid)
+        .status()
+    {
+        Ok(status) if status.success() => Some(ExitCode::SUCCESS),
+        Ok(status) => Some(ExitCode::from(
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(1),
+        )),
+        Err(error) => {
+            eprintln!("r3panel: cannot drop to panel state owner: {error}");
+            Some(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn resolve_user(store: &store::Store, value: &str) -> Result<i64, Box<dyn Error>> {
+    if let Ok(id) = value.parse::<i64>() {
+        hosting::validate_id(id)?;
+        return Ok(id);
+    }
+    if let Ok(username) = hosting::validate_username(value) {
+        if let Some(user) = store.user_by_login(&username)? {
+            return Ok(user.id);
+        }
+    }
+    Err(format!("user `{value}` does not exist").into())
 }
 
 fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
@@ -535,7 +609,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
     match args.first().map(|arg| arg.as_str()) {
         Some("add") => {
-            let id = parse_id(args.get(1).ok_or("domain add needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("domain add needs a username or id")?)?;
             let host = args.get(2).ok_or("domain add needs a host")?;
             let mut web_path = None;
             let mut php = None;
@@ -590,7 +664,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("update") => {
-            let id = parse_id(args.get(1).ok_or("domain update needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("domain update needs a username or id")?)?;
             let host = args.get(2).ok_or("domain update needs a host")?;
             let mut web_path = None;
             let mut php = None;
@@ -681,7 +755,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: domain add <user-id> <host> [--web-path PATH] [--php V] | domain update <user-id> <host> [--web-path PATH] [--php V] | domain verify <host> | domain remove <host> | domain list".into()),
+        _ => Err("usage: domain add <user> <host> [--web-path PATH] [--php V] | domain update <user> <host> [--web-path PATH] [--php V] | domain verify <host> | domain remove <host> | domain list".into()),
     }
 }
 
@@ -694,7 +768,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
-            let id = parse_id(args.get(1).ok_or("key list needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("key list needs a username or id")?)?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -709,7 +783,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("add") => {
-            let id = parse_id(args.get(1).ok_or("key add needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("key add needs a username or id")?)?;
             let name = args.get(2).ok_or("key add needs a name")?;
             let parts: Vec<&str> = args.iter().skip(3).map(|arg| arg.as_str()).collect();
             if parts.is_empty() {
@@ -735,7 +809,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("remove") => {
-            let id = parse_id(args.get(1).ok_or("key remove needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("key remove needs a username or id")?)?;
             let key_id: i64 = args
                 .get(2)
                 .ok_or("key remove needs a key id")?
@@ -752,7 +826,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: key list <user-id> | key add <user-id> <name> <public-key> | key remove <user-id> <key-id>".into()),
+        _ => Err("usage: key list <user> | key add <user> <name> <public-key> | key remove <user> <key-id>".into()),
     }
 }
 
@@ -765,7 +839,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
-            let id = parse_id(args.get(1).ok_or("database list needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database list needs a username or id")?)?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -794,7 +868,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("add") => {
-            let id = parse_id(args.get(1).ok_or("database add needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database add needs a username or id")?)?;
             let name = args.get(2).ok_or("database add needs a name")?;
             let mut password_user = false;
             for arg in args.iter().skip(3) {
@@ -826,7 +900,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("remove") => {
-            let id = parse_id(args.get(1).ok_or("database remove needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database remove needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database remove needs a database id")?
@@ -845,7 +919,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("enable-password") | Some("disable-password") => {
             let enabled = args[0] == "enable-password";
-            let id = parse_id(args.get(1).ok_or("database password option needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database password option needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database password option needs a database id")?
@@ -874,7 +948,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("rotate") => {
-            let id = parse_id(args.get(1).ok_or("database rotate needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database rotate needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database rotate needs a database id")?
@@ -899,7 +973,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("password") => {
-            let id = parse_id(args.get(1).ok_or("database password needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database password needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database password needs a database id")?
@@ -924,7 +998,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("backups") => {
-            let id = parse_id(args.get(1).ok_or("database backups needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database backups needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database backups needs a database id")?
@@ -953,7 +1027,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("backup-add") => {
-            let id = parse_id(args.get(1).ok_or("database backup-add needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database backup-add needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database backup-add needs a database id")?
@@ -1014,7 +1088,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("backup-remove") => {
-            let id = parse_id(args.get(1).ok_or("database backup-remove needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("database backup-remove needs a username or id")?)?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database backup-remove needs a database id")?
@@ -1040,7 +1114,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: database list <user-id> | add <user-id> <name> [--password-user] | remove <user-id> <db-id> | enable-password|disable-password|rotate|password <user-id> <db-id> | backups|backup-add|backup-remove <user-id> <db-id> ...".into()),
+        _ => Err("usage: database list <user> | add <user> <name> [--password-user] | remove <user> <db-id> | enable-password|disable-password|rotate|password <user> <db-id> | backups|backup-add|backup-remove <user> <db-id> ...".into()),
     }
 }
 
@@ -1053,7 +1127,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
-            let id = parse_id(args.get(1).ok_or("cron list needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("cron list needs a username or id")?)?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -1077,7 +1151,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("add") => {
-            let id = parse_id(args.get(1).ok_or("cron add needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("cron add needs a username or id")?)?;
             let mut index = 2;
             let mut timeout_seconds = None;
             let mut memory_mb = None;
@@ -1139,7 +1213,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("remove") => {
-            let id = parse_id(args.get(1).ok_or("cron remove needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("cron remove needs a username or id")?)?;
             let job_id: i64 = args
                 .get(2)
                 .ok_or("cron remove needs a job id")?
@@ -1157,7 +1231,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some(action @ ("enable" | "disable")) => {
-            let id = parse_id(args.get(1).ok_or("cron action needs a user id")?)?;
+            let id = resolve_user(&store, args.get(1).ok_or("cron action needs a username or id")?)?;
             let job_id: i64 = args
                 .get(2)
                 .ok_or("cron action needs a job id")?
@@ -1188,7 +1262,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: cron list <user-id> | cron add <user-id> [--timeout S] [--memory-mb N] '<schedule>' <command...> | cron remove <user-id> <job-id> | cron enable|disable <user-id> <job-id>".into()),
+        _ => Err("usage: cron list <user> | cron add <user> [--timeout S] [--memory-mb N] '<schedule>' <command...> | cron remove <user> <job-id> | cron enable|disable <user> <job-id>".into()),
     }
 }
 
@@ -1198,12 +1272,6 @@ fn json_flag(args: &[String]) -> bool {
 
 fn print_json(value: Value) {
     println!("{value}");
-}
-
-fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
-    let id: i64 = value.parse().map_err(|_| "user id must be a number")?;
-    hosting::validate_id(id)?;
-    Ok(id)
 }
 
 fn now() -> Result<i64, Box<dyn Error>> {

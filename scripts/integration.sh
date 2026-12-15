@@ -106,6 +106,14 @@ wait_for "users running" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
   jq -e '\''all(.[]; (((.id|tostring) != env.ROOT_ID and (.id|tostring) != env.SHOP_ID) or .state == "running"))'\'' >/dev/null'
 
+# Root CLI invocations drop to the state owner and accept usernames.
+r3panel --config "$CONFIG" user display-name shop "Integration Shop"
+test "$(r3panel --config "$CONFIG" user list --json | \
+    jq -r '.[] | select(.username == "shop") | .display_name')" = "Integration Shop"
+for statefile in /var/lib/r3panel/state.db /var/lib/r3panel/state.db-wal /var/lib/r3panel/state.db-shm; do
+    [ ! -e "$statefile" ] || test "$(stat -c %u "$statefile")" = "$(id -u r3panel)"
+done
+
 log "API login and domain/database/cron setup"
 curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
     -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \

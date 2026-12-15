@@ -171,19 +171,23 @@ CLI remains a complete break-glass interface.
 
 ```sh
 r3panel doctor
-read -rsp 'password: ' PW
-printf '%s\n' "$PW" | r3panel user add shop --php 8.2 --quota-mb 2048
-unset PW
-r3panel domain add 30000 shop.example.com --web-path public_html
-r3panel database add 30000 shop_db
-r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel user add shop --php 8.2 --quota-mb 2048   # prompts for the password
+r3panel domain add shop shop.example.com --web-path public_html
+r3panel database add shop shopdb
+r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 ```
+
+`user add` and `user password` prompt twice with echo disabled on a terminal
+(`New password:` / `Retype new password:`). For automation, pipe one password
+line on stdin (`printf '%s\n' "$PW" | r3panel user add shop ...`); passwords
+are never accepted in argv. User-targeting commands accept either a username
+or the numeric id.
 
 Adding the user writes a queue request; systemd starts the helper, which
 creates the Unix user, home, quota, MariaDB `unix_socket` account (no default
 database), pool, root-owned SSH key file, sshd Match block, and always-on
 Dufs/socket units. Each user starts with zero databases; create custom-named
-databases with `r3panel database add <user-id> <name>`.
+databases with `r3panel database add <user> <name>`.
 
 ## 6. Domains: authorization and routing
 
@@ -201,7 +205,7 @@ the HTTP `Host` header, which any client can send.
 ### Order
 
 ```sh
-r3panel domain add 30000 shop.example.com --web-path public_html
+r3panel domain add shop shop.example.com --web-path public_html
 # prints the token and the exact TXT record
 
 # 1. create:  _r3panel.shop.example.com  TXT  "r3panel-verify=<token>"
@@ -219,7 +223,7 @@ safely with anchored no-follow operations, nginx serves it for the domain, and
 `disable_symlinks on` rejects symlink escapes. Each domain also carries a PHP
 version (`--php <configured-version>`, defaulting to the user's version); the helper keeps
 one FPM pool/socket per PHP version used by the user's domains. Change a
-domain with `r3panel domain update <user-id> <host> [--web-path PATH] [--php V]`.
+domain with `r3panel domain update <user> <host> [--web-path PATH] [--php V]`.
 
 ### Examples
 
@@ -364,11 +368,11 @@ r3panel init --json
 r3panel doctor --json
 r3panel user add shop --json
 r3panel user list --json
-r3panel domain add 30000 shop.example.com --json
+r3panel domain add shop shop.example.com --json
 r3panel domain list --json
-r3panel key list 30000 --json
-r3panel database list 30000 --json
-r3panel cron list 30000 --json
+r3panel key list shop --json
+r3panel database list shop --json
+r3panel cron list shop --json
 ```
 
 `init --json` includes a `directories` array describing the resulting panel
@@ -408,15 +412,19 @@ and bootstrap.
 
 ## 9. Operator API and hosting users
 
-Create the first root user. Passwords are read from stdin, never argv:
+Create the first root user. Passwords are prompted on a terminal and never
+accepted in argv:
 
 ```sh
-read -rsp 'password: ' PW
-printf '%s\n' "$PW" | r3panel user add siteadmin --role root
-unset PW
+sudo r3panel user add siteadmin --role root
 r3panel user add alice --php 8.2 --quota-mb 2048
 r3panel user password alice
 ```
+
+For automation, pipe one password line on stdin
+(`printf '%s\n' "$PW" | sudo r3panel user add siteadmin --role root`). When the
+CLI is launched as root it drops to the uid/gid owning `state_dir`, so SQLite,
+WAL and queue files stay owned by the `r3panel` service account.
 
 The first root user is the API bootstrap and is also a hosting user with its
 own home directory and uid. A normal user can manage only its own account
@@ -430,8 +438,8 @@ An operator can run an explicit rename maintenance operation only for a
 stopped user:
 `POST /v1/users/<id>/rename` as root with
 `{"new_username":"store","confirm":true}` (CLI:
-`r3panel user rename <id> store --confirm`, status:
-`r3panel user rename-status <id>`). The helper snapshots `state.db`,
+`r3panel user rename shop store --confirm`, status:
+`r3panel user rename-status store`). The helper snapshots `state.db`,
 `secrets.key`, the home tree, authorized keys and per-database dumps under
 root-only `<state_dir>/rename-backups/<job>-<user>-<timestamp>/`, renames the
 OS group/user and `/home/<username>`, recreates `<new>_<suffix>` databases and
@@ -652,9 +660,9 @@ remain optional and are managed through the panel or API.
 Manage keys through the panel:
 
 ```sh
-r3panel key list 30000
-r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
-r3panel key remove 30000 1
+r3panel key list shop
+r3panel key add shop laptop 'ssh-ed25519 AAAA... user@host'
+r3panel key remove shop 1
 ```
 
 or through the JSON API endpoints in section 9. Every key add/remove is
@@ -717,9 +725,9 @@ so keep only reviewed theme files there.
 Users start with **zero databases**. Create custom-named databases with:
 
 ```sh
-r3panel database add 30000 shopdb
-r3panel database list 30000
-r3panel database remove 30000 1
+r3panel database add shop shopdb
+r3panel database list shop
+r3panel database remove shop 1
 ```
 
 The API accepts a lowercase suffix using letters, digits and `_`, starting
@@ -754,11 +762,11 @@ cPanel-style cron jobs are real per-user crontabs managed by the standard
 `crontab_bin` is `/usr/bin/crontab` (configure it in `r3panel.conf` if needed).
 
 ```sh
-r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
-r3panel cron list 30000
-r3panel cron disable 30000 1
-r3panel cron enable 30000 1
-r3panel cron remove 30000 1
+r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel cron list shop
+r3panel cron disable shop 1
+r3panel cron enable shop 1
+r3panel cron remove shop 1
 ```
 
 Schedules use five fields (minute hour day-of-month month day-of-week; names

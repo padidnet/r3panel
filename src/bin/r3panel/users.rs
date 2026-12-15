@@ -1,20 +1,30 @@
 //! Hosting user administration.
 //!
-//! Passwords are read from stdin, never argv: they must not appear in `ps` or
-//! shell history. The first root user is the bootstrap step for the API.
+//! Hosting-user administration, modeled on Linux account tools.
+//!
+//! Passwords are never accepted in argv. On a terminal `user add`/`user
+//! password` prompt twice with echo disabled like `adduser`/`passwd`; when
+//! stdin is not a terminal (scripts), one password line is read from stdin.
 
 use std::error::Error;
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 use r3panel::{auth, config, control, hosting, present, store};
+use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
 use serde_json::json;
 
-const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] | \
+const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--display-name LABEL] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
-user start <id> | user stop <id> | user delete <id> --yes | user rename <id> <new-username> --confirm | user rename-status <id> | user display-name <username> <display>";
+user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
+user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
+user display-name <username> <label>";
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
@@ -47,6 +57,7 @@ fn add(
 ) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let mut role = "user".to_string();
+    let mut display_name = String::new();
     let mut php = config
         .php_versions
         .first()
@@ -68,12 +79,17 @@ fn add(
                 quota_mb = required(args, index + 1, "--quota-mb value")?.parse()?;
                 index += 2;
             }
+            "--display-name" | "--comment" => {
+                display_name = required(args, index + 1, "--display-name value")?.to_string();
+                index += 2;
+            }
             "--json" => index += 1,
             other => return Err(format!("unknown option `{other}`").into()),
         }
     }
     auth::validate_role(&role)?;
     hosting::validate_php(&php)?;
+    hosting::validate_display_name(&display_name)?;
     let password = read_password()?;
     let hash = auth::hash_password(&password)?;
     let user = control::create_user(
@@ -81,7 +97,7 @@ fn add(
         config,
         &store::NewUser {
             username,
-            display_name: String::new(),
+            display_name,
             role,
             php,
             quota_mb,
@@ -158,7 +174,10 @@ fn transition(
     args: &[String],
     action: control::UserAction,
 ) -> Result<(), Box<dyn Error>> {
-    let id = parse_id(args.get(1).ok_or("user action needs an id")?)?;
+    let id = super::resolve_user(
+        store,
+        args.get(1).ok_or("user action needs a username or id")?,
+    )?;
     let user = control::user_action(store, config, id, action, None, super::now()?)?;
     if super::json_flag(args) {
         super::print_json(json!({ "id": user.id, "state": user.state }));
@@ -176,7 +195,10 @@ fn rename(
     if !args.iter().any(|arg| arg == "--confirm") {
         return Err("user rename requires --confirm".into());
     }
-    let id = parse_id(args.get(1).ok_or("user rename needs an id")?)?;
+    let id = super::resolve_user(
+        store,
+        args.get(1).ok_or("user rename needs a username or id")?,
+    )?;
     let new_username = required(args, 2, "new username")?;
     let job = control::request_rename(store, config, id, new_username, None, super::now()?)?;
     if super::json_flag(args) {
@@ -191,7 +213,11 @@ fn rename(
 }
 
 fn rename_status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
-    let id = parse_id(args.get(1).ok_or("user rename-status needs an id")?)?;
+    let id = super::resolve_user(
+        store,
+        args.get(1)
+            .ok_or("user rename-status needs a username or id")?,
+    )?;
     let job = store
         .latest_rename_job(id)?
         .ok_or_else(|| format!("user {id} has no rename job"))?;
@@ -224,12 +250,6 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
     Ok(())
 }
 
-fn parse_id(value: &str) -> Result<i64, Box<dyn Error>> {
-    let id: i64 = value.parse().map_err(|_| "user id must be a number")?;
-    hosting::validate_id(id)?;
-    Ok(id)
-}
-
 fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, Box<dyn Error>> {
     args.get(index)
         .map(String::as_str)
@@ -237,6 +257,16 @@ fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str,
 }
 
 fn read_password() -> Result<String, Box<dyn Error>> {
+    if io::stdin().is_terminal() {
+        read_password_interactive()
+    } else {
+        let password = read_password_line()?;
+        auth::validate_password(&password)?;
+        Ok(password)
+    }
+}
+
+fn read_password_line() -> Result<String, Box<dyn Error>> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     if line.ends_with('\n') {
@@ -245,8 +275,46 @@ fn read_password() -> Result<String, Box<dyn Error>> {
             line.pop();
         }
     }
-    auth::validate_password(&line)?;
     Ok(line)
+}
+
+fn read_hidden(prompt: &str) -> Result<String, Box<dyn Error>> {
+    let fd = rustix::stdio::stdin();
+    let original = tcgetattr(fd)?;
+    let mut hidden = original.clone();
+    hidden.local_modes.remove(LocalModes::ECHO);
+    write!(io::stderr(), "{prompt}")?;
+    io::stderr().flush()?;
+    tcsetattr(fd, OptionalActions::Now, &hidden)?;
+    let password = read_password_line();
+    let restore = tcsetattr(fd, OptionalActions::Now, &original);
+    let _ = writeln!(io::stderr());
+    restore?;
+    password
+}
+
+fn read_password_interactive() -> Result<String, Box<dyn Error>> {
+    const ATTEMPTS: usize = 3;
+    for attempt in 1..=ATTEMPTS {
+        let first = read_hidden("New password: ")?;
+        if let Err(error) = auth::validate_password(&first) {
+            eprintln!("r3panel: {error}");
+            if attempt == ATTEMPTS {
+                return Err(error.into());
+            }
+            continue;
+        }
+        let second = read_hidden("Retype new password: ")?;
+        if first != second {
+            eprintln!("Sorry, passwords do not match.");
+            if attempt == ATTEMPTS {
+                return Err("passwords do not match".into());
+            }
+            continue;
+        }
+        return Ok(first);
+    }
+    Err("password setup cancelled".into())
 }
 
 fn output(

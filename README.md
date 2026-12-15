@@ -38,35 +38,39 @@ quota and path rules, naming, a CLI and a unix-socket JSON API:
 ```
 r3panel init
 r3panel doctor
-r3panel user add shop --php 8.2 --quota-mb 2048     # password on stdin
-r3panel user start 30000
-r3panel user stop 30000
-r3panel user delete 30000 --yes
+r3panel user add shop --php 8.2 --quota-mb 2048     # prompts for the password
+r3panel user start shop
+r3panel user stop shop
+r3panel user delete shop --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
-r3panel user stop 30000
-r3panel user rename 30000 store --confirm   # admin maintenance, backup + rollback
-r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
-r3panel key list 30000
-r3panel domain add 30000 shop.example.com --web-path public_html
+r3panel user stop shop
+r3panel user rename shop store --confirm    # admin maintenance, backup + rollback
+r3panel key add shop laptop 'ssh-ed25519 AAAA... user@host'
+r3panel key list shop
+r3panel domain add shop shop.example.com --web-path public_html
 # create the printed _r3panel TXT record, then:
 r3panel domain verify shop.example.com
 # only after verification, point A/CNAME at the zone
 r3panel domain list
-r3panel database add 30000 shopdb --password-user
-r3panel database rotate 30000 1
-r3panel database password 30000 1
-r3panel database backup-add 30000 1 nightly --size-bytes 4096 --status verified
-r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel database add shop shopdb --password-user
+r3panel database rotate shop 1
+r3panel database password shop 1
+r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
+r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 
-# The first root user is also a hosting user; passwords are read from stdin.
-r3panel user add siteadmin --role root
+# The first root user is also a hosting user. On a terminal the CLI prompts
+# twice like passwd/adduser; for scripts pipe one password line on stdin.
+sudo r3panel user add siteadmin --role root
 r3panel serve
 ```
 
-Add `--json` to `init`, `doctor`, and `user`, `domain`, `key`, `database` or
-`cron` commands for automation; errors are emitted as `{"error": "..."}` on stderr when
-`--json` is present. `doctor` exits non-zero if any check fails.
+User commands accept either a username or numeric id (Linux-style usernames are
+the default in documentation). `user add` and `user password` prompt twice with
+hidden input on a terminal; non-interactive scripts pipe one password line on
+stdin. Add `--json` to `init`, `doctor`, and `user`, `domain`, `key`, `database`
+or `cron` commands for automation; errors are emitted as `{"error": "..."}` on
+stderr when `--json` is present. `doctor` exits non-zero if any check fails.
 
 `r3panel serve` listens on `/run/r3panel/api.sock` (mode `0660`,
 `r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;

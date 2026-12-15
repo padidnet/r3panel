@@ -408,3 +408,32 @@ fn doctor_json_reports_checks_and_overall_status() {
     assert_eq!(value["checks"][1]["fixed"], json!(true));
     assert_eq!(value["checks"][2]["status"], json!("missing"));
 }
+
+#[test]
+fn resolve_user_accepts_username_or_id() {
+    let root = std::env::temp_dir().join(format!("r3panel-resolve-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let mut store = store::Store::open(&root.join("state.db")).unwrap();
+    store.migrate().unwrap();
+    let user = store
+        .add_user(
+            &store::NewUser {
+                username: "shop".to_string(),
+                display_name: String::new(),
+                role: "user".to_string(),
+                php: "8.2".to_string(),
+                quota_mb: 0,
+            },
+            "hash",
+            1,
+            30_000,
+            &root,
+        )
+        .unwrap();
+    assert_eq!(resolve_user(&store, "shop").unwrap(), user.id);
+    assert_eq!(resolve_user(&store, &user.id.to_string()).unwrap(), user.id);
+    assert!(resolve_user(&store, "missing").is_err());
+    assert!(resolve_user(&store, "19999").is_err());
+    let _ = fs::remove_dir_all(&root);
+}

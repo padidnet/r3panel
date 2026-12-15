@@ -202,6 +202,7 @@ pub fn create_user(
     now: i64,
 ) -> Result<store::User, ControlError> {
     hosting::validate_username(&new.username)?;
+    hosting::validate_display_name(&new.display_name)?;
     hosting::validate_php(&new.php)?;
     require_php(config, &new.php)?;
     quorum_role(&new.role)?;
