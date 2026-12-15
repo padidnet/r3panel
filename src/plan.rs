@@ -261,6 +261,7 @@ mod tests {
             quota_inodes: 0,
             deleted_at: None,
             created_at: 1,
+            package_id: None,
         }
     }
 

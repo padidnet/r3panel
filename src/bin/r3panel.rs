@@ -9,7 +9,9 @@
 use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
-use r3panel::{config, control, domains, hosting, present, secrets, store};
+use r3panel::{config, control, domains, hosting, packages, present, secrets, store};
+#[path = "r3panel/system.rs"]
+mod sys;
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -35,9 +37,16 @@ Commands:
   version                         print the version
   serve                           run the unix-socket JSON API
   openapi                         print the generated OpenAPI 3.0 document
-  user add|password|list|disable|enable|start|stop|delete|display-name ...
+  user add|password|list|disable|enable|start|stop|delete|display-name|package|overrides|override ...
                                   manage hosting users; passwords are prompted on a
                                   terminal or read from one stdin line
+  package list|add|update|remove ...
+                                  manage hosting package definitions and limits
+  status                          print panel status and resource counts
+  audit [limit]                   list recent audit records (default 100, max 1000)
+  metrics                         print login throttle metrics (Prometheus text)
+  jobs                            list pending queue ids and active rename jobs
+  tui                             run the interactive terminal UI locally
   domain add <user> <host> [--web-path PATH] [--php V]
                                   bind a hostname to a user's relative web path
   domain update <user> <host> [--web-path PATH] [--php V]
@@ -55,7 +64,7 @@ Commands:
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
-  --json                          machine-readable output (init, doctor, user, domain, key, database, cron)
+  --json                          machine-readable output (init, doctor, user, package, domain, key, database, cron, status, audit, metrics, jobs)
   --fix                           with doctor: create missing panel-owned paths, repair
                                   their modes, and create the database
 ";
@@ -114,6 +123,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         ),
         "domain" => domain(&config_path, &rest[1..]),
         "user" => users::run(&config_path, &rest[1..]),
+        "package" => package(&config_path, &rest[1..]),
+        "status" | "audit" | "metrics" | "jobs" => sys::run(&config_path, &rest),
+        "tui" => r3panel::tui::run(&config_path),
         "key" => key(&config_path, &rest[1..]),
         "database" => database(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
@@ -210,6 +222,22 @@ fn resolve_user(store: &store::Store, value: &str) -> Result<i64, Box<dyn Error>
         }
     }
     Err(format!("user `{value}` does not exist").into())
+}
+
+fn resolve_package(store: &store::Store, value: &str) -> Result<i64, Box<dyn Error>> {
+    if let Ok(id) = value.parse::<i64>() {
+        if id > 0 {
+            return store
+                .package_by_id(id)?
+                .map(|package| package.id)
+                .ok_or_else(|| format!("package {id} does not exist").into());
+        }
+    }
+    let name = packages::validate_name(value)?;
+    store
+        .package_by_name(&name)?
+        .map(|package| package.id)
+        .ok_or_else(|| format!("package `{value}` does not exist").into())
 }
 
 fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
@@ -598,6 +626,129 @@ fn doctor_json(config_path: &Path, checks: &[Check], fix: bool) -> Value {
             }))
             .collect::<Vec<_>>(),
     })
+}
+
+fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let packages = control::list_packages(&store)?;
+            if json {
+                print_json(json!(packages
+                    .iter()
+                    .map(present::package)
+                    .collect::<Vec<_>>()));
+            } else {
+                for package in packages {
+                    println!(
+                        "{} {} quota_mb={} quota_inodes={} bandwidth_mb={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+                        package.id,
+                        package.name,
+                        package.quota_mb,
+                        package.quota_inodes,
+                        package.bandwidth_mb,
+                        package.max_domains,
+                        package.max_databases,
+                        package.max_ssh_keys,
+                        package.max_cron_jobs,
+                        package.default_php
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("add") | Some("update") => {
+            let adding = args[0] == "add";
+            let target = args.get(1).ok_or("package add/update needs a name or id")?;
+            let existing: Option<packages::Package> = if adding {
+                None
+            } else {
+                let id = resolve_package(&store, target)?;
+                Some(
+                    store
+                        .package_by_id(id)?
+                        .ok_or_else(|| format!("package `{target}` does not exist"))?,
+                )
+            };
+            let mut fields = packages::PackageFields {
+                name: if adding {
+                    target.to_string()
+                } else {
+                    existing
+                        .as_ref()
+                        .map(|package| package.name.clone())
+                        .unwrap_or_else(|| target.to_string())
+                },
+                quota_mb: existing.as_ref().map_or(0, |package| package.quota_mb),
+                quota_inodes: existing.as_ref().map_or(0, |package| package.quota_inodes),
+                bandwidth_mb: existing.as_ref().map_or(0, |package| package.bandwidth_mb),
+                max_domains: existing.as_ref().map_or(0, |package| package.max_domains),
+                max_databases: existing.as_ref().map_or(0, |package| package.max_databases),
+                max_ssh_keys: existing.as_ref().map_or(0, |package| package.max_ssh_keys),
+                max_cron_jobs: existing.as_ref().map_or(0, |package| package.max_cron_jobs),
+                default_php: existing
+                    .as_ref()
+                    .map(|package| package.default_php.clone())
+                    .or_else(|| config.php_versions.first().cloned())
+                    .ok_or("no PHP versions are configured")?,
+            };
+            let mut index = 2;
+            while index < args.len() {
+                let flag = args[index].as_str();
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                match flag {
+                    "--name" => fields.name = value.to_string(),
+                    "--quota-mb" => fields.quota_mb = value.parse()?,
+                    "--quota-inodes" => fields.quota_inodes = value.parse()?,
+                    "--bandwidth-mb" => fields.bandwidth_mb = value.parse()?,
+                    "--max-domains" => fields.max_domains = value.parse()?,
+                    "--max-databases" => fields.max_databases = value.parse()?,
+                    "--max-ssh-keys" => fields.max_ssh_keys = value.parse()?,
+                    "--max-cron-jobs" => fields.max_cron_jobs = value.parse()?,
+                    "--default-php" | "--php" => fields.default_php = value.to_string(),
+                    other => return Err(format!("unknown package option `{other}`").into()),
+                }
+                index += 2;
+            }
+            let package = if adding {
+                control::add_package(&mut store, &config, &fields, None, now()?)?
+            } else {
+                let id = existing
+                    .as_ref()
+                    .map(|package| package.id)
+                    .ok_or("package update needs an existing package")?;
+                control::update_package(&mut store, &config, id, &fields, None, now()?)?
+            };
+            if json {
+                print_json(present::package(&package));
+            } else {
+                println!(
+                    "package {} {} quota_mb={} php={}",
+                    package.id, package.name, package.quota_mb, package.default_php
+                );
+            }
+            Ok(())
+        }
+        Some("remove") => {
+            let target = args.get(1).ok_or("package remove needs a name or id")?;
+            let id = resolve_package(&store, target)?;
+            control::remove_package(&mut store, id, None, now()?)?;
+            if json {
+                print_json(json!({ "id": id, "removed": true }));
+            } else {
+                println!("package {id} removed");
+            }
+            Ok(())
+        }
+        _ => Err("usage: package list | package add <name> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--default-php V] | package update <name|id> [options] | package remove <name|id>".into()),
+    }
 }
 
 fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {

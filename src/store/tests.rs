@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 13);
-    assert_eq!(store.migrate().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.migrate().unwrap(), 14);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 13);
+    assert_eq!(store.migrate().unwrap(), 14);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 13);
+    assert_eq!(store.migrate().unwrap(), 14);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -562,13 +562,106 @@ fn rename_job_commits_username_databases_and_secret_aad_atomically() {
 }
 
 #[test]
+fn packages_and_user_overrides_roundtrip_with_delete_guard() {
+    let mut store = open("packages");
+    let fields = PackageFields {
+        name: "starter".to_string(),
+        quota_mb: 1024,
+        quota_inodes: 5000,
+        bandwidth_mb: 20_000,
+        max_domains: 1,
+        max_databases: 1,
+        max_ssh_keys: 1,
+        max_cron_jobs: 1,
+        default_php: "8.2".to_string(),
+    };
+    let package = store.add_package(&fields, 1).unwrap();
+    assert_eq!(package.name, "starter");
+    assert_eq!(store.packages().unwrap(), vec![package.clone()]);
+    assert_eq!(
+        store.package_by_name("starter").unwrap().unwrap().id,
+        package.id
+    );
+    assert!(matches!(
+        store.add_package(&fields, 2),
+        Err(StoreError::DuplicatePackageName(_))
+    ));
+
+    let user = add(&mut store, "shop", 30_000);
+    let overrides = UserOverrides {
+        quota_mb: Some(1024),
+        php: Some("8.3".to_string()),
+        ..UserOverrides::default()
+    };
+    store
+        .set_user_limits(user.id, Some(package.id), 1024, 200, "8.3", &overrides, 3)
+        .unwrap();
+    let limited = store.user(user.id).unwrap().unwrap();
+    assert_eq!(limited.package_id, Some(package.id));
+    assert_eq!(limited.quota_mb, 1024);
+    assert_eq!(limited.quota_inodes, 200);
+    assert_eq!(limited.php, "8.3");
+    assert_eq!(store.user_overrides(user.id).unwrap(), overrides);
+    assert!(matches!(
+        store.remove_package(package.id),
+        Err(StoreError::PackageInUse(_))
+    ));
+
+    let updated_fields = PackageFields {
+        quota_mb: 4096,
+        ..fields.clone()
+    };
+    let updated = store
+        .update_package(package.id, &updated_fields, 4)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.quota_mb, 4096);
+    assert_eq!(updated.updated_at, 4);
+
+    store
+        .set_user_limits(user.id, None, 0, 0, "8.2", &UserOverrides::default(), 5)
+        .unwrap();
+    assert!(store.user_overrides(user.id).unwrap().is_empty());
+    assert_eq!(store.user(user.id).unwrap().unwrap().package_id, None);
+    assert!(store.remove_package(package.id).unwrap());
+    assert!(store.package_by_id(package.id).unwrap().is_none());
+}
+
+#[test]
+fn v13_database_migrates_to_v14_with_packages() {
+    let path = temp_db("migrate-v13");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 14);
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(user.package_id, None);
+    let fields = PackageFields {
+        name: "basic".to_string(),
+        quota_mb: 512,
+        quota_inodes: 0,
+        bandwidth_mb: 0,
+        max_domains: 2,
+        max_databases: 0,
+        max_ssh_keys: 0,
+        max_cron_jobs: 0,
+        default_php: "8.2".to_string(),
+    };
+    assert_eq!(store.add_package(&fields, 2).unwrap().name, "basic");
+}
+
+#[test]
 fn snapshot_copies_state_to_a_new_file() {
     let mut store = open("snapshot");
     add(&mut store, "shop", 30_000);
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 13);
+    assert_eq!(copy.schema_version().unwrap(), 14);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

@@ -23,13 +23,15 @@ mod adminer;
 mod files;
 mod metrics;
 mod openapi;
+mod package_handlers;
 mod routes;
+mod system_handlers;
 mod user_handlers;
 mod users;
 
 /// Result of checking a panel password with login throttles applied.
 enum PasswordOutcome {
-    Valid(User),
+    Valid(Box<User>),
     Invalid,
     Blocked,
 }
@@ -41,9 +43,7 @@ pub fn openapi_json() -> &'static str {
 
 const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
-const LOGIN_WINDOW: i64 = 15 * 60;
-const LOGIN_ATTEMPTS: u32 = 10;
-const LOGIN_IP_ATTEMPTS: u32 = 30;
+use crate::system::{LOGIN_ATTEMPTS, LOGIN_IP_ATTEMPTS, LOGIN_WINDOW};
 const COOKIE_MAX_AGE: i64 = auth::ABSOLUTE_SECONDS;
 
 /// An authenticated request.
@@ -169,6 +169,15 @@ impl App {
             routes::Handler::FilesAuthorize => self.files_authorize(request),
             routes::Handler::Metrics => self.metrics(request),
             routes::Handler::MetricsPrometheus => self.metrics_prometheus(),
+            routes::Handler::Status => self.status(request),
+            routes::Handler::Audit => self.audit(request, None),
+            routes::Handler::AuditLimit => self.audit(request, Some(params[0])),
+            routes::Handler::Jobs => self.jobs(request),
+            routes::Handler::ListPackages => self.list_packages(request),
+            routes::Handler::AddPackage => self.add_package(request),
+            routes::Handler::GetPackage => self.get_package(request, params[0]),
+            routes::Handler::UpdatePackage => self.update_package(request, params[0]),
+            routes::Handler::RemovePackage => self.remove_package(request, params[0]),
             routes::Handler::ListUsers => self.list_users(request),
             routes::Handler::CreateUser => self.create_user(request),
             routes::Handler::GetUser => self.get_user(request, params[0]),
@@ -176,6 +185,9 @@ impl App {
             routes::Handler::RequestUserRename => self.request_user_rename(request, params[0]),
             routes::Handler::GetUserRename => self.get_user_rename(request, params[0]),
             routes::Handler::UserAction => self.user_action(request, params[0]),
+            routes::Handler::SetUserPackage => self.set_user_package(request, params[0]),
+            routes::Handler::GetUserLimits => self.get_user_limits(request, params[0]),
+            routes::Handler::UpdateUserLimits => self.update_user_limits(request, params[0]),
             routes::Handler::ListUserKeys => self.list_user_keys(request, params[0]),
             routes::Handler::AddUserKey => self.add_user_key(request, params[0]),
             routes::Handler::RemoveUserKey => self.remove_user_key(request, params[0], params[1]),
@@ -244,7 +256,7 @@ impl App {
                     "invalid username or password",
                 ));
             }
-            PasswordOutcome::Valid(user) => user,
+            PasswordOutcome::Valid(user) => *user,
         };
 
         let token = auth::new_token().map_err(ApiError::internal)?;
@@ -306,7 +318,7 @@ impl App {
                 self.store
                     .login_succeeded(key)
                     .map_err(ApiError::internal)?;
-                return Ok(PasswordOutcome::Valid(user));
+                return Ok(PasswordOutcome::Valid(Box::new(user)));
             }
         }
         self.store
@@ -343,7 +355,7 @@ impl App {
             .attempt_password(&key, &password, &ip, now)
             .map_err(|_| ApiError::unauthenticated_basic())?
         {
-            PasswordOutcome::Valid(user) => Ok(user),
+            PasswordOutcome::Valid(user) => Ok(*user),
             PasswordOutcome::Invalid | PasswordOutcome::Blocked => {
                 Err(ApiError::unauthenticated_basic())
             }
@@ -570,6 +582,10 @@ fn parse_domain(value: &str) -> Result<String, ApiError> {
     domains::normalize(value).map_err(|_| ApiError::not_found())
 }
 
+fn map_system(error: crate::system::SystemError) -> ApiError {
+    ApiError::internal(error)
+}
+
 fn map_control(error: control::ControlError) -> ApiError {
     match error {
         control::ControlError::Hosting(error) => ApiError::bad(error.to_string()),
@@ -587,6 +603,9 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::InvalidPassword(message) => ApiError::bad(message),
         control::ControlError::Crypto(error) => ApiError::internal(error),
         control::ControlError::OsPassword(error) => ApiError::internal(error),
+        control::ControlError::Package(error) => ApiError::bad(error.to_string()),
+        control::ControlError::MissingPackage(_) => ApiError::not_found(),
+        control::ControlError::PackageLimit(message) => ApiError::new(409, "conflict", message),
         control::ControlError::MissingSecret(_) => ApiError::internal("database secret is missing"),
         control::ControlError::DatabasePasswordDisabled(_) => {
             ApiError::new(409, "conflict", "database password user is not enabled")
@@ -616,6 +635,12 @@ fn map_store(error: store::StoreError) -> ApiError {
         }
         store::StoreError::DuplicateKey(_) => {
             ApiError::new(409, "conflict", "key is already installed")
+        }
+        store::StoreError::DuplicatePackageName(_) => {
+            ApiError::new(409, "conflict", "package name already exists")
+        }
+        store::StoreError::PackageInUse(_) => {
+            ApiError::new(409, "conflict", "package is assigned to users")
         }
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")

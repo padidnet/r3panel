@@ -84,6 +84,25 @@
         "type": "integer",
         "minimum": 1
       }
+    },
+    "PackageId": {
+      "name": "package_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "AuditLimit": {
+      "name": "limit",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
     }
   },
   "responses": {
@@ -300,7 +319,8 @@
         "quota_inodes",
         "unix_user",
         "database_user",
-        "crontab"
+        "crontab",
+        "package_id"
       ],
       "properties": {
         "id": {
@@ -345,6 +365,10 @@
         },
         "crontab": {
           "type": "string"
+        },
+        "package_id": {
+          "type": "integer",
+          "nullable": true
         }
       }
     },
@@ -378,6 +402,35 @@
         },
         "display_name": {
           "type": "string"
+        },
+        "package_id": {
+          "type": "integer",
+          "nullable": true,
+          "minimum": 1
+        },
+        "quota_inodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_domains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_databases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_ssh_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cron_jobs": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -975,6 +1028,485 @@
         "completed_at": {
           "type": "integer",
           "nullable": true
+        }
+      }
+    },
+    "Package": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "quota_mb",
+        "quota_inodes",
+        "bandwidth_mb",
+        "max_domains",
+        "max_databases",
+        "max_ssh_keys",
+        "max_cron_jobs",
+        "default_php",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "quota_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "quota_inodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_domains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_databases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_ssh_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cron_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default_php": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        }
+      }
+    },
+    "CreatePackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "default_php"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,31}$"
+        },
+        "quota_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "quota_inodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_domains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_databases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_ssh_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cron_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default_php": {
+          "type": "string"
+        }
+      }
+    },
+    "UpdatePackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,31}$"
+        },
+        "quota_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "quota_inodes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_domains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_databases": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_ssh_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_cron_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "default_php": {
+          "type": "string"
+        }
+      }
+    },
+    "SetUserPackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "package_id"
+      ],
+      "properties": {
+        "package_id": {
+          "type": "integer",
+          "minimum": 1,
+          "nullable": true
+        }
+      }
+    },
+    "UserLimits": {
+      "type": "object",
+      "required": [
+        "package_id",
+        "package",
+        "overrides",
+        "effective"
+      ],
+      "properties": {
+        "package_id": {
+          "type": "integer",
+          "nullable": true
+        },
+        "package": {
+          "type": "string",
+          "nullable": true
+        },
+        "overrides": {
+          "type": "object",
+          "properties": {
+            "quota_mb": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "quota_inodes": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "bandwidth_mb": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "max_domains": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "max_databases": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "max_ssh_keys": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "max_cron_jobs": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "php": {
+              "type": "string",
+              "nullable": true
+            }
+          }
+        },
+        "effective": {
+          "type": "object",
+          "required": [
+            "quota_mb",
+            "quota_inodes",
+            "bandwidth_mb",
+            "max_domains",
+            "max_databases",
+            "max_ssh_keys",
+            "max_cron_jobs",
+            "php"
+          ],
+          "properties": {
+            "quota_mb": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "quota_inodes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bandwidth_mb": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_domains": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_databases": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_ssh_keys": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_cron_jobs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "php": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "UpdateUserLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quota_mb": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "quota_inodes": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "bandwidth_mb": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "max_domains": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "max_databases": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "max_ssh_keys": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "max_cron_jobs": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "php": {
+          "type": "string",
+          "nullable": true
+        },
+        "clear": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Status": {
+      "type": "object",
+      "required": [
+        "version",
+        "schema_version",
+        "state_dir",
+        "user_root",
+        "run_dir",
+        "users_total",
+        "users_running",
+        "users_stopped",
+        "users_error",
+        "users_disabled",
+        "users_root",
+        "packages",
+        "domains_total",
+        "domains_verified",
+        "domains_pending",
+        "domains_failing",
+        "databases_active",
+        "databases_deleting",
+        "database_backups",
+        "ssh_keys",
+        "cron_jobs",
+        "queue_pending",
+        "active_rename_jobs",
+        "secrets_key_ready"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer"
+        },
+        "state_dir": {
+          "type": "string"
+        },
+        "user_root": {
+          "type": "string"
+        },
+        "run_dir": {
+          "type": "string"
+        },
+        "users_total": {
+          "type": "integer"
+        },
+        "users_running": {
+          "type": "integer"
+        },
+        "users_stopped": {
+          "type": "integer"
+        },
+        "users_error": {
+          "type": "integer"
+        },
+        "users_disabled": {
+          "type": "integer"
+        },
+        "users_root": {
+          "type": "integer"
+        },
+        "packages": {
+          "type": "integer"
+        },
+        "domains_total": {
+          "type": "integer"
+        },
+        "domains_verified": {
+          "type": "integer"
+        },
+        "domains_pending": {
+          "type": "integer"
+        },
+        "domains_failing": {
+          "type": "integer"
+        },
+        "databases_active": {
+          "type": "integer"
+        },
+        "databases_deleting": {
+          "type": "integer"
+        },
+        "database_backups": {
+          "type": "integer"
+        },
+        "ssh_keys": {
+          "type": "integer"
+        },
+        "cron_jobs": {
+          "type": "integer"
+        },
+        "queue_pending": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "active_rename_jobs": {
+          "type": "integer"
+        },
+        "secrets_key_ready": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AuditEntry": {
+      "type": "object",
+      "required": [
+        "id",
+        "ts",
+        "user_id",
+        "target_user_id",
+        "action",
+        "detail"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "ts": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer",
+          "nullable": true
+        },
+        "target_user_id": {
+          "type": "integer",
+          "nullable": true
+        },
+        "action": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "Jobs": {
+      "type": "object",
+      "required": [
+        "queue_pending",
+        "active_rename_jobs"
+      ],
+      "properties": {
+        "queue_pending": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "active_rename_jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/RenameJob"
+          }
         }
       }
     }

@@ -2,7 +2,7 @@
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
 deployment assets embedded in `scripts/install.sh`.
-**Last reviewed:** 2026-12-14 (`v0.1.0-rc.51`).
+**Last reviewed:** 2026-12-15 (`v0.2.0`).
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -48,12 +48,14 @@ without a test is a finding, not a note.
 | I17 | API sessions are hashed and bounded | `auth.rs` argon2id/token hash; `accounts.rs` sessions; `api.rs` cookie/CSRF | `auth::tests`, `accounts::tests::sessions_are_capped_and_expire`, `accounts::tests::password_change_can_keep_one_session`, `api::tests::login_sessions_and_csrf`, `api::tests::password_change_keeps_current_session_and_revokes_others`, `accounts::tests::login_throttle_is_persistent_and_expires`, `accounts::tests::ip_login_throttle_is_persistent_and_expires`, `api::tests::login_throttle_returns_429_and_is_cleared_by_success`, `api::tests::ip_login_throttle_is_enforced`, `api::tests::client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4` |
 | I18 | Non-root users see only assigned users | `api.rs` `authorize_user`; `accounts.rs` `can_access`, `user_ids` | `api::tests::user_provisioning_is_idempotent_and_scoped`, `api::tests::domains_follow_user_scope` |
 | I19 | Only root manages panel users and assignments | `api/users.rs` `require_root`; `accounts.rs` `set_role`, `set_disabled`, `grant_user` | `api::tests::root_manages_users_and_assignments`, `accounts::tests::role_changes_respect_the_last_root` |
-| I20 | Throttle counters are aggregate-only; JSON is root-only | `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
+| I20 | Throttle counters are aggregate-only; JSON is root-only | `system.rs` shared snapshot/render; `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
 | I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_user_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_ready_and_crontab`, `purge_removes_expired_rows_and_trash`; API audit paths |
 | I22 | SSH public keys are plain validated lines and live only in root-owned `AuthorizedKeysFile` | `keys.rs`; helper `write_authorized_keys`; `plan.rs` `sshd_config`; helper `sync_sshd` | `keys::tests`, `provision_syncs_keys_databases_and_crontab`, `authorized_keys_symlink_is_rejected`, `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir` |
 | I23 | SFTP is chrooted to root-owned parent with password + optional public-key auth, starts in user tree, no forwarding/TTY | `plan.rs` `sshd_config`; sshd include installed by `scripts/install.sh`; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
 | I24 | File authorization checks cookie or Basic panel credentials, throttle, and user assignment; credentials never reach Dufs | `api.rs` `attempt_password`/`authorize_request_user`; `api/files.rs`; `api/adminer.rs`; `nginx/r3panel-files.conf` | `api::tests::files_authorize_accepts_cookie_and_basic_with_user_scope`, `api::tests::basic_auth_shares_login_throttling`, nginx auth_request rehearsal |
 | I25 | Dufs runs as user uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` user dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_user_is_provisioned_and_marked_running`, `stopped_user_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_drops_databases_and_removes_keys`; unit syntax check |
+| I26 | Package limits and overrides are validated; effective values are materialized; assigned packages cannot be deleted; CLI/API/TUI share enforcement | `packages.rs`; `control.rs`; `store.rs`; `api/package_handlers.rs`; `tui/mod.rs` | `packages::tests`; `store::tests::packages_and_user_overrides_roundtrip_with_delete_guard`; `api::tests::packages_limits_and_overrides_are_root_managed`; `tui::tests::load_and_effects_use_shared_service_layer` |
+| I27 | Read-only system/audit/jobs endpoints are root-only and TUI mutations are audited through `control` | `system.rs`; `api/system_handlers.rs`; `tui/mod.rs`; `tui/model.rs` | `api::tests::system_status_audit_and_jobs_are_root_only`; `tui::model::tests`; `tui::ui::tests` |
 
 ## Trust boundaries
 

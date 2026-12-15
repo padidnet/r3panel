@@ -24,7 +24,7 @@ server; there is no notion of a zone, region or cluster in the core.
 
 - DNS management, zone concepts, registrar or billing integrations.
 - Certificate issuance and renewal in the core (TLS is optional and external).
-- Mail, FTP, resellers, hosting packages, one-click installers.
+- Mail, FTP, resellers, package hierarchies, one-click installers.
 - Multi-server orchestration.
 - Git-based deployment in v1.
 - A public file API.
@@ -98,7 +98,9 @@ The panel is not in this path.
 | `root` | `<user_root>/<username>`, derived, never caller-supplied; helper rejects stored mismatches |
 | `php` | a configured PHP version |
 | `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `deleted`, `error` |
-| `quota_mb`, `quota_inodes` | filesystem quota |
+| `quota_mb`, `quota_inodes` | effective filesystem quota (package/override materialized) |
+| `package_id` | optional flat hosting package |
+| `user_overrides` | nullable per-user limit/PHP exceptions; absent means inherit |
 
 Isolation layers, each enforced by something we do not write:
 
@@ -144,6 +146,26 @@ running → deleting → (purge after 7 days) → gone
 Deletion is soft. `deleting` refuses requests and cron immediately; the tree is
 moved aside and the database kept for seven days so an operator can change their
 mind. A systemd timer purges expired users. Ids and uids are never recycled.
+
+## Packages and limits
+
+Hosting packages are flat named limit sets, not reseller or nesting models.
+A package carries `quota_mb`, `quota_inodes`, `bandwidth_mb`, `max_domains`,
+`max_databases`, `max_ssh_keys`, `max_cron_jobs` and `default_php`; `0` means
+unlimited. A user has at most one package plus a `user_overrides` row of
+nullable exceptions. Resolution order is override, then package, then the
+user's current effective value when no package applies. Effective quota,
+inode and PHP values are materialized on `users` so the privileged helper and
+older consumers keep one source of truth.
+
+Package updates propagate inherited values to assigned users and enqueue them;
+explicit overrides survive. Package assignment preserves explicit overrides,
+and clearing a package keeps overrides/current effective values rather than
+silently resetting quota. Packages assigned to users cannot be deleted.
+Domain/database/key/cron creation enforces the effective count limits in the
+shared control service, so CLI, API and TUI behave identically. `bandwidth_mb`
+is stored and validated but is currently metadata only: there is no traffic
+collector or automatic suspension policy yet.
 
 ## Users and roles
 
@@ -607,7 +629,7 @@ would recycle a uid).
 
 `root` manages all users and users; `user` manages only assigned users
 through `user_users`. No per-user role in v1; a read-only role is additive
-later. Rejected: reseller and package hierarchies.
+later. Rejected: reseller roles and package hierarchies (flat packages are an operator-set limit template, not a role boundary).
 
 ## ADR-023 — Backups are user-run
 
@@ -915,3 +937,30 @@ per-job wrappers with `timeout(1)`, `ulimit -v`, and timestamped logs under the
 user's `logs/cron/<job>.log`. A real integration CI job runs nginx, php-fpm,
 MariaDB, systemd, cron, Dufs and Adminer on an ephemeral Ubuntu VM against the
 installed units and `scripts/integration.sh`.
+
+## ADR-052 — Flat packages with materialized effective limits
+
+Packages are named limit sets assigned 0..1 per user, with nullable per-user
+overrides. This avoids a reseller/nesting model while still making provisioning
+repeatable. Effective quota/inode/PHP values are written to the user row because
+the helper and existing APIs already consume those columns; package and
+override rows remain the policy source. Count limits are enforced in
+`control`, not separately in each front end. `0` means unlimited, matching the
+existing quota convention. `bandwidth_mb` is recorded now but deliberately not
+enforced until a traffic collector and explicit warn/stop/suspend policy are
+designed. Rejected: nested package inheritance (complex policy with no current
+need), limits enforced only in the web/API layer (CLI/TUI divergence), and
+copying package values without recording the package/override source.
+
+## ADR-053 — One service layer, local TUI, generated API docs
+
+CLI, TUI and future web UI call the same `control`, `system` and `store`
+functions; none shells out to another front end or talks to the panel over HTTP.
+`r3panel tui` is a local operator tool built with `ratatui`/`crossterm`, with a
+pure reducer for navigation and confirmation effects and `TestBackend` render
+tests. `src/system.rs` owns shared read models for status, throttle metrics,
+audit and queue/rename jobs; the API and CLI are thin presenters over it.
+OpenAPI remains generated from the route table. Rejected: a TUI that shells out
+to the CLI (fragile parsing and root re-exec complexity), HTTP-only UI coupling
+(requires nginx/TLS for local recovery), and UI-specific database queries that
+would drift from CLI/API behavior.

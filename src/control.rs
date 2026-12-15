@@ -8,8 +8,8 @@ use std::fmt;
 use std::io;
 
 use crate::{
-    accounts, auth, config, cron, databases, domains, hosting, keys, os_password, queue, quota,
-    secrets, store, token,
+    accounts, auth, config, cron, databases, domains, hosting, keys, os_password, packages, queue,
+    quota, secrets, store, token,
 };
 
 /// User lifecycle operation.
@@ -90,6 +90,12 @@ pub enum ControlError {
     Crypto(String),
     /// OS password handoff failed.
     OsPassword(os_password::OsPasswordError),
+    /// Package validation failed.
+    Package(packages::PackageError),
+    /// A hostname/domain/etc. disappeared.
+    MissingPackage(i64),
+    /// A package-defined count/resource limit was reached.
+    PackageLimit(String),
 }
 
 impl fmt::Display for ControlError {
@@ -119,6 +125,9 @@ impl fmt::Display for ControlError {
             Self::InvalidPassword(message) => write!(f, "{message}"),
             Self::Crypto(message) => write!(f, "{message}"),
             Self::OsPassword(error) => write!(f, "{error}"),
+            Self::Package(error) => write!(f, "{error}"),
+            Self::MissingPackage(id) => write!(f, "package {id} does not exist"),
+            Self::PackageLimit(message) => write!(f, "{message}"),
         }
     }
 }
@@ -191,13 +200,22 @@ impl From<os_password::OsPasswordError> for ControlError {
     }
 }
 
+impl From<packages::PackageError> for ControlError {
+    fn from(error: packages::PackageError) -> Self {
+        Self::Package(error)
+    }
+}
+
 /// Create and queue a hosting user.
+#[allow(clippy::too_many_arguments)]
 pub fn create_user(
     store: &mut store::Store,
     config: &config::Config,
     new: &store::NewUser,
     password_hash: &str,
     password: &str,
+    package_id: Option<i64>,
+    overrides: &packages::UserOverrides,
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
@@ -207,8 +225,29 @@ pub fn create_user(
     require_php(config, &new.php)?;
     quorum_role(&new.role)?;
     quota::validate(new.quota_mb)?;
+    let package = package_by_id(store, package_id)?;
+    let mut checked_overrides = overrides.clone();
+    packages::validate_overrides(&mut checked_overrides)?;
+    let effective = packages::resolve(
+        new.quota_mb,
+        0,
+        &new.php,
+        package.as_ref(),
+        &checked_overrides,
+    );
+    hosting::validate_php(&effective.php)?;
+    require_php(config, &effective.php)?;
     auth::validate_password(password).map_err(ControlError::InvalidPassword)?;
     let user = store.add_user(new, password_hash, now, config.id_base, &config.user_root)?;
+    store.set_user_limits(
+        user.id,
+        package_id,
+        effective.quota_mb,
+        effective.quota_inodes,
+        &effective.php,
+        &checked_overrides,
+        now,
+    )?;
     store.set_state(user.id, hosting::State::Starting, now)?;
     if let Err(error) = stage_os_password(config, user.id, password) {
         let _ = store.remove(user.id);
@@ -228,6 +267,304 @@ fn quorum_role(role: &str) -> Result<(), hosting::HostingError> {
     } else {
         Err(hosting::HostingError::Role(role.to_string()))
     }
+}
+
+fn package_by_id(
+    store: &store::Store,
+    package_id: Option<i64>,
+) -> Result<Option<packages::Package>, ControlError> {
+    match package_id {
+        Some(id) => store
+            .package_by_id(id)?
+            .map(Some)
+            .ok_or(ControlError::MissingPackage(id)),
+        None => Ok(None),
+    }
+}
+
+/// A user's assigned package, overrides and effective limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserLimitView {
+    /// Assigned package, if any.
+    pub package: Option<packages::Package>,
+    /// Explicit per-user overrides.
+    pub overrides: packages::UserOverrides,
+    /// Effective resolved limits.
+    pub effective: packages::EffectiveLimits,
+}
+
+/// Read effective limits and overrides for one user.
+pub fn user_limits(store: &store::Store, user_id: i64) -> Result<UserLimitView, ControlError> {
+    hosting::validate_id(user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let package = package_by_id(store, user.package_id)?;
+    let overrides = store.user_overrides(user_id)?;
+    let effective = packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    );
+    Ok(UserLimitView {
+        package,
+        overrides,
+        effective,
+    })
+}
+
+fn effective_limits(
+    store: &store::Store,
+    user: &store::User,
+) -> Result<packages::EffectiveLimits, ControlError> {
+    let package = package_by_id(store, user.package_id)?;
+    let overrides = store.user_overrides(user.id)?;
+    Ok(packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    ))
+}
+
+fn enforce_count_limit(current: usize, limit: u32, resource: &str) -> Result<(), ControlError> {
+    if limit > 0 && current >= limit as usize {
+        return Err(ControlError::PackageLimit(format!(
+            "package limit reached: at most {limit} {resource}"
+        )));
+    }
+    Ok(())
+}
+
+/// List packages.
+pub fn list_packages(store: &store::Store) -> Result<Vec<packages::Package>, ControlError> {
+    Ok(store.packages()?)
+}
+
+/// Create a package definition.
+pub fn add_package(
+    store: &mut store::Store,
+    config: &config::Config,
+    fields: &packages::PackageFields,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<packages::Package, ControlError> {
+    let fields = packages::validate_fields(fields)?;
+    require_php(config, &fields.default_php)?;
+    let package = store.add_package(&fields, now)?;
+    audit_global(store, actor, "package.create", &package.name, now)?;
+    Ok(package)
+}
+
+/// Update a package and propagate inherited limits to assigned users.
+pub fn update_package(
+    store: &mut store::Store,
+    config: &config::Config,
+    package_id: i64,
+    fields: &packages::PackageFields,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<packages::Package, ControlError> {
+    let fields = packages::validate_fields(fields)?;
+    require_php(config, &fields.default_php)?;
+    let package = store
+        .update_package(package_id, &fields, now)?
+        .ok_or(ControlError::MissingPackage(package_id))?;
+    for user in store.users()? {
+        if user.package_id != Some(package_id) {
+            continue;
+        }
+        let overrides = store.user_overrides(user.id)?;
+        let effective = packages::resolve(
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            Some(&package),
+            &overrides,
+        );
+        store.set_user_limits(
+            user.id,
+            Some(package_id),
+            effective.quota_mb,
+            effective.quota_inodes,
+            &effective.php,
+            &overrides,
+            now,
+        )?;
+        queue::enqueue(&config.run_dir, user.id)?;
+    }
+    audit_global(store, actor, "package.update", &package.name, now)?;
+    Ok(package)
+}
+
+/// Remove an unused package.
+pub fn remove_package(
+    store: &mut store::Store,
+    package_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    if !store.remove_package(package_id)? {
+        return Err(ControlError::MissingPackage(package_id));
+    }
+    audit_global(store, actor, "package.delete", &package_id.to_string(), now)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_user_limits(
+    store: &mut store::Store,
+    config: &config::Config,
+    user: &store::User,
+    package_id: Option<i64>,
+    overrides: &packages::UserOverrides,
+    actor: Option<i64>,
+    action: &str,
+    detail: &str,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    let package = package_by_id(store, package_id)?;
+    let mut checked = overrides.clone();
+    packages::validate_overrides(&mut checked)?;
+    let effective = packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &checked,
+    );
+    require_php(config, &effective.php)?;
+    store.set_user_limits(
+        user.id,
+        package_id,
+        effective.quota_mb,
+        effective.quota_inodes,
+        &effective.php,
+        &checked,
+        now,
+    )?;
+    queue::enqueue(&config.run_dir, user.id)?;
+    audit(store, actor, user.id, action, detail, now)?;
+    store
+        .user(user.id)?
+        .ok_or(ControlError::MissingUser(user.id))
+}
+
+/// Assign or clear a user's package, preserving explicit overrides.
+pub fn set_user_package(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    package_id: Option<i64>,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let overrides = store.user_overrides(user_id)?;
+    let detail = match package_id {
+        Some(id) => {
+            let package =
+                package_by_id(store, Some(id))?.ok_or(ControlError::MissingPackage(id))?;
+            package.name
+        }
+        None => "none".to_string(),
+    };
+    apply_user_limits(
+        store,
+        config,
+        &user,
+        package_id,
+        &overrides,
+        actor,
+        "user.package",
+        &detail,
+        now,
+    )
+}
+
+/// Patch semantics for per-user override fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverridePatch {
+    /// Set or clear quota_mb override.
+    pub quota_mb: Option<Option<u64>>,
+    /// Set or clear quota_inodes override.
+    pub quota_inodes: Option<Option<u64>>,
+    /// Set or clear bandwidth_mb override.
+    pub bandwidth_mb: Option<Option<u64>>,
+    /// Set or clear max_domains override.
+    pub max_domains: Option<Option<u32>>,
+    /// Set or clear max_databases override.
+    pub max_databases: Option<Option<u32>>,
+    /// Set or clear max_ssh_keys override.
+    pub max_ssh_keys: Option<Option<u32>>,
+    /// Set or clear max_cron_jobs override.
+    pub max_cron_jobs: Option<Option<u32>>,
+    /// Set or clear php override.
+    pub php: Option<Option<String>>,
+}
+
+/// Set or clear per-user overrides (optionally clearing all first).
+pub fn update_user_overrides(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    patch: &OverridePatch,
+    clear_all: bool,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let mut overrides = if clear_all {
+        packages::UserOverrides::default()
+    } else {
+        store.user_overrides(user_id)?
+    };
+    if let Some(value) = patch.quota_mb {
+        overrides.quota_mb = value;
+    }
+    if let Some(value) = patch.quota_inodes {
+        overrides.quota_inodes = value;
+    }
+    if let Some(value) = patch.bandwidth_mb {
+        overrides.bandwidth_mb = value;
+    }
+    if let Some(value) = patch.max_domains {
+        overrides.max_domains = value;
+    }
+    if let Some(value) = patch.max_databases {
+        overrides.max_databases = value;
+    }
+    if let Some(value) = patch.max_ssh_keys {
+        overrides.max_ssh_keys = value;
+    }
+    if let Some(value) = patch.max_cron_jobs {
+        overrides.max_cron_jobs = value;
+    }
+    if let Some(value) = &patch.php {
+        overrides.php = value.clone();
+    }
+    apply_user_limits(
+        store,
+        config,
+        &user,
+        user.package_id,
+        &overrides,
+        actor,
+        "user.overrides",
+        "update",
+        now,
+    )
 }
 
 /// Update a user's optional display label. Usernames are immutable.
@@ -453,8 +790,15 @@ pub fn create_domain(
             require_php(config, version)?;
             version.to_string()
         }
-        None => owner.php,
+        None => owner.php.clone(),
     };
+    let limits = effective_limits(store, &owner)?;
+    let domain_count = store
+        .domains()?
+        .into_iter()
+        .filter(|domain| domain.user_id == user_id && domain.host != host)
+        .count();
+    enforce_count_limit(domain_count, limits.max_domains, "domains")?;
     let token = token::random_hex(32)?;
     match store.add_domain(&host, user_id, &web_path, &php, &token) {
         Ok(()) => {}
@@ -564,9 +908,15 @@ pub fn add_user_key(
 ) -> Result<store::UserKey, ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
-    if store.user(user_id)?.is_none() {
-        return Err(ControlError::MissingUser(user_id));
-    }
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let limits = effective_limits(store, &user)?;
+    enforce_count_limit(
+        store.user_keys(user_id)?.len(),
+        limits.max_ssh_keys,
+        "SSH keys",
+    )?;
     let name = keys::validate_name(name)?;
     let parsed = keys::parse_public_key(public_key)?;
     let key = store.add_user_key(user_id, &name, &parsed.canonical, &parsed.fingerprint, now)?;
@@ -623,6 +973,13 @@ pub fn add_user_database(
     let owner = store
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
+    let limits = effective_limits(store, &owner)?;
+    let active_databases = store
+        .user_databases(user_id)?
+        .into_iter()
+        .filter(|database| database.state == "active")
+        .count();
+    enforce_count_limit(active_databases, limits.max_databases, "databases")?;
     let name = databases::validate_name(&owner.username, name)?;
     let sealed = if password_user {
         Some(new_database_secret(config, &name)?.0)
@@ -908,9 +1265,15 @@ pub fn add_cron_job(
 ) -> Result<store::CronJob, ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
-    if store.user(user_id)?.is_none() {
-        return Err(ControlError::MissingUser(user_id));
-    }
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let limits = effective_limits(store, &user)?;
+    enforce_count_limit(
+        store.cron_jobs(user_id)?.len(),
+        limits.max_cron_jobs,
+        "cron jobs",
+    )?;
     let schedule = cron::validate_schedule(fields.schedule.unwrap_or(""))?;
     let command = cron::validate_command(fields.command.unwrap_or(""))?;
     let enabled = fields.enabled.unwrap_or(true);
@@ -1030,5 +1393,16 @@ fn audit(
     now: i64,
 ) -> Result<(), ControlError> {
     store.audit(actor, Some(user_id), action, detail, now)?;
+    Ok(())
+}
+
+fn audit_global(
+    store: &mut store::Store,
+    actor: Option<i64>,
+    action: &str,
+    detail: &str,
+    now: i64,
+) -> Result<(), ControlError> {
+    store.audit(actor, None, action, detail, now)?;
     Ok(())
 }

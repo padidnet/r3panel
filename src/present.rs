@@ -17,9 +17,129 @@ pub fn user(user: &store::User) -> Value {
         "php": user.php,
         "quota_mb": user.quota_mb,
         "quota_inodes": user.quota_inodes,
+        "package_id": user.package_id,
         "unix_user": names::unix_user(&user.username),
         "database_user": names::database_user(&user.username),
         "crontab": names::unix_user(&user.username),
+    })
+}
+
+/// One hosting package definition.
+pub fn package(package: &crate::packages::Package) -> Value {
+    json!({
+        "id": package.id,
+        "name": package.name,
+        "quota_mb": package.quota_mb,
+        "quota_inodes": package.quota_inodes,
+        "bandwidth_mb": package.bandwidth_mb,
+        "max_domains": package.max_domains,
+        "max_databases": package.max_databases,
+        "max_ssh_keys": package.max_ssh_keys,
+        "max_cron_jobs": package.max_cron_jobs,
+        "default_php": package.default_php,
+        "created_at": package.created_at,
+        "updated_at": package.updated_at,
+    })
+}
+
+/// One user's package assignment, overrides and effective limits.
+pub fn user_limits(view: &crate::control::UserLimitView) -> Value {
+    let overrides = &view.overrides;
+    json!({
+        "package_id": view.package.as_ref().map(|package| package.id),
+        "package": view.package.as_ref().map(|package| package.name.clone()),
+        "overrides": {
+            "quota_mb": overrides.quota_mb,
+            "quota_inodes": overrides.quota_inodes,
+            "bandwidth_mb": overrides.bandwidth_mb,
+            "max_domains": overrides.max_domains,
+            "max_databases": overrides.max_databases,
+            "max_ssh_keys": overrides.max_ssh_keys,
+            "max_cron_jobs": overrides.max_cron_jobs,
+            "php": overrides.php,
+        },
+        "effective": {
+            "quota_mb": view.effective.quota_mb,
+            "quota_inodes": view.effective.quota_inodes,
+            "bandwidth_mb": view.effective.bandwidth_mb,
+            "max_domains": view.effective.max_domains,
+            "max_databases": view.effective.max_databases,
+            "max_ssh_keys": view.effective.max_ssh_keys,
+            "max_cron_jobs": view.effective.max_cron_jobs,
+            "php": view.effective.php,
+        },
+    })
+}
+
+/// Aggregate panel status.
+pub fn status(status: &crate::system::Status) -> Value {
+    json!({
+        "version": status.version,
+        "schema_version": status.schema_version,
+        "state_dir": status.state_dir,
+        "user_root": status.user_root,
+        "run_dir": status.run_dir,
+        "users_total": status.users_total,
+        "users_running": status.users_running,
+        "users_stopped": status.users_stopped,
+        "users_error": status.users_error,
+        "users_disabled": status.users_disabled,
+        "users_root": status.users_root,
+        "packages": status.packages,
+        "domains_total": status.domains_total,
+        "domains_verified": status.domains_verified,
+        "domains_pending": status.domains_pending,
+        "domains_failing": status.domains_failing,
+        "databases_active": status.databases_active,
+        "databases_deleting": status.databases_deleting,
+        "database_backups": status.database_backups,
+        "ssh_keys": status.ssh_keys,
+        "cron_jobs": status.cron_jobs,
+        "queue_pending": status.queue_pending,
+        "active_rename_jobs": status.active_rename_jobs,
+        "secrets_key_ready": status.secrets_key_ready,
+    })
+}
+
+/// One audit record.
+pub fn audit_entry(entry: &store::AuditEntry) -> Value {
+    json!({
+        "id": entry.id,
+        "ts": entry.ts,
+        "user_id": entry.user_id,
+        "target_user_id": entry.target_user_id,
+        "action": entry.action,
+        "detail": entry.detail,
+    })
+}
+
+/// Pending queue work and active rename maintenance jobs.
+pub fn jobs(jobs: &crate::system::Jobs) -> Value {
+    json!({
+        "queue_pending": jobs.queue_pending,
+        "active_rename_jobs": jobs
+            .active_rename_jobs
+            .iter()
+            .map(rename_job)
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn throttle_counters(value: crate::accounts::ThrottleCounters, limit: u32) -> Value {
+    json!({
+        "limit": limit,
+        "tracked": value.tracked,
+        "blocked": value.blocked,
+        "failures": value.failures,
+    })
+}
+
+/// Aggregate login throttle counters for the active window.
+pub fn throttle_metrics(snapshot: &crate::system::ThrottleSnapshot) -> Value {
+    json!({
+        "window_seconds": snapshot.window,
+        "username": throttle_counters(snapshot.users, snapshot.users_limit),
+        "ip": throttle_counters(snapshot.ips, snapshot.ips_limit),
     })
 }
 
@@ -142,6 +262,7 @@ mod tests {
             quota_inodes: 0,
             deleted_at: None,
             created_at: 1,
+            package_id: None,
         }
     }
 

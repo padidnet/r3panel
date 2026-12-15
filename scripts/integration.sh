@@ -321,6 +321,59 @@ wait_for "renamed site serves PHP against renamed database" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 
+log "packages, limits, system reads and CLI/TUI parity"
+r3panel --config "$CONFIG" package add starter --quota-mb 2048 --quota-inodes 100000 \
+    --bandwidth-mb 50000 --max-domains 2 --max-databases 2 --max-ssh-keys 2 \
+    --max-cron-jobs 2 --default-php 8.2 --json >/tmp/package.json
+PACKAGE_ID="$(jq -r .id /tmp/package.json)"
+jq -e '.name == "starter" and .quota_mb == 2048 and .max_domains == 2' /tmp/package.json >/dev/null
+r3panel --config "$CONFIG" package list --json |
+    jq -e --argjson id "$PACKAGE_ID" 'any(.[]; .id == $id and .default_php == "8.2")' >/dev/null
+r3panel --config "$CONFIG" package update starter --quota-mb 3072 --json >/tmp/package-updated.json
+jq -e '.quota_mb == 3072' /tmp/package-updated.json >/dev/null
+r3panel --config "$CONFIG" user package store starter --json >/tmp/store-limits.json
+jq -e '.package == "starter" and .effective.quota_mb == 3072 and .effective.max_domains == 2' \
+    /tmp/store-limits.json >/dev/null
+api GET "/v1/users/$SHOP_ID/limits" >/tmp/store-limits-api.json
+jq -e '.package == "starter" and .effective.quota_inodes == 100000' /tmp/store-limits-api.json >/dev/null
+r3panel --config "$CONFIG" user override store --quota-mb 4096 --max-domains 3 --json \
+    >/tmp/store-overrides.json
+jq -e '.overrides.quota_mb == 4096 and .effective.quota_mb == 4096' /tmp/store-overrides.json >/dev/null
+r3panel --config "$CONFIG" user override store --clear --json >/tmp/store-cleared.json
+jq -e '.overrides.quota_mb == null and .effective.quota_mb == 3072' /tmp/store-cleared.json >/dev/null
+r3panel --config "$CONFIG" domain add store second.test --json >/tmp/domain-second.json
+if r3panel --config "$CONFIG" domain add store third.test --json >/tmp/domain-third.json 2>/tmp/domain-third.err; then
+    echo "package domain limit was not enforced" >&2
+    exit 1
+fi
+grep -q 'package limit reached' /tmp/domain-third.err
+
+r3panel --config "$CONFIG" status --json >/tmp/status.json
+jq -e '.schema_version == 14 and .users_total >= 2 and .packages == 1 and .domains_total >= 1' /tmp/status.json >/dev/null
+r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
+jq -e 'length > 0 and length <= 5 and any(.[]; .action == "package.create")' /tmp/audit.json >/dev/null
+r3panel --config "$CONFIG" metrics --json >/tmp/metrics.json
+jq -e '.window_seconds == 900 and .username.limit == 10 and .ip.limit == 30' /tmp/metrics.json >/dev/null
+r3panel --config "$CONFIG" metrics | grep -q 'r3panel_login_throttle_window_seconds 900'
+r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
+jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
+api GET /v1/status >/tmp/status-api.json
+jq -e '.schema_version == 14 and .packages == 1' /tmp/status-api.json >/dev/null
+api GET /v1/audit/5 >/tmp/audit-api.json
+jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
+api GET /v1/jobs >/tmp/jobs-api.json
+jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs-api.json >/dev/null
+if r3panel --config "$CONFIG" tui </dev/null >/tmp/tui.out 2>/tmp/tui.err; then
+    echo "tui unexpectedly ran without an interactive terminal" >&2
+    exit 1
+fi
+grep -q 'interactive terminal' /tmp/tui.err
+
+r3panel --config "$CONFIG" user package store none --json >/tmp/store-no-package.json
+jq -e '.package == null' /tmp/store-no-package.json >/dev/null
+r3panel --config "$CONFIG" package remove starter --json >/tmp/package-remove.json
+jq -e '.removed == true' /tmp/package-remove.json >/dev/null
+
 log "SSH/SFTP password and public-key auth with OS password sync"
 grep -q 'PasswordAuthentication yes' /etc/ssh/r3panel.conf
 if grep -q 'AuthenticationMethods publickey' /etc/ssh/r3panel.conf; then

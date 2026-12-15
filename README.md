@@ -44,6 +44,11 @@ r3panel user stop shop
 r3panel user delete shop --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
+r3panel package add starter --quota-mb 2048 --max-domains 2 --default-php 8.2
+r3panel user add blog --package starter            # inherits package limits
+r3panel user package shop starter                   # preserve explicit overrides
+r3panel user override shop --quota-mb 4096          # per-user exception
+r3panel user overrides shop                         # effective limits + overrides
 r3panel user stop shop
 r3panel user rename shop store --confirm    # admin maintenance, backup + rollback
 r3panel key add shop laptop 'ssh-ed25519 AAAA... user@host'
@@ -58,6 +63,11 @@ r3panel database rotate shop 1
 r3panel database password shop 1
 r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel status                     # panel counts, queue and schema
+r3panel audit 50                   # recent audited actions
+r3panel metrics                    # Prometheus text; --json for counters
+r3panel jobs                       # queue ids and active rename jobs
+r3panel tui                        # local terminal UI over the same service layer
 
 # The first root user is also a hosting user. On a terminal the CLI prompts
 # twice like passwd/adduser; for scripts pipe one password line on stdin.
@@ -68,9 +78,12 @@ r3panel serve
 User commands accept either a username or numeric id (Linux-style usernames are
 the default in documentation). `user add` and `user password` prompt twice with
 hidden input on a terminal; non-interactive scripts pipe one password line on
-stdin. Add `--json` to `init`, `doctor`, and `user`, `domain`, `key`, `database`
-or `cron` commands for automation; errors are emitted as `{"error": "..."}` on
-stderr when `--json` is present. `doctor` exits non-zero if any check fails.
+stdin. Add `--json` to `init`, `doctor`, and `user`, `package`, `domain`, `key`,
+`database`, `cron`, `status`, `audit`, `metrics` or `jobs` commands for
+automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
+present. `doctor` exits non-zero if any check fails. `tui` is local-only, uses
+the same in-process service functions as the CLI, and refuses a non-interactive
+terminal.
 
 `r3panel serve` listens on `/run/r3panel/api.sock` (mode `0660`,
 `r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;
@@ -135,15 +148,20 @@ cargo build --release --target x86_64-unknown-linux-musl
 ## Non-goals
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
-resellers or hosting packages, no plugin system, no multi-server orchestration,
-no Git-based deployment in v1, no public file CRUD API. Schema v13 adds an
-explicit admin-only username rename maintenance job with backup and rollback;
+resellers or package hierarchies, no plugin system, no multi-server
+orchestration, no Git-based deployment in v1, no public file CRUD API. Schema
+v14 adds flat hosting packages with per-user overrides while keeping effective
+quota/inode/PHP values on the user row for helper compatibility; bandwidth is
+recorded as package metadata until a traffic collector exists. Schema v13 adds
+an explicit admin-only username rename maintenance job with backup and rollback;
 schema v12 added optional per-database password users with encrypted
-secrets/rotation and database backup metadata; schema v11 made the immutable username the
-OS/path/database identity (`/home/<username>`, `<username>_<suffix>` databases,
-configurable `php_versions`); schema v10 added per-domain PHP versions and cron
-job limits/logs, and v9 was the earlier breaking hosting-user model change. CI includes a real integration job running
-nginx, php-fpm, MariaDB, systemd, cron, Dufs and Adminer against the installed units.
+secrets/rotation and database backup metadata; schema v11 made the immutable
+username the OS/path/database identity (`/home/<username>`,
+`<username>_<suffix>` databases, configurable `php_versions`); schema v10 added
+per-domain PHP versions and cron job limits/logs, and v9 was the earlier
+breaking hosting-user model change. CI includes a real integration job running
+nginx, php-fpm, MariaDB, systemd, cron, Dufs and Adminer against the installed
+units, plus package/limits and CLI/TUI parity checks.
 
 ## License
 

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
+use crate::packages::{Package, PackageFields, UserOverrides};
 use crate::{hosting, secrets};
 
 #[cfg(test)]
@@ -29,7 +30,8 @@ const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
 const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
 const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
 const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
+const SCHEMA_VERSION: i64 = 14;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +60,8 @@ pub struct User {
     pub deleted_at: Option<i64>,
     /// When the user was created.
     pub created_at: i64,
+    /// Assigned hosting package, if any.
+    pub package_id: Option<i64>,
 }
 
 /// A hosting user to insert.
@@ -182,6 +186,23 @@ pub struct RenameJob {
     pub completed_at: Option<i64>,
 }
 
+/// One immutable audit record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// Row id.
+    pub id: i64,
+    /// Unix timestamp.
+    pub ts: i64,
+    /// Acting panel user id, if any.
+    pub user_id: Option<i64>,
+    /// Target hosting user id, if any.
+    pub target_user_id: Option<i64>,
+    /// Stable action name.
+    pub action: String,
+    /// Human-readable detail (never secrets).
+    pub detail: String,
+}
+
 /// One user SSH public key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserKey {
@@ -249,6 +270,10 @@ pub enum StoreError {
     RenamePending(i64),
     /// A rename maintenance job conflicts with current state.
     RenameConflict,
+    /// The package name is already taken.
+    DuplicatePackageName(String),
+    /// The package is assigned to users and cannot be deleted.
+    PackageInUse(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -274,6 +299,10 @@ impl fmt::Display for StoreError {
                 write!(f, "store: user {id} already has an active rename job")
             }
             Self::RenameConflict => write!(f, "store: rename state conflicts with current state"),
+            Self::DuplicatePackageName(name) => {
+                write!(f, "store: package `{name}` already exists")
+            }
+            Self::PackageInUse(id) => write!(f, "store: package {id} is assigned to users"),
         }
     }
 }
@@ -315,6 +344,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V11)?;
             self.conn.execute_batch(SCHEMA_V12)?;
             self.conn.execute_batch(SCHEMA_V13)?;
+            self.conn.execute_batch(SCHEMA_V14)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -363,6 +393,10 @@ impl Store {
         }
         if version == 12 {
             self.conn.execute_batch(SCHEMA_V13)?;
+            version = 13;
+        }
+        if version == 13 {
+            self.conn.execute_batch(SCHEMA_V14)?;
         }
         self.schema_version()
     }
@@ -435,7 +469,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, username, display_name, role, disabled, root, php,
-                        state, quota_mb, quota_inodes, deleted_at, created_at
+                        state, quota_mb, quota_inodes, deleted_at, created_at,
+                        package_id
                    FROM users WHERE id = ?1",
                 params![id],
                 row_to_user,
@@ -450,7 +485,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, username, display_name, role, disabled, root, php,
-                        state, quota_mb, quota_inodes, deleted_at, created_at
+                        state, quota_mb, quota_inodes, deleted_at, created_at,
+                        package_id
                    FROM users WHERE username = ?1",
                 params![username],
                 row_to_user,
@@ -463,7 +499,7 @@ impl Store {
     pub fn users(&self) -> Result<Vec<User>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, username, display_name, role, disabled, root, php, state,
-                    quota_mb, quota_inodes, deleted_at, created_at
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id
                FROM users ORDER BY username",
         )?;
         let rows = statement.query_map([], row_to_user)?;
@@ -472,6 +508,236 @@ impl Store {
             users.push(row?);
         }
         Ok(users)
+    }
+
+    /// List all packages ordered by name.
+    pub fn packages(&self) -> Result<Vec<Package>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                    max_databases, max_ssh_keys, max_cron_jobs, default_php,
+                    created_at, updated_at
+               FROM packages ORDER BY name",
+        )?;
+        let rows = statement.query_map([], row_to_package)?;
+        let mut packages = Vec::new();
+        for row in rows {
+            packages.push(row?);
+        }
+        Ok(packages)
+    }
+
+    /// Look up one package by id.
+    pub fn package_by_id(&self, id: i64) -> Result<Option<Package>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                        max_databases, max_ssh_keys, max_cron_jobs, default_php,
+                        created_at, updated_at
+                   FROM packages WHERE id = ?1",
+                params![id],
+                row_to_package,
+            )
+            .optional()?)
+    }
+
+    /// Look up one package by name.
+    pub fn package_by_name(&self, name: &str) -> Result<Option<Package>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                        max_databases, max_ssh_keys, max_cron_jobs, default_php,
+                        created_at, updated_at
+                   FROM packages WHERE name = ?1",
+                params![name],
+                row_to_package,
+            )
+            .optional()?)
+    }
+
+    /// Create a package.
+    pub fn add_package(&mut self, fields: &PackageFields, now: i64) -> Result<Package, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO packages
+                 (name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                  max_databases, max_ssh_keys, max_cron_jobs, default_php,
+                  created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                fields.name,
+                fields.quota_mb as i64,
+                fields.quota_inodes as i64,
+                fields.bandwidth_mb as i64,
+                i64::from(fields.max_domains),
+                i64::from(fields.max_databases),
+                i64::from(fields.max_ssh_keys),
+                i64::from(fields.max_cron_jobs),
+                fields.default_php,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicatePackageName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.package_by_id(id)?.ok_or(StoreError::NotFound(id))
+    }
+
+    /// Replace a package definition.
+    pub fn update_package(
+        &mut self,
+        id: i64,
+        fields: &PackageFields,
+        now: i64,
+    ) -> Result<Option<Package>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE packages
+                SET name = ?1, quota_mb = ?2, quota_inodes = ?3,
+                    bandwidth_mb = ?4, max_domains = ?5, max_databases = ?6,
+                    max_ssh_keys = ?7, max_cron_jobs = ?8, default_php = ?9,
+                    updated_at = ?10
+              WHERE id = ?11",
+            params![
+                fields.name,
+                fields.quota_mb as i64,
+                fields.quota_inodes as i64,
+                fields.bandwidth_mb as i64,
+                i64::from(fields.max_domains),
+                i64::from(fields.max_databases),
+                i64::from(fields.max_ssh_keys),
+                i64::from(fields.max_cron_jobs),
+                fields.default_php,
+                now,
+                id
+            ],
+        );
+        match updated {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicatePackageName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.package_by_id(id)
+    }
+
+    /// Delete a package that is not assigned to any user.
+    pub fn remove_package(&mut self, id: i64) -> Result<bool, StoreError> {
+        let assigned: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE package_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if assigned > 0 {
+            return Err(StoreError::PackageInUse(id));
+        }
+        let changed = self
+            .conn
+            .execute("DELETE FROM packages WHERE id = ?1", params![id])?;
+        Ok(changed == 1)
+    }
+
+    /// Read explicit per-user overrides (empty when none are stored).
+    pub fn user_overrides(&self, user_id: i64) -> Result<UserOverrides, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                        max_databases, max_ssh_keys, max_cron_jobs, php
+                   FROM user_overrides WHERE user_id = ?1",
+                params![user_id],
+                |row| {
+                    Ok(UserOverrides {
+                        quota_mb: row.get::<_, Option<i64>>(0)?.map(|v| v as u64),
+                        quota_inodes: row.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                        bandwidth_mb: row.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+                        max_domains: row.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                        max_databases: row.get::<_, Option<i64>>(4)?.map(|v| v as u32),
+                        max_ssh_keys: row.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                        max_cron_jobs: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
+                        php: row.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Store package assignment, effective quota/inodes/PHP and overrides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_user_limits(
+        &mut self,
+        user_id: i64,
+        package_id: Option<i64>,
+        quota_mb: u64,
+        quota_inodes: u64,
+        php: &str,
+        overrides: &UserOverrides,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE users
+                SET package_id = ?1, quota_mb = ?2, quota_inodes = ?3, php = ?4,
+                    updated_at = ?5
+              WHERE id = ?6",
+            params![
+                package_id,
+                quota_mb as i64,
+                quota_inodes as i64,
+                php,
+                now,
+                user_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(user_id));
+        }
+        if overrides.is_empty() {
+            tx.execute(
+                "DELETE FROM user_overrides WHERE user_id = ?1",
+                params![user_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO user_overrides
+                     (user_id, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                      max_databases, max_ssh_keys, max_cron_jobs, php)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                     quota_mb = excluded.quota_mb,
+                     quota_inodes = excluded.quota_inodes,
+                     bandwidth_mb = excluded.bandwidth_mb,
+                     max_domains = excluded.max_domains,
+                     max_databases = excluded.max_databases,
+                     max_ssh_keys = excluded.max_ssh_keys,
+                     max_cron_jobs = excluded.max_cron_jobs,
+                     php = excluded.php",
+                params![
+                    user_id,
+                    overrides.quota_mb.map(|v| v as i64),
+                    overrides.quota_inodes.map(|v| v as i64),
+                    overrides.bandwidth_mb.map(|v| v as i64),
+                    overrides.max_domains.map(i64::from),
+                    overrides.max_databases.map(i64::from),
+                    overrides.max_ssh_keys.map(i64::from),
+                    overrides.max_cron_jobs.map(i64::from),
+                    overrides.php,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Update the optional human-friendly display name.
@@ -517,7 +783,7 @@ impl Store {
         let cutoff = now - retention_days.max(0) * 86_400;
         let mut statement = self.conn.prepare(
             "SELECT id, username, display_name, role, disabled, root, php, state,
-                    quota_mb, quota_inodes, deleted_at, created_at
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id
                FROM users
               WHERE state = 'deleted' AND deleted_at <= ?1
               ORDER BY deleted_at",
@@ -1209,6 +1475,64 @@ impl Store {
         Ok(())
     }
 
+    /// Latest audit entries, newest first.
+    pub fn audit_entries(&self, limit: u32) -> Result<Vec<AuditEntry>, StoreError> {
+        let limit = limit.clamp(1, 1000);
+        let mut statement = self.conn.prepare(
+            "SELECT id, ts, user_id, target_user_id, action, detail
+               FROM audit ORDER BY ts DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![i64::from(limit)], |row| {
+            Ok(AuditEntry {
+                id: row.get(0)?,
+                ts: row.get(1)?,
+                user_id: row.get(2)?,
+                target_user_id: row.get(3)?,
+                action: row.get(4)?,
+                detail: row.get(5)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    /// Count active and deleting databases.
+    pub fn database_counts(&self) -> Result<(i64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN state = 'deleting' THEN 1 ELSE 0 END), 0)
+               FROM databases",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// Count recorded backup metadata rows.
+    pub fn backup_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM database_backups", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Count SSH keys.
+    pub fn key_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM user_keys", [], |row| row.get(0))?)
+    }
+
+    /// Count cron jobs.
+    pub fn cron_job_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM cron_jobs", [], |row| row.get(0))?)
+    }
+
     /// All SSH keys for a user, ordered by id.
     pub fn user_keys(&self, user_id: i64) -> Result<Vec<UserKey>, StoreError> {
         let mut statement = self.conn.prepare(
@@ -1394,6 +1718,23 @@ impl Store {
     }
 }
 
+fn row_to_package(row: &Row<'_>) -> rusqlite::Result<Package> {
+    Ok(Package {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        quota_mb: row.get::<_, i64>(2)? as u64,
+        quota_inodes: row.get::<_, i64>(3)? as u64,
+        bandwidth_mb: row.get::<_, i64>(4)? as u64,
+        max_domains: row.get::<_, i64>(5)? as u32,
+        max_databases: row.get::<_, i64>(6)? as u32,
+        max_ssh_keys: row.get::<_, i64>(7)? as u32,
+        max_cron_jobs: row.get::<_, i64>(8)? as u32,
+        default_php: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
 pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
         id: row.get(0)?,
@@ -1408,6 +1749,7 @@ pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
         quota_inodes: row.get::<_, i64>(9)? as u64,
         deleted_at: row.get(10)?,
         created_at: row.get(11)?,
+        package_id: row.get(12)?,
     })
 }
 

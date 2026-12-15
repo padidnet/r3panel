@@ -418,6 +418,10 @@ accepted in argv:
 ```sh
 sudo r3panel user add siteadmin --role root
 r3panel user add alice --php 8.2 --quota-mb 2048
+r3panel package add starter --quota-mb 2048 --max-domains 2 --default-php 8.2
+r3panel user add blog --package starter
+r3panel user package alice starter
+r3panel user override alice --quota-mb 4096
 r3panel user password alice
 ```
 
@@ -497,12 +501,20 @@ Endpoints:
 | `GET` | `/v1/openapi.json` | OpenAPI 3.0 document; no authentication |
 | `GET` | `/v1/metrics` | root; aggregate username/IP throttle counters (JSON) |
 | `GET` | `/v1/metrics/prometheus` | Prometheus 0.0.4 gauges; aggregate-only, unauthenticated |
+| `GET` | `/v1/status` | root; schema, paths, resource counts and queue state |
+| `GET` | `/v1/audit` | root; latest 100 audit records, newest first |
+| `GET` | `/v1/audit/<limit>` | root; latest `1..1000` audit records |
+| `GET` | `/v1/jobs` | root; pending queue ids and active rename jobs |
+| `GET`/`POST` | `/v1/packages` | root; list/create flat hosting packages |
+| `GET`/`PATCH`/`DELETE` | `/v1/packages/<package-id>` | root; inspect/update/delete an unused package |
+| `POST` | `/v1/users/<id>/package` | root; assign `{package_id}` or clear with `null` |
+| `GET`/`PATCH` | `/v1/users/<id>/limits` | root or self read; root sets/clears overrides (`clear:true` clears all) |
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
 | `POST` | `/v1/auth/password` | `{current_password,new_password}`; keeps this session, revokes the rest |
 | `GET` | `/v1/users` | root; list hosting users |
-| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?}`; `Idempotency-Key` required |
+| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?}`; `Idempotency-Key` required |
 | `GET` | `/v1/users/<id>` | root or self |
 | `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled`, `display_name` |
 | `POST` | `/v1/users/<id>/actions` | root or self `{action:"start"}`/`{action:"stop"}`; `delete` root-only with `confirm:true` |
@@ -560,7 +572,7 @@ absolute limit, at most five per user. Passwords are argon2id; session tokens
 are stored hashed. The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v13).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v14).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -570,7 +582,10 @@ account/home/DB prefix key (`/home/<username>`, `<username>_<suffix>` databases,
 PHP version list from `php_versions`). Schema v12 added optional per-database
 password users with encrypted secret storage/rotation and database backup
 metadata. Schema v13 adds admin-only rename maintenance jobs with backups and
-rollback. Upgrading older RC data requires recreating/migrating accounts.
+rollback. Schema v14 adds flat hosting packages, a nullable `users.package_id`
+and nullable `user_overrides`; effective quota/inode/PHP values stay on the
+user row for helper compatibility. Upgrading older RC data requires
+recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -781,3 +796,54 @@ The helper writes the crontab on `running`, clears it on `stop`/`stopped`, and
 removes it on deletion; jobs are stored in SQLite and re-validated by the helper
 before writing. Long running polling daemons are not supported by this
 shared-hosting model; use cron/webhooks or an external worker.
+
+## 15. Hosting packages
+
+Packages are flat named limit sets. `0` means unlimited for every numeric
+limit. A user has at most one package plus optional per-user overrides for
+quota/inodes, bandwidth, domain/database/key/cron counts and PHP. Effective
+quota, inode and PHP values are materialized on the user row; inherited values
+are refreshed when a package changes and explicit overrides survive. Count
+limits are enforced in the shared control layer, so CLI, API and TUI return the
+same conflict.
+
+```sh
+r3panel package list
+r3panel package add starter --quota-mb 2048 --quota-inodes 100000     --bandwidth-mb 50000 --max-domains 2 --max-databases 2     --max-ssh-keys 2 --max-cron-jobs 2 --default-php 8.2
+r3panel package update starter --quota-mb 3072
+r3panel user add blog --package starter
+r3panel user package blog none
+r3panel user overrides blog
+r3panel user override blog --quota-mb 4096 --php 8.3
+r3panel user override blog --clear-quota-mb
+r3panel user override blog --clear          # drop all overrides
+r3panel package remove starter              # only when no user references it
+```
+
+`bandwidth_mb` is recorded and surfaced as policy metadata but is not yet
+enforced: there is no traffic collector or automatic warn/stop/suspend action.
+Do not present it as an enforced quota until that policy is implemented.
+
+## 16. Terminal UI and system reads
+
+`r3panel tui` is a local operator interface for the same host and state
+directory. It opens SQLite directly and calls the same in-process service
+functions as the CLI; it never shells out to `r3panel` and never uses the HTTP
+API. It requires an interactive terminal and drops from root to the state
+directory owner like other CLI commands. Screens cover dashboard, users,
+packages, domains, databases, SSH keys, cron, audit and queue/rename jobs.
+Users can be started/stopped and assigned packages after a confirmation; every
+mutation is queued and audited exactly like the CLI/API path.
+
+Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `j`/`k` or arrows
+select, `r` reloads, `?` shows help and `q` quits. On the users screen `s`
+starts, `x` stops and `p` opens the package picker.
+
+The same read models are available non-interactively:
+
+```sh
+r3panel status --json
+r3panel audit 50 --json
+r3panel metrics --json          # Prometheus text without --json
+r3panel jobs --json
+```

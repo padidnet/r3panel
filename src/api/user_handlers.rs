@@ -53,6 +53,13 @@ impl App {
                 "role",
                 "php",
                 "quota_mb",
+                "quota_inodes",
+                "bandwidth_mb",
+                "max_domains",
+                "max_databases",
+                "max_ssh_keys",
+                "max_cron_jobs",
+                "package_id",
             ],
         )?;
         self.store
@@ -67,6 +74,14 @@ impl App {
             None => "user".to_string(),
         };
         auth::validate_role(&role).map_err(ApiError::bad)?;
+        let package_id = match body.get("package_id") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(value) => {
+                let value = field_u64_value(value, "package_id")?;
+                Some(i64::try_from(value).map_err(|_| ApiError::bad("`package_id` is too large"))?)
+            }
+        };
+        let explicit_php = body.get("php").is_some();
         let php = match body.get("php") {
             Some(value) => field_str_value(value, "php")?.to_string(),
             None => self
@@ -77,10 +92,40 @@ impl App {
                 .ok_or_else(|| ApiError::bad("no PHP versions are configured"))?,
         };
         hosting::validate_php(&php).map_err(|error| ApiError::bad(error.to_string()))?;
+        let explicit_quota = body.get("quota_mb").is_some();
         let quota_mb = match body.get("quota_mb") {
             Some(value) => field_u64_value(value, "quota_mb")?,
             None => 0,
         };
+        let quota_inodes = match body.get("quota_inodes") {
+            Some(value) => Some(field_u64_value(value, "quota_inodes")?),
+            None => None,
+        };
+        let bandwidth_mb = match body.get("bandwidth_mb") {
+            Some(value) => Some(field_u64_value(value, "bandwidth_mb")?),
+            None => None,
+        };
+        let max_domains = optional_u32(&body, "max_domains")?;
+        let max_databases = optional_u32(&body, "max_databases")?;
+        let max_ssh_keys = optional_u32(&body, "max_ssh_keys")?;
+        let max_cron_jobs = optional_u32(&body, "max_cron_jobs")?;
+        let mut overrides = crate::packages::UserOverrides {
+            quota_inodes,
+            bandwidth_mb,
+            max_domains,
+            max_databases,
+            max_ssh_keys,
+            max_cron_jobs,
+            ..crate::packages::UserOverrides::default()
+        };
+        if package_id.is_some() {
+            if explicit_php {
+                overrides.php = Some(php.clone());
+            }
+            if explicit_quota {
+                overrides.quota_mb = Some(quota_mb);
+            }
+        }
         let hash = auth::hash_password(password).map_err(ApiError::internal)?;
         let created_at = now();
         let user = control::create_user(
@@ -98,6 +143,8 @@ impl App {
             },
             &hash,
             password,
+            package_id,
+            &overrides,
             Some(auth.user.id),
             created_at,
         )

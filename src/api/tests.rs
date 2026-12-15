@@ -1418,10 +1418,636 @@ fn admin_rename_is_root_only_explicit_and_queued_as_maintenance() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
+fn packages_limits_and_overrides_are_root_managed() {
+    let mut fixture = fixture("packages");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+
+    let empty = app.handle(authed("GET", "/v1/packages", &root_cookie, "", None));
+    assert_eq!(empty.status, 200);
+    assert_eq!(value(&empty), json!([]));
+    assert_eq!(
+        app.handle(authed("GET", "/v1/packages", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    for (body, status) in [
+        (r#"{"name":"starter","default_php":"9.9"}"#, 400),
+        (r#"{"name":"Bad","default_php":"8.2"}"#, 400),
+        (r#"{"name":"none","default_php":"8.2"}"#, 400),
+    ] {
+        assert_eq!(
+            app.handle(authed(
+                "POST",
+                "/v1/packages",
+                &root_cookie,
+                &root_csrf,
+                Some(body),
+            ))
+            .status,
+            status,
+            "{body}"
+        );
+    }
+    let created = app.handle(authed(
+        "POST",
+        "/v1/packages",
+        &root_cookie,
+        &root_csrf,
+        Some(
+            r#"{"name":"starter","default_php":"8.2","quota_mb":1024,"quota_inodes":5000,"bandwidth_mb":20000,"max_domains":1,"max_databases":1,"max_ssh_keys":1,"max_cron_jobs":1}"#,
+        ),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let package = value(&created);
+    let package_id = package["id"].as_i64().unwrap();
+    assert_eq!(package["name"], json!("starter"));
+    assert_eq!(package["quota_mb"], json!(1024));
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            "/v1/packages",
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"name":"starter","default_php":"8.2"}"#),
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/packages/{package_id}"),
+            &root_cookie,
+            "",
+            None,
+        ))
+        .status,
+        200
+    );
+
+    let mut create_bob = authed(
+        "POST",
+        "/v1/users",
+        &root_cookie,
+        &root_csrf,
+        Some(
+            &json!({
+                "username": "bob",
+                "password": "bob correct horse battery",
+                "package_id": package_id,
+            })
+            .to_string(),
+        ),
+    );
+    create_bob
+        .headers
+        .push(("idempotency-key".to_string(), "pkg-bob".to_string()));
+    let bob = app.handle(create_bob);
+    assert_eq!(bob.status, 201, "{}", bob.body);
+    let bob_value = value(&bob);
+    let bob_id = bob_value["id"].as_i64().unwrap();
+    assert_eq!(bob_value["package_id"], json!(package_id));
+    assert_eq!(bob_value["quota_mb"], json!(1024));
+    assert_eq!(bob_value["quota_inodes"], json!(5000));
+    assert_eq!(bob_value["php"], json!("8.2"));
+
+    let mut create_carol = authed(
+        "POST",
+        "/v1/users",
+        &root_cookie,
+        &root_csrf,
+        Some(
+            &json!({
+                "username": "carol",
+                "password": "carol correct horse battery",
+                "package_id": package_id,
+                "quota_mb": 777,
+                "quota_inodes": 9000,
+                "max_domains": 2,
+                "php": "8.3",
+            })
+            .to_string(),
+        ),
+    );
+    create_carol
+        .headers
+        .push(("idempotency-key".to_string(), "pkg-carol".to_string()));
+    let carol = app.handle(create_carol);
+    assert_eq!(carol.status, 201, "{}", carol.body);
+    let carol_value = value(&carol);
+    let carol_id = carol_value["id"].as_i64().unwrap();
+    assert_eq!(carol_value["quota_mb"], json!(777));
+    assert_eq!(carol_value["php"], json!("8.3"));
+    let carol_limits = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{carol_id}/limits"),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&carol_limits)["overrides"]["quota_mb"], json!(777));
+    assert_eq!(
+        value(&carol_limits)["overrides"]["quota_inodes"],
+        json!(9000)
+    );
+    assert_eq!(value(&carol_limits)["overrides"]["max_domains"], json!(2));
+    assert_eq!(value(&carol_limits)["effective"]["max_domains"], json!(2));
+    assert_eq!(value(&carol_limits)["overrides"]["php"], json!("8.3"));
+
+    let assigned = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/package", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(&json!({ "package_id": package_id }).to_string()),
+    ));
+    assert_eq!(assigned.status, 200, "{}", assigned.body);
+    assert_eq!(value(&assigned)["package_id"], json!(package_id));
+    assert_eq!(value(&assigned)["quota_mb"], json!(1024));
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/package", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some("{}"),
+        ))
+        .status,
+        400
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/package", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"package_id":9999}"#),
+        ))
+        .status,
+        404
+    );
+
+    let limits = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/limits", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(limits.status, 200, "{}", limits.body);
+    assert_eq!(value(&limits)["package"], json!("starter"));
+    assert_eq!(value(&limits)["effective"]["max_domains"], json!(1));
+    assert_eq!(value(&limits)["overrides"]["quota_mb"], Value::Null);
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/users/{}/limits", alice.id),
+            &alice_cookie,
+            "",
+            None,
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        app.handle(authed(
+            "PATCH",
+            &format!("/v1/users/{}/limits", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"quota_mb":2048,"php":"8.3"}"#),
+        ))
+        .status,
+        200
+    );
+    let patched = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/limits", alice.id),
+        &root_cookie,
+        "",
+        None,
+    ));
+    let patched_value = value(&patched);
+    assert_eq!(patched_value["overrides"]["quota_mb"], json!(2048));
+    assert_eq!(patched_value["overrides"]["php"], json!("8.3"));
+    assert_eq!(patched_value["effective"]["quota_mb"], json!(2048));
+    assert_eq!(patched_value["effective"]["quota_inodes"], json!(5000));
+    assert_eq!(patched_value["effective"]["php"], json!("8.3"));
+    assert_eq!(
+        app.handle(authed(
+            "PATCH",
+            &format!("/v1/users/{}/limits", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"php":"9.9"}"#),
+        ))
+        .status,
+        400
+    );
+    assert_eq!(
+        app.handle(authed(
+            "PATCH",
+            &format!("/v1/users/{}/limits", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some("{}"),
+        ))
+        .status,
+        400
+    );
+
+    let updated = app.handle(authed(
+        "PATCH",
+        &format!("/v1/packages/{package_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"quota_mb":4096,"default_php":"8.4"}"#),
+    ));
+    assert_eq!(updated.status, 200, "{}", updated.body);
+    assert_eq!(value(&updated)["quota_mb"], json!(4096));
+    let bob_user = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{bob_id}"),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&bob_user)["quota_mb"], json!(4096));
+    assert_eq!(value(&bob_user)["php"], json!("8.4"));
+    let kept = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/limits", alice.id),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&kept)["effective"]["quota_mb"], json!(2048));
+    assert_eq!(value(&kept)["effective"]["php"], json!("8.3"));
+    let carol_kept = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{carol_id}/limits"),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&carol_kept)["effective"]["quota_mb"], json!(777));
+    assert_eq!(value(&carol_kept)["effective"]["php"], json!("8.3"));
+    assert_eq!(
+        app.handle(authed(
+            "PATCH",
+            &format!("/v1/packages/{package_id}"),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"default_php":"9.9"}"#),
+        ))
+        .status,
+        400
+    );
+
+    let key_body =
+        |name: &str| json!({ "name": name, "public_key": test_key_line(name) }).to_string();
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/keys", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(&key_body("first")),
+        ))
+        .status,
+        201
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/keys", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(&key_body("second")),
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/databases", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"name":"one"}"#),
+        ))
+        .status,
+        201
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/databases", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"name":"two"}"#),
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/cron", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"schedule":"*/5 * * * *","command":"echo one"}"#),
+        ))
+        .status,
+        201
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/cron", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"schedule":"*/5 * * * *","command":"echo two"}"#),
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/domains", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"host":"one.example.com"}"#),
+        ))
+        .status,
+        201
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/domains", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"host":"two.example.com"}"#),
+        ))
+        .status,
+        409
+    );
+
+    let raised = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/limits", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"max_domains":2}"#),
+    ));
+    assert_eq!(raised.status, 200, "{}", raised.body);
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/domains", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"host":"two.example.com"}"#),
+        ))
+        .status,
+        201
+    );
+    // Retrying an identical binding is idempotent even at the package limit.
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/domains", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"host":"two.example.com"}"#),
+        ))
+        .status,
+        201
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/domains", alice.id),
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"host":"three.example.com"}"#),
+        ))
+        .status,
+        409
+    );
+    let cleared_one = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/limits", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"quota_mb":null}"#),
+    ));
+    assert_eq!(value(&cleared_one)["overrides"]["quota_mb"], Value::Null);
+    assert_eq!(value(&cleared_one)["effective"]["quota_mb"], json!(4096));
+    let cleared = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/limits", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"clear":true}"#),
+    ));
+    let cleared_value = value(&cleared);
+    assert_eq!(cleared_value["overrides"]["php"], Value::Null);
+    assert_eq!(cleared_value["overrides"]["max_domains"], Value::Null);
+    assert_eq!(cleared_value["effective"]["php"], json!("8.4"));
+    assert_eq!(cleared_value["effective"]["max_domains"], json!(1));
+
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!("/v1/packages/{package_id}"),
+            &root_cookie,
+            &root_csrf,
+            None,
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{carol_id}/package"),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"package_id":null}"#),
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{bob_id}/package"),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"package_id":null}"#),
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/package", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"package_id":null}"#),
+        ))
+        .status,
+        200
+    );
+    let removed = app.handle(authed(
+        "DELETE",
+        &format!("/v1/packages/{package_id}"),
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(removed.status, 200, "{}", removed.body);
+    assert_eq!(value(&removed)["removed"], json!(true));
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/packages/{package_id}"),
+            &root_cookie,
+            "",
+            None,
+        ))
+        .status,
+        404
+    );
+    assert_eq!(
+        app.handle(authed(
+            "DELETE",
+            &format!("/v1/packages/{package_id}"),
+            &root_cookie,
+            &root_csrf,
+            None,
+        ))
+        .status,
+        404
+    );
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn system_status_audit_and_jobs_are_root_only() {
+    let mut fixture = fixture("system");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, _) = login(app, "alice", "correct horse battery");
+
+    assert_eq!(app.handle(request("GET", "/v1/status", None)).status, 401);
+    assert_eq!(
+        app.handle(authed("GET", "/v1/status", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
+    assert_eq!(status.status, 200, "{}", status.body);
+    let status_value = value(&status);
+    assert_eq!(status_value["schema_version"], json!(14));
+    assert_eq!(status_value["users_total"], json!(2));
+    assert_eq!(status_value["users_stopped"], json!(2));
+    assert_eq!(status_value["packages"], json!(0));
+    assert_eq!(status_value["queue_pending"], json!([]));
+    assert!(status_value["secrets_key_ready"].is_boolean());
+
+    let package = app.handle(authed(
+        "POST",
+        "/v1/packages",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"name":"starter","default_php":"8.2"}"#),
+    ));
+    assert_eq!(package.status, 201, "{}", package.body);
+    let rename = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/rename", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"new_username":"alice2","confirm":true}"#),
+    ));
+    assert_eq!(rename.status, 202, "{}", rename.body);
+    crate::queue::enqueue(&app.config.run_dir, alice.id).unwrap();
+
+    assert_eq!(
+        app.handle(authed("GET", "/v1/jobs", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    let jobs = app.handle(authed("GET", "/v1/jobs", &root_cookie, "", None));
+    assert_eq!(jobs.status, 200, "{}", jobs.body);
+    let jobs_value = value(&jobs);
+    assert_eq!(jobs_value["queue_pending"], json!([alice.id]));
+    assert_eq!(
+        jobs_value["active_rename_jobs"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        jobs_value["active_rename_jobs"][0]["user_id"],
+        json!(alice.id)
+    );
+    assert_eq!(
+        jobs_value["active_rename_jobs"][0]["status"],
+        json!("pending")
+    );
+
+    let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
+    let status_value = value(&status);
+    assert_eq!(status_value["packages"], json!(1));
+    assert_eq!(status_value["queue_pending"], json!([alice.id]));
+    assert_eq!(status_value["active_rename_jobs"], json!(1));
+
+    assert_eq!(
+        app.handle(authed("GET", "/v1/audit", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    let audit = app.handle(authed("GET", "/v1/audit", &root_cookie, "", None));
+    assert_eq!(audit.status, 200, "{}", audit.body);
+    let entries = value(&audit);
+    let actions: Vec<&str> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["action"].as_str().unwrap())
+        .collect();
+    assert!(actions.contains(&"package.create"), "{actions:?}");
+    assert!(actions.contains(&"user.rename.request"), "{actions:?}");
+    let limited = app.handle(authed("GET", "/v1/audit/1", &root_cookie, "", None));
+    assert_eq!(limited.status, 200);
+    assert_eq!(value(&limited).as_array().unwrap().len(), 1);
+    for bad in ["/v1/audit/0", "/v1/audit/1001", "/v1/audit/nope"] {
+        assert_eq!(
+            app.handle(authed("GET", bad, &root_cookie, "", None))
+                .status,
+            400,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(14));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -1433,7 +2059,15 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/files/authorize",
         "/v1/metrics",
         "/v1/metrics/prometheus",
+        "/v1/status",
+        "/v1/audit",
+        "/v1/audit/{limit}",
+        "/v1/jobs",
+        "/v1/packages",
+        "/v1/packages/{package_id}",
         "/v1/users",
+        "/v1/users/{user_id}/package",
+        "/v1/users/{user_id}/limits",
         "/v1/users/{user_id}",
         "/v1/users/{user_id}/actions",
         "/v1/users/{user_id}/rename",

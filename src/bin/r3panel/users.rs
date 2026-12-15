@@ -10,15 +10,19 @@ use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
+use r3panel::packages::UserOverrides;
 use r3panel::{auth, config, control, hosting, present, store};
 use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
 use serde_json::json;
 
-const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--display-name LABEL] | \
+const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
-user display-name <username> <label>";
+user display-name <username> <label> | \
+user package <username|id> <package|none> | user overrides <username|id> | \
+user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
+user override <username|id> --clear-<field> | user help";
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
@@ -46,6 +50,9 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("rename") => rename(&config, &mut store, args),
         Some("rename-status") => rename_status(&store, args),
         Some("display-name") => display_name(&mut store, args),
+        Some("package") => user_package(&config, &mut store, args),
+        Some("overrides") => user_overrides(&store, args),
+        Some("override") => user_override(&config, &mut store, args),
         _ => Err(USAGE.into()),
     }
 }
@@ -58,12 +65,20 @@ fn add(
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let mut role = "user".to_string();
     let mut display_name = String::new();
-    let mut php = config
+    let mut package_name: Option<String> = None;
+    let mut explicit_quota: Option<u64> = None;
+    let mut explicit_php: Option<String> = None;
+    let mut quota_inodes: Option<u64> = None;
+    let mut bandwidth_mb: Option<u64> = None;
+    let mut max_domains: Option<u32> = None;
+    let mut max_databases: Option<u32> = None;
+    let mut max_ssh_keys: Option<u32> = None;
+    let mut max_cron_jobs: Option<u32> = None;
+    let default_php = config
         .php_versions
         .first()
         .cloned()
         .ok_or("no PHP versions are configured")?;
-    let mut quota_mb = 0u64;
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
@@ -72,11 +87,39 @@ fn add(
                 index += 2;
             }
             "--php" => {
-                php = required(args, index + 1, "--php value")?.to_string();
+                explicit_php = Some(required(args, index + 1, "--php value")?.to_string());
                 index += 2;
             }
             "--quota-mb" => {
-                quota_mb = required(args, index + 1, "--quota-mb value")?.parse()?;
+                explicit_quota = Some(required(args, index + 1, "--quota-mb value")?.parse()?);
+                index += 2;
+            }
+            "--quota-inodes" => {
+                quota_inodes = Some(required(args, index + 1, "--quota-inodes value")?.parse()?);
+                index += 2;
+            }
+            "--bandwidth-mb" => {
+                bandwidth_mb = Some(required(args, index + 1, "--bandwidth-mb value")?.parse()?);
+                index += 2;
+            }
+            "--max-domains" => {
+                max_domains = Some(required(args, index + 1, "--max-domains value")?.parse()?);
+                index += 2;
+            }
+            "--max-databases" => {
+                max_databases = Some(required(args, index + 1, "--max-databases value")?.parse()?);
+                index += 2;
+            }
+            "--max-ssh-keys" => {
+                max_ssh_keys = Some(required(args, index + 1, "--max-ssh-keys value")?.parse()?);
+                index += 2;
+            }
+            "--max-cron-jobs" => {
+                max_cron_jobs = Some(required(args, index + 1, "--max-cron-jobs value")?.parse()?);
+                index += 2;
+            }
+            "--package" => {
+                package_name = Some(required(args, index + 1, "--package value")?.to_string());
                 index += 2;
             }
             "--display-name" | "--comment" => {
@@ -88,8 +131,43 @@ fn add(
         }
     }
     auth::validate_role(&role)?;
-    hosting::validate_php(&php)?;
     hosting::validate_display_name(&display_name)?;
+    let package_id = match &package_name {
+        Some(name) => Some(super::resolve_package(store, name)?),
+        None => None,
+    };
+    let package = match package_id {
+        Some(id) => store.package_by_id(id)?,
+        None => None,
+    };
+    let php = match (&explicit_php, &package) {
+        (Some(php), _) => php.clone(),
+        (None, Some(package)) => package.default_php.clone(),
+        (None, None) => default_php,
+    };
+    hosting::validate_php(&php)?;
+    let mut overrides = UserOverrides {
+        quota_inodes,
+        bandwidth_mb,
+        max_domains,
+        max_databases,
+        max_ssh_keys,
+        max_cron_jobs,
+        ..UserOverrides::default()
+    };
+    if package_id.is_some() {
+        if let Some(php) = explicit_php {
+            overrides.php = Some(php);
+        }
+        if let Some(quota) = explicit_quota {
+            overrides.quota_mb = Some(quota);
+        }
+    }
+    let quota_mb = if package_id.is_some() {
+        0
+    } else {
+        explicit_quota.unwrap_or(0)
+    };
     let password = read_password()?;
     let hash = auth::hash_password(&password)?;
     let user = control::create_user(
@@ -104,6 +182,8 @@ fn add(
         },
         &hash,
         &password,
+        package_id,
+        &overrides,
         None,
         super::now()?,
     )?;
@@ -248,6 +328,123 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
         println!("user {} display_name={}", user.username, user.display_name);
     }
     Ok(())
+}
+
+fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), Box<dyn Error>> {
+    if super::json_flag(args) {
+        super::print_json(present::user_limits(view));
+    } else {
+        let package = view
+            .package
+            .as_ref()
+            .map(|package| package.name.as_str())
+            .unwrap_or("none");
+        println!("package {package}");
+        println!(
+            "effective quota_mb={} quota_inodes={} bandwidth_mb={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+            view.effective.quota_mb,
+            view.effective.quota_inodes,
+            view.effective.bandwidth_mb,
+            view.effective.max_domains,
+            view.effective.max_databases,
+            view.effective.max_ssh_keys,
+            view.effective.max_cron_jobs,
+            view.effective.php
+        );
+        let o = &view.overrides;
+        println!(
+            "overrides quota_mb={:?} quota_inodes={:?} bandwidth_mb={:?} max_domains={:?} max_databases={:?} max_ssh_keys={:?} max_cron_jobs={:?} php={:?}",
+            o.quota_mb,
+            o.quota_inodes,
+            o.bandwidth_mb,
+            o.max_domains,
+            o.max_databases,
+            o.max_ssh_keys,
+            o.max_cron_jobs,
+            o.php
+        );
+    }
+    Ok(())
+}
+
+fn user_package(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    let requested = required(args, 2, "package or `none`")?;
+    let package_id = if requested == "none" {
+        None
+    } else {
+        Some(super::resolve_package(store, requested)?)
+    };
+    control::set_user_package(store, config, id, package_id, None, super::now()?)?;
+    let view = control::user_limits(store, id)?;
+    output_limits(args, &view)
+}
+
+fn user_overrides(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    let view = control::user_limits(store, id)?;
+    output_limits(args, &view)
+}
+
+fn user_override(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    let mut patch = control::OverridePatch::default();
+    let mut clear_all = false;
+    let mut index = 2;
+    let mut changed = false;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        if flag == "--clear" {
+            clear_all = true;
+            changed = true;
+            index += 1;
+            continue;
+        }
+        if flag == "--json" {
+            index += 1;
+            continue;
+        }
+        let value = || -> Result<&str, Box<dyn Error>> {
+            args.get(index + 1)
+                .map(String::as_str)
+                .ok_or_else(|| format!("{flag} needs a value").into())
+        };
+        match flag {
+            "--quota-mb" => patch.quota_mb = Some(Some(value()?.parse()?)),
+            "--quota-inodes" => patch.quota_inodes = Some(Some(value()?.parse()?)),
+            "--bandwidth-mb" => patch.bandwidth_mb = Some(Some(value()?.parse()?)),
+            "--max-domains" => patch.max_domains = Some(Some(value()?.parse()?)),
+            "--max-databases" => patch.max_databases = Some(Some(value()?.parse()?)),
+            "--max-ssh-keys" => patch.max_ssh_keys = Some(Some(value()?.parse()?)),
+            "--max-cron-jobs" => patch.max_cron_jobs = Some(Some(value()?.parse()?)),
+            "--php" => patch.php = Some(Some(value()?.to_string())),
+            "--clear-quota-mb" => patch.quota_mb = Some(None),
+            "--clear-quota-inodes" => patch.quota_inodes = Some(None),
+            "--clear-bandwidth-mb" => patch.bandwidth_mb = Some(None),
+            "--clear-max-domains" => patch.max_domains = Some(None),
+            "--clear-max-databases" => patch.max_databases = Some(None),
+            "--clear-max-ssh-keys" => patch.max_ssh_keys = Some(None),
+            "--clear-max-cron-jobs" => patch.max_cron_jobs = Some(None),
+            "--clear-php" => patch.php = Some(None),
+            other => return Err(format!("unknown override option `{other}`").into()),
+        }
+        changed = true;
+        index += if flag.starts_with("--clear-") { 1 } else { 2 };
+    }
+    if !changed {
+        return Err("user override needs at least one option".into());
+    }
+    control::update_user_overrides(store, config, id, &patch, clear_all, None, super::now()?)?;
+    let view = control::user_limits(store, id)?;
+    output_limits(args, &view)
 }
 
 fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, Box<dyn Error>> {

@@ -437,3 +437,36 @@ fn resolve_user_accepts_username_or_id() {
     assert!(resolve_user(&store, "19999").is_err());
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn resolve_package_accepts_name_or_id() {
+    let root = std::env::temp_dir().join(format!("r3panel-resolve-pkg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let mut store = store::Store::open(&root.join("state.db")).unwrap();
+    store.migrate().unwrap();
+    let package = store
+        .add_package(
+            &packages::PackageFields {
+                name: "starter".to_string(),
+                quota_mb: 512,
+                quota_inodes: 0,
+                bandwidth_mb: 0,
+                max_domains: 1,
+                max_databases: 1,
+                max_ssh_keys: 1,
+                max_cron_jobs: 1,
+                default_php: "8.2".to_string(),
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(resolve_package(&store, "starter").unwrap(), package.id);
+    assert_eq!(
+        resolve_package(&store, &package.id.to_string()).unwrap(),
+        package.id
+    );
+    assert!(resolve_package(&store, "missing").is_err());
+    assert!(resolve_package(&store, "9999").is_err());
+    let _ = fs::remove_dir_all(&root);
+}

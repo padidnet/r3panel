@@ -1,0 +1,1100 @@
+//! Terminal rendering for the pure TUI state.
+
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::Frame;
+
+use super::model::{
+    ConfirmAction, CronRow, DatabaseRow, KeyRow, Message, Modal, Screen, TuiState, SCREENS,
+};
+use crate::domains;
+
+/// Render one complete frame.
+pub fn render(frame: &mut Frame, state: &TuiState) {
+    let area = frame.area();
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(2),
+        ])
+        .split(area);
+    render_header(frame, chunks[0], state);
+    render_tabs(frame, chunks[1], state);
+    render_body(frame, chunks[2], state);
+    render_footer(frame, chunks[3], state);
+    if let Some(modal) = &state.modal {
+        render_modal(frame, area, state, modal);
+    }
+}
+
+fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let version = if state.data.status.version.is_empty() {
+        env!("CARGO_PKG_VERSION")
+    } else {
+        state.data.status.version.as_str()
+    };
+    let line = Line::from(vec![
+        Span::styled(
+            format!(" r3panel {version} "),
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            state.screen.title().to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("   schema v{}", state.data.status.schema_version)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_tabs(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let mut spans = Vec::new();
+    for (index, screen) in SCREENS.iter().enumerate() {
+        let style = if *screen == state.screen {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        spans.push(Span::styled(
+            format!(" {}:{} ", index + 1, screen.title()),
+            style,
+        ));
+        spans.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_body(frame: &mut Frame, area: Rect, state: &TuiState) {
+    match state.screen {
+        Screen::Dashboard => render_dashboard(frame, area, state),
+        Screen::Users => render_users(frame, area, state),
+        Screen::Packages => render_packages(frame, area, state),
+        Screen::Domains => render_domains(frame, area, state),
+        Screen::Databases => render_databases(frame, area, state),
+        Screen::Keys => render_keys(frame, area, state),
+        Screen::Cron => render_cron(frame, area, state),
+        Screen::Audit => render_audit(frame, area, state),
+        Screen::Jobs => render_jobs(frame, area, state),
+    }
+}
+
+fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let status = &state.data.status;
+    let line = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<16}"), Style::default().fg(Color::Yellow)),
+            Span::raw(value),
+        ])
+    };
+    let lines = vec![
+        section("Panel"),
+        line(
+            "version",
+            format!("{} (schema v{})", status.version, status.schema_version),
+        ),
+        line("state_dir", status.state_dir.clone()),
+        line("user_root", status.user_root.clone()),
+        line("run_dir", status.run_dir.clone()),
+        line(
+            "secrets key",
+            if status.secrets_key_ready {
+                "ready".to_string()
+            } else {
+                "missing".to_string()
+            },
+        ),
+        Line::from(""),
+        section("Hosting"),
+        line(
+            "users",
+            format!(
+                "{} total / {} running / {} stopped / {} error / {} disabled / {} root",
+                status.users_total,
+                status.users_running,
+                status.users_stopped,
+                status.users_error,
+                status.users_disabled,
+                status.users_root
+            ),
+        ),
+        line("packages", status.packages.to_string()),
+        line(
+            "domains",
+            format!(
+                "{} total / {} verified / {} pending / {} failing",
+                status.domains_total,
+                status.domains_verified,
+                status.domains_pending,
+                status.domains_failing
+            ),
+        ),
+        line(
+            "databases",
+            format!(
+                "{} active / {} deleting / {} backups",
+                status.databases_active, status.databases_deleting, status.database_backups
+            ),
+        ),
+        line("ssh keys", status.ssh_keys.to_string()),
+        line("cron jobs", status.cron_jobs.to_string()),
+        Line::from(""),
+        section("Work queue"),
+        line("queue pending", format!("{:?}", status.queue_pending)),
+        line("rename jobs", status.active_rename_jobs.to_string()),
+    ];
+    let paragraph = Paragraph::new(lines)
+        .block(panel("Overview"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, area);
+}
+
+fn section(title: &str) -> Line<'static> {
+    Line::from(Span::styled(
+        title.to_string(),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+    ))
+}
+
+fn field(label: &str, value: impl Into<String>) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{label:<14}"), Style::default().fg(Color::Yellow)),
+        Span::raw(value.into()),
+    ])
+}
+
+fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .users
+        .iter()
+        .map(|user| {
+            vec![
+                user.id.to_string(),
+                user.username.clone(),
+                user.role.clone(),
+                user.state.clone(),
+                if user.disabled { "yes" } else { "no" }.to_string(),
+                state.data.package_name(user.package_id),
+                format!("{} / {}", user.quota_mb, user.quota_inodes),
+                user.php.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .users
+        .get(state.selected())
+        .map(|user| {
+            vec![
+                field("id", user.id.to_string()),
+                field("username", user.username.clone()),
+                field(
+                    "display_name",
+                    if user.display_name.is_empty() {
+                        "-".to_string()
+                    } else {
+                        user.display_name.clone()
+                    },
+                ),
+                field("role", user.role.clone()),
+                field("state", user.state.clone()),
+                field("disabled", if user.disabled { "yes" } else { "no" }),
+                field("root", user.root.clone()),
+                field("php", user.php.clone()),
+                field("quota_mb", user.quota_mb.to_string()),
+                field("quota_inodes", user.quota_inodes.to_string()),
+                field("package", state.data.package_name(user.package_id)),
+                field("unix user", crate::names::unix_user(&user.username)),
+                field("created_at", user.created_at.to_string()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Users",
+        &[
+            "ID",
+            "Username",
+            "Role",
+            "State",
+            "Off",
+            "Package",
+            "Quota/Inodes",
+            "PHP",
+        ],
+        &[
+            Constraint::Length(6),
+            Constraint::Length(14),
+            Constraint::Length(5),
+            Constraint::Length(9),
+            Constraint::Length(4),
+            Constraint::Length(10),
+            Constraint::Length(14),
+            Constraint::Length(4),
+        ],
+        rows,
+        state.selected(),
+        "User details",
+        detail,
+    );
+}
+
+fn render_packages(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .packages
+        .iter()
+        .map(|package| {
+            vec![
+                package.id.to_string(),
+                package.name.clone(),
+                package.quota_mb.to_string(),
+                package.quota_inodes.to_string(),
+                package.bandwidth_mb.to_string(),
+                package.max_domains.to_string(),
+                package.max_databases.to_string(),
+                package.max_ssh_keys.to_string(),
+                package.max_cron_jobs.to_string(),
+                package.default_php.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .packages
+        .get(state.selected())
+        .map(|package| {
+            vec![
+                field("id", package.id.to_string()),
+                field("name", package.name.clone()),
+                field("quota_mb", package.quota_mb.to_string()),
+                field("quota_inodes", package.quota_inodes.to_string()),
+                field(
+                    "bandwidth_mb",
+                    format!("{} (metadata)", package.bandwidth_mb),
+                ),
+                field("max_domains", package.max_domains.to_string()),
+                field("max_databases", package.max_databases.to_string()),
+                field("max_ssh_keys", package.max_ssh_keys.to_string()),
+                field("max_cron_jobs", package.max_cron_jobs.to_string()),
+                field("default_php", package.default_php.clone()),
+                field("created_at", package.created_at.to_string()),
+                field("updated_at", package.updated_at.to_string()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Packages",
+        &[
+            "ID", "Name", "QuotaMiB", "Inodes", "BandMB", "Dom", "DB", "Keys", "Cron", "PHP",
+        ],
+        &[
+            Constraint::Length(4),
+            Constraint::Length(12),
+            Constraint::Length(8),
+            Constraint::Length(8),
+            Constraint::Length(7),
+            Constraint::Length(5),
+            Constraint::Length(5),
+            Constraint::Length(5),
+            Constraint::Length(5),
+            Constraint::Length(5),
+        ],
+        rows,
+        state.selected(),
+        "Package details",
+        detail,
+    );
+}
+
+fn render_domains(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .domains
+        .iter()
+        .map(|domain| {
+            vec![
+                domain.host.clone(),
+                state.data.username(domain.user_id),
+                domain.web_path.clone(),
+                domain.php.clone(),
+                domain.status.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .domains
+        .get(state.selected())
+        .map(|domain| {
+            vec![
+                field("host", domain.host.clone()),
+                field("user", state.data.username(domain.user_id)),
+                field("web_path", domain.web_path.clone()),
+                field("php", domain.php.clone()),
+                field("status", domain.status.clone()),
+                field("verified_at", option_i64(domain.verified_at)),
+                field("checked_at", option_i64(domain.checked_at)),
+                field("failed_at", option_i64(domain.failed_at)),
+                field("txt name", domains::verification_name(&domain.host)),
+                field("txt value", format!("r3panel-verify={}", domain.token)),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Domains",
+        &["Host", "User", "Web path", "PHP", "Status"],
+        &[
+            Constraint::Length(28),
+            Constraint::Length(12),
+            Constraint::Length(24),
+            Constraint::Length(5),
+            Constraint::Length(10),
+        ],
+        rows,
+        state.selected(),
+        "Domain details",
+        detail,
+    );
+}
+
+fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .databases
+        .iter()
+        .map(|row: &DatabaseRow| {
+            vec![
+                row.username.clone(),
+                row.database.name.clone(),
+                row.database.state.clone(),
+                if row.database.password_user {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .to_string(),
+                row.database.password_version.to_string(),
+                row.database.id.to_string(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .databases
+        .get(state.selected())
+        .map(|row| {
+            let database = &row.database;
+            vec![
+                field("id", database.id.to_string()),
+                field("user", row.username.clone()),
+                field("name", database.name.clone()),
+                field("state", database.state.clone()),
+                field(
+                    "password_user",
+                    if database.password_user { "yes" } else { "no" },
+                ),
+                field("password_version", database.password_version.to_string()),
+                field("rotated_at", option_i64(database.password_rotated_at)),
+                field("created_at", database.created_at.to_string()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Databases",
+        &["User", "Database", "State", "Pwd", "Ver", "ID"],
+        &[
+            Constraint::Length(12),
+            Constraint::Length(28),
+            Constraint::Length(10),
+            Constraint::Length(4),
+            Constraint::Length(4),
+            Constraint::Length(6),
+        ],
+        rows,
+        state.selected(),
+        "Database details",
+        detail,
+    );
+}
+
+fn render_keys(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .keys
+        .iter()
+        .map(|row: &KeyRow| {
+            vec![
+                row.username.clone(),
+                row.key.id.to_string(),
+                row.key.name.clone(),
+                row.key.fingerprint.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .keys
+        .get(state.selected())
+        .map(|row| {
+            vec![
+                field("id", row.key.id.to_string()),
+                field("user", row.username.clone()),
+                field("name", row.key.name.clone()),
+                field("fingerprint", row.key.fingerprint.clone()),
+                field("created_at", row.key.created_at.to_string()),
+                field("public_key", row.key.public_key.clone()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "SSH keys",
+        &["User", "ID", "Name", "Fingerprint"],
+        &[
+            Constraint::Length(12),
+            Constraint::Length(5),
+            Constraint::Length(16),
+            Constraint::Min(20),
+        ],
+        rows,
+        state.selected(),
+        "Key details",
+        detail,
+    );
+}
+
+fn render_cron(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .cron
+        .iter()
+        .map(|row: &CronRow| {
+            vec![
+                row.username.clone(),
+                row.job.id.to_string(),
+                row.job.schedule.clone(),
+                if row.job.enabled { "yes" } else { "no" }.to_string(),
+                row.job.command.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .cron
+        .get(state.selected())
+        .map(|row| {
+            let job = &row.job;
+            vec![
+                field("id", job.id.to_string()),
+                field("user", row.username.clone()),
+                field("schedule", job.schedule.clone()),
+                field("command", job.command.clone()),
+                field("enabled", if job.enabled { "yes" } else { "no" }),
+                field("timeout_s", job.timeout_seconds.to_string()),
+                field("memory_mb", job.memory_mb.to_string()),
+                field("log_file", format!("logs/cron/{}.log", job.id)),
+                field("created_at", job.created_at.to_string()),
+                field("updated_at", job.updated_at.to_string()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Cron jobs",
+        &["User", "ID", "Schedule", "On", "Command"],
+        &[
+            Constraint::Length(12),
+            Constraint::Length(5),
+            Constraint::Length(15),
+            Constraint::Length(3),
+            Constraint::Min(24),
+        ],
+        rows,
+        state.selected(),
+        "Cron details",
+        detail,
+    );
+}
+
+fn render_audit(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .audit
+        .iter()
+        .map(|entry| {
+            vec![
+                entry.id.to_string(),
+                entry.ts.to_string(),
+                option_i64(entry.user_id),
+                option_i64(entry.target_user_id),
+                entry.action.clone(),
+                entry.detail.clone(),
+            ]
+        })
+        .collect();
+    let detail = state
+        .data
+        .audit
+        .get(state.selected())
+        .map(|entry| {
+            vec![
+                field("id", entry.id.to_string()),
+                field("ts", entry.ts.to_string()),
+                field("actor", option_i64(entry.user_id)),
+                field("target", option_i64(entry.target_user_id)),
+                field("action", entry.action.clone()),
+                field("detail", entry.detail.clone()),
+            ]
+        })
+        .unwrap_or_default();
+    render_list(
+        frame,
+        area,
+        "Audit",
+        &["ID", "TS", "Actor", "Target", "Action", "Detail"],
+        &[
+            Constraint::Length(5),
+            Constraint::Length(10),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(20),
+            Constraint::Min(16),
+        ],
+        rows,
+        state.selected(),
+        "Audit details",
+        detail,
+    );
+}
+
+fn render_jobs(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let rows: Vec<Vec<String>> = state
+        .data
+        .jobs
+        .active_rename_jobs
+        .iter()
+        .map(|job| {
+            vec![
+                job.id.to_string(),
+                job.user_id.to_string(),
+                job.old_username.clone(),
+                job.new_username.clone(),
+                job.status.clone(),
+                job.stage.clone(),
+            ]
+        })
+        .collect();
+    let mut detail = vec![
+        field(
+            "queue_pending",
+            format!("{:?}", state.data.jobs.queue_pending),
+        ),
+        Line::from(""),
+    ];
+    if let Some(job) = state.data.jobs.active_rename_jobs.get(state.selected()) {
+        detail.extend([
+            field("id", job.id.to_string()),
+            field("user_id", job.user_id.to_string()),
+            field("old_username", job.old_username.clone()),
+            field("new_username", job.new_username.clone()),
+            field("status", job.status.clone()),
+            field("stage", job.stage.clone()),
+            field("backup_dir", job.backup_dir.clone()),
+            field("error", job.error.clone()),
+        ]);
+    } else {
+        detail.push(Line::from("No active rename jobs."));
+    }
+    render_list(
+        frame,
+        area,
+        "Active rename jobs",
+        &["ID", "User", "Old", "New", "Status", "Stage"],
+        &[
+            Constraint::Length(5),
+            Constraint::Length(6),
+            Constraint::Length(14),
+            Constraint::Length(14),
+            Constraint::Length(10),
+            Constraint::Min(12),
+        ],
+        rows,
+        state.selected(),
+        "Jobs details",
+        detail,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_list(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    headers: &[&str],
+    widths: &[Constraint],
+    rows: Vec<Vec<String>>,
+    selected: usize,
+    detail_title: &str,
+    detail: Vec<Line<'static>>,
+) {
+    let chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(67), Constraint::Percentage(33)])
+        .split(area);
+    let has_rows = !rows.is_empty();
+    if has_rows {
+        let table_rows: Vec<Row> = rows
+            .into_iter()
+            .map(|cells| Row::new(cells.into_iter().map(Cell::from).collect::<Vec<_>>()))
+            .collect();
+        let table = Table::new(table_rows, widths.to_vec())
+            .header(
+                Row::new(
+                    headers
+                        .iter()
+                        .map(|header| Cell::from((*header).to_string()))
+                        .collect::<Vec<_>>(),
+                )
+                .style(
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            )
+            .block(panel(title))
+            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        let mut table_state = TableState::default();
+        table_state.select(Some(selected));
+        frame.render_stateful_widget(table, chunks[0], &mut table_state);
+    } else {
+        let empty = Paragraph::new(Line::from("(empty)"))
+            .style(Style::default().fg(Color::DarkGray))
+            .block(panel(title));
+        frame.render_widget(empty, chunks[0]);
+    }
+    let detail_view = Paragraph::new(detail)
+        .block(panel(detail_title))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(detail_view, chunks[1]);
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let hints = if state.screen == Screen::Users {
+        "Tab/←→ screen  ↑↓/jk select  r refresh  s start  x stop  p package  ? help  q quit"
+    } else {
+        "Tab/←→ screen  ↑↓/jk select  1-9 jump  r refresh  ? help  q quit"
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        hints,
+        Style::default().fg(Color::DarkGray),
+    ))];
+    if let Some(message) = &state.message {
+        lines.push(message_line(message));
+    } else {
+        lines.push(Line::from(""));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn message_line(message: &Message) -> Line<'static> {
+    if message.error {
+        Line::from(Span::styled(
+            message.text.clone(),
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        Line::from(Span::styled(
+            message.text.clone(),
+            Style::default().fg(Color::Green),
+        ))
+    }
+}
+
+fn render_modal(frame: &mut Frame, area: Rect, state: &TuiState, modal: &Modal) {
+    match modal {
+        Modal::Help => render_help(frame, area),
+        Modal::Confirm { action } => render_confirm(frame, area, action),
+        Modal::PackagePicker {
+            username, selected, ..
+        } => render_package_picker(frame, area, state, username, *selected),
+    }
+}
+
+fn render_help(frame: &mut Frame, area: Rect) {
+    let popup = centered(area, 72, 18);
+    frame.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from(Span::styled("Navigation", Style::default().fg(Color::Cyan))),
+        Line::from("  Tab / Right / Left / BackTab  switch screens"),
+        Line::from("  1-9                           jump to a screen"),
+        Line::from("  Up / Down / j / k             select a row"),
+        Line::from("  Home / End / g / G            first / last row"),
+        Line::from("  r                             reload panel state"),
+        Line::from("  ? / Esc / Enter               close this help"),
+        Line::from("  q / Ctrl-C                    quit"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Users screen",
+            Style::default().fg(Color::Cyan),
+        )),
+        Line::from("  s                             start selected user (confirm)"),
+        Line::from("  x                             stop selected user (confirm)"),
+        Line::from("  p                             assign or clear package (confirm)"),
+        Line::from(""),
+        Line::from("All mutations use the shared in-process service layer and are audited."),
+    ];
+    let paragraph = Paragraph::new(lines)
+        .block(panel("Help"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup);
+}
+
+fn render_confirm(frame: &mut Frame, area: Rect, action: &ConfirmAction) {
+    let popup = centered(area, 64, 9);
+    frame.render_widget(Clear, popup);
+    let text = match action {
+        ConfirmAction::StartUser { id, username } => format!(
+            "Start user {username} (id {id})?\n\nThe helper will converge the account to running.\n\n[y] confirm   [n] cancel"
+        ),
+        ConfirmAction::StopUser { id, username } => format!(
+            "Stop user {username} (id {id})?\n\nThe helper will stop PHP pools and clear cron jobs.\n\n[y] confirm   [n] cancel"
+        ),
+    };
+    let paragraph = Paragraph::new(text)
+        .block(panel("Confirm"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup);
+}
+
+fn render_package_picker(
+    frame: &mut Frame,
+    area: Rect,
+    state: &TuiState,
+    username: &str,
+    selected: usize,
+) {
+    let height = (state.data.packages.len() as u16 + 6).min(area.height);
+    let popup = centered(area, 64, height);
+    frame.render_widget(Clear, popup);
+    let mut lines = vec![
+        Line::from(format!("Assign package for {username}:")),
+        Line::from(""),
+    ];
+    let entries = std::iter::once("none (clear package)".to_string()).chain(
+        state
+            .data
+            .packages
+            .iter()
+            .map(|package| format!("{} (id {})", package.name, package.id)),
+    );
+    for (index, label) in entries.enumerate() {
+        let marker = if index == selected { "> " } else { "  " };
+        let style = if index == selected {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from("Up/Down select  Enter apply  Esc cancel"));
+    let paragraph = Paragraph::new(lines)
+        .block(panel("Package"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, popup);
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    let x = area.x + (area.width - width) / 2;
+    let y = area.y + (area.height - height) / 2;
+    Rect::new(x, y, width, height)
+}
+
+fn option_i64(value: Option<i64>) -> String {
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+fn panel(title: &str) -> Block<'_> {
+    Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {title} "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packages::Package;
+    use crate::store;
+    use crate::system::Status;
+    use crate::tui::model::{ConfirmAction, Data, Modal, Screen, TuiState};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn sample_data() -> Data {
+        Data {
+            status: Status {
+                version: "0.2.0".to_string(),
+                schema_version: 14,
+                state_dir: "/var/lib/r3panel".to_string(),
+                user_root: "/home".to_string(),
+                run_dir: "/run/r3panel".to_string(),
+                users_total: 2,
+                users_running: 1,
+                users_stopped: 1,
+                packages: 1,
+                domains_total: 1,
+                domains_verified: 1,
+                databases_active: 1,
+                ssh_keys: 1,
+                cron_jobs: 1,
+                queue_pending: vec![30_000],
+                active_rename_jobs: 1,
+                secrets_key_ready: true,
+                ..Status::default()
+            },
+            users: vec![
+                store::User {
+                    id: 30_000,
+                    username: "alice".to_string(),
+                    display_name: "Alice".to_string(),
+                    role: "user".to_string(),
+                    disabled: false,
+                    root: "/home/alice".to_string(),
+                    php: "8.2".to_string(),
+                    state: "stopped".to_string(),
+                    quota_mb: 1024,
+                    quota_inodes: 5000,
+                    deleted_at: None,
+                    created_at: 10,
+                    package_id: Some(7),
+                },
+                store::User {
+                    id: 30_001,
+                    username: "bob".to_string(),
+                    display_name: String::new(),
+                    role: "user".to_string(),
+                    disabled: true,
+                    root: "/home/bob".to_string(),
+                    php: "8.3".to_string(),
+                    state: "running".to_string(),
+                    quota_mb: 0,
+                    quota_inodes: 0,
+                    deleted_at: None,
+                    created_at: 11,
+                    package_id: None,
+                },
+            ],
+            packages: vec![Package {
+                id: 7,
+                name: "starter".to_string(),
+                quota_mb: 1024,
+                quota_inodes: 5000,
+                bandwidth_mb: 20_000,
+                max_domains: 2,
+                max_databases: 2,
+                max_ssh_keys: 2,
+                max_cron_jobs: 2,
+                default_php: "8.2".to_string(),
+                created_at: 12,
+                updated_at: 13,
+            }],
+            domains: vec![store::Domain {
+                host: "shop.example.com".to_string(),
+                user_id: 30_000,
+                web_path: "sites/shop".to_string(),
+                php: "8.2".to_string(),
+                token: "a".repeat(64),
+                status: "verified".to_string(),
+                verified_at: Some(20),
+                checked_at: Some(21),
+                failed_at: None,
+            }],
+            databases: vec![super::super::model::DatabaseRow {
+                username: "alice".to_string(),
+                database: store::UserDatabase {
+                    id: 3,
+                    user_id: 30_000,
+                    name: "alice_shop".to_string(),
+                    state: "active".to_string(),
+                    created_at: 14,
+                    password_user: true,
+                    password_version: 1,
+                    password_rotated_at: Some(15),
+                },
+            }],
+            keys: vec![super::super::model::KeyRow {
+                username: "alice".to_string(),
+                key: store::UserKey {
+                    id: 4,
+                    user_id: 30_000,
+                    name: "laptop".to_string(),
+                    public_key: "ssh-ed25519 AAAA".to_string(),
+                    fingerprint: "SHA256:abc".to_string(),
+                    created_at: 16,
+                },
+            }],
+            cron: vec![super::super::model::CronRow {
+                username: "alice".to_string(),
+                job: store::CronJob {
+                    id: 5,
+                    user_id: 30_000,
+                    schedule: "*/5 * * * *".to_string(),
+                    command: "php cron.php".to_string(),
+                    enabled: true,
+                    timeout_seconds: 60,
+                    memory_mb: 128,
+                    created_at: 17,
+                    updated_at: 18,
+                },
+            }],
+            audit: vec![store::AuditEntry {
+                id: 6,
+                ts: 19,
+                user_id: Some(30_000),
+                target_user_id: Some(30_000),
+                action: "user.create".to_string(),
+                detail: "alice".to_string(),
+            }],
+            jobs: crate::system::Jobs {
+                queue_pending: vec![30_000],
+                active_rename_jobs: vec![store::RenameJob {
+                    id: 8,
+                    user_id: 30_000,
+                    old_username: "alice".to_string(),
+                    new_username: "alice2".to_string(),
+                    status: "pending".to_string(),
+                    stage: "pending".to_string(),
+                    backup_dir: String::new(),
+                    error: String::new(),
+                    created_at: 22,
+                    updated_at: 22,
+                    completed_at: None,
+                }],
+            },
+        }
+    }
+
+    fn draw(state: &TuiState) -> String {
+        let backend = TestBackend::new(140, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut output = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                output.push_str(buffer.cell((x, y)).unwrap().symbol());
+            }
+            output.push('\n');
+        }
+        output
+    }
+
+    #[test]
+    fn dashboard_and_tabs_render_status_counts() {
+        let state = TuiState::new(sample_data());
+        let screen = draw(&state);
+        assert!(screen.contains("r3panel 0.2.0"));
+        assert!(screen.contains("schema v14"));
+        assert!(screen.contains("1:Dashboard"));
+        assert!(screen.contains("9:Jobs"));
+        assert!(screen.contains("2 total / 1 running / 1 stopped"));
+        assert!(screen.contains("queue pending"));
+        assert!(screen.contains("[30000]"));
+    }
+
+    #[test]
+    fn users_table_and_detail_render_and_package_picker_modal() {
+        let mut state = TuiState::new(sample_data());
+        state.screen = Screen::Users;
+        let screen = draw(&state);
+        assert!(screen.contains("Users"));
+        assert!(screen.contains("alice"));
+        assert!(screen.contains("starter"));
+        assert!(screen.contains("/home/alice"));
+        assert!(screen.contains("s start"));
+
+        state.modal = Some(Modal::PackagePicker {
+            user_id: 30_000,
+            username: "alice".to_string(),
+            selected: 1,
+        });
+        let screen = draw(&state);
+        assert!(screen.contains("Assign package for alice"));
+        assert!(screen.contains("none (clear package)"));
+        assert!(screen.contains("starter (id 7)"));
+    }
+
+    #[test]
+    fn every_screen_renders_its_rows_and_details() {
+        let mut state = TuiState::new(sample_data());
+        for (screen, expected) in [
+            (Screen::Packages, "default_php"),
+            (Screen::Domains, "shop.example.com"),
+            (Screen::Databases, "alice_shop"),
+            (Screen::Keys, "SHA256:abc"),
+            (Screen::Cron, "php cron.php"),
+            (Screen::Audit, "user.create"),
+            (Screen::Jobs, "alice2"),
+        ] {
+            state.screen = screen;
+            let rendered = draw(&state);
+            assert!(rendered.contains(expected), "{screen:?} missing {expected}");
+        }
+    }
+
+    #[test]
+    fn help_and_confirm_modals_render() {
+        let mut state = TuiState::new(sample_data());
+        state.modal = Some(Modal::Help);
+        let screen = draw(&state);
+        assert!(screen.contains("Navigation"));
+        assert!(screen.contains("Users screen"));
+        state.modal = Some(Modal::Confirm {
+            action: ConfirmAction::StartUser {
+                id: 30_000,
+                username: "alice".to_string(),
+            },
+        });
+        let screen = draw(&state);
+        assert!(screen.contains("Start user alice"));
+        assert!(screen.contains("[y] confirm"));
+    }
+
+    #[test]
+    fn empty_state_and_error_message_render() {
+        let mut state = TuiState::new(Data::default());
+        state.screen = Screen::Users;
+        state.set_message(super::Message::error("load failed"));
+        let screen = draw(&state);
+        assert!(screen.contains("(empty)"));
+        assert!(screen.contains("load failed"));
+    }
+}
