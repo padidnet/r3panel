@@ -175,6 +175,17 @@ remove_hosting_users() {
                 "r3panel-files@$username.socket" "r3panel-files@$username.service" \
                 >/dev/null 2>&1 || true
         fi
+        for pool in /etc/php/*/fpm/pool.d/"$username".conf; do
+            [ -f "$pool" ] && rm -f -- "$pool"
+        done
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -KILL -u "$username" >/dev/null 2>&1 || true
+        fi
+        rm -rf -- "/run/r3panel/$username"
+        if command -v crontab >/dev/null 2>&1; then
+            crontab -u "$username" -r >/dev/null 2>&1 || true
+        fi
+        rm -f -- "/etc/r3panel/authorized_keys/$username"
         if [ -n "$mysql_bin" ]; then
             dbs=$(panel_cli database list "$uid" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ { print $3 }' || true)
             for db in $dbs; do
@@ -192,7 +203,10 @@ SQL
                 -e "DROP USER IF EXISTS '$username'@'localhost';" >/dev/null 2>&1 || true
         fi
         if id "$username" >/dev/null 2>&1; then
-            userdel -r "$username" >/dev/null 2>&1 || userdel "$username" >/dev/null 2>&1 || true
+            userdel -r "$username" >/dev/null 2>&1 || userdel -f "$username" >/dev/null 2>&1 || true
+        fi
+        if [ -d "/home/$username" ]; then
+            rm -rf -- "/home/$username"
         fi
         if getent group "$username" >/dev/null 2>&1; then
             groupdel "$username" >/dev/null 2>&1 || true

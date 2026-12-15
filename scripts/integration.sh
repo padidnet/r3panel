@@ -307,7 +307,11 @@ wait_for "renamed site serves PHP against renamed database" bash -c '
   test "$body" = "db-ok"'
 
 log "uninstall manifest wizard removes installed assets and optional data"
-"$REPO/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log
+if ! "$REPO/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then
+    cat /tmp/uninstall.log >&2 || true
+    exit 1
+fi
+cat /tmp/uninstall.log
 test ! -e /usr/local/bin/r3panel
 test ! -e /usr/local/libexec/r3panel-helper
 test ! -e /etc/r3panel/r3panel.conf
