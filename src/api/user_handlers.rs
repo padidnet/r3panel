@@ -44,7 +44,17 @@ impl App {
             });
         }
         let body = object(request)?;
-        only(&body, &["username", "password", "role", "php", "quota_mb"])?;
+        only(
+            &body,
+            &[
+                "username",
+                "display_name",
+                "password",
+                "role",
+                "php",
+                "quota_mb",
+            ],
+        )?;
         self.store
             .prune_idempotency(now() - super::IDEMPOTENCY_RETENTION)
             .map_err(ApiError::internal)?;
@@ -59,7 +69,12 @@ impl App {
         auth::validate_role(&role).map_err(ApiError::bad)?;
         let php = match body.get("php") {
             Some(value) => field_str_value(value, "php")?.to_string(),
-            None => "8.2".to_string(),
+            None => self
+                .config
+                .php_versions
+                .first()
+                .cloned()
+                .ok_or_else(|| ApiError::bad("no PHP versions are configured"))?,
         };
         hosting::validate_php(&php).map_err(|error| ApiError::bad(error.to_string()))?;
         let quota_mb = match body.get("quota_mb") {

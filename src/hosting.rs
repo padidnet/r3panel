@@ -198,3 +198,56 @@ pub fn validate_php(value: &str) -> Result<(), HostingError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames_follow_the_os_grammar_and_reserved_list() {
+        assert_eq!(validate_username("shop").unwrap(), "shop");
+        assert_eq!(validate_username("shop_2").unwrap(), "shop_2");
+        for bad in [
+            "a",
+            "Shop",
+            "shop-2",
+            "2shop",
+            "shop.x",
+            "root",
+            "admin",
+            "r3panel_x",
+        ] {
+            assert!(validate_username(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            validate_username("admin"),
+            Err(HostingError::Reserved("admin".to_string()))
+        );
+        assert_eq!(
+            validate_username("root"),
+            Err(HostingError::Reserved("root".to_string()))
+        );
+        assert_eq!(
+            validate_username(&"a".repeat(33)),
+            Err(HostingError::Username)
+        );
+    }
+
+    #[test]
+    fn display_names_are_optional_bounded_labels() {
+        assert!(validate_display_name("").is_ok());
+        assert!(validate_display_name("Shop Inc.").is_ok());
+        assert!(validate_display_name(&"x".repeat(65)).is_err());
+        assert!(validate_display_name("bad\nline").is_err());
+        assert!(validate_display_name("bad\0byte").is_err());
+    }
+
+    #[test]
+    fn php_versions_have_a_numeric_shape() {
+        assert!(validate_php("8.2").is_ok());
+        assert!(validate_php("8.12").is_ok());
+        for bad in ["", "8", "8.x", "8.2.1", ".2", "8."] {
+            assert!(validate_php(bad).is_err(), "{bad}");
+        }
+    }
+}

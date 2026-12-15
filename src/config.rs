@@ -77,7 +77,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             state_dir: PathBuf::from("/var/lib/r3panel"),
-            user_root: PathBuf::from("/srv/r3panel"),
+            user_root: PathBuf::from("/home"),
             run_dir: PathBuf::from("/run/r3panel"),
             nginx_map: PathBuf::from("/etc/nginx/r3panel/generated/tenants.map"),
             id_base: 30_000,
@@ -343,6 +343,16 @@ mod tests {
         let config = Config::default();
         assert!(config.state_dir.is_absolute());
         assert!(config.user_root.is_absolute());
+        assert_eq!(config.user_root, PathBuf::from("/home"));
+        assert_eq!(config.php_versions, vec!["8.2", "8.3", "8.4", "8.5"]);
+    }
+
+    #[test]
+    fn php_versions_are_configurable() {
+        let config = Config::parse("php_versions = 8.2, 8.4\n").unwrap();
+        assert_eq!(config.php_versions, vec!["8.2", "8.4"]);
+        assert!(Config::parse("php_versions = 8.2,latest\n").is_err());
+        assert!(Config::parse("php_versions =\n").is_err());
     }
 
     #[test]

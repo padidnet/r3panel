@@ -109,13 +109,18 @@ generated password account in their `.env` (`0600`), logged as an exception.
 Rejected: a shared account (cross-user read), password-only accounts,
 MySQL roles.
 
-## ADR-018 — Immutable numeric ids, changeable usernames
+## ADR-018 — Immutable usernames, optional display names (superseded in v11)
 
-Users and panel users are keyed by an allocated numeric id, never reused. The
-username is a display label, unique while in use and changeable; it never
-appears in a path, unit or database name. Renaming never moves data. Rejected:
-human-readable canonical keys, ULIDs (global uniqueness we do not need, long
-names in three namespaces), id reuse.
+Originally users were keyed by an allocated numeric id with a changeable
+username that never appeared in a path, unit or database name. Schema v11
+reversed that trade-off: hosting panels expose OS/usernames, and immutable
+usernames make `/home/<username>`, cPanel-style `<username>_<suffix>`
+databases and username unit instances predictable. The numeric `id` remains
+the internal Unix uid/gid and relational key, never reused; `display_name` is
+the only changeable label. Renaming a username is an admin-only maintenance
+operation with backup/rollback, not self-service. Rejected: changeable
+usernames (would move homes and databases), numeric-only public identity
+(hidden OS names in a cPanel-like product).
 
 ## ADR-019 — Platform: any modern Linux, Debian recommended
 
@@ -148,7 +153,7 @@ later. Rejected: reseller and package hierarchies.
 ## ADR-023 — Backups are user-run
 
 The user's own systemd unit dumps its database over its `unix_socket` account
-and archives its tree as its own uid, writing to `/var/backups/r3panel/<id>`. No
+and archives its tree as its own uid, writing to `/var/backups/r3panel/<username>`. No
 privileged backup code, and restore needs no root. Rejected: panel-run backups
 (requires root for every user tree), no backups (unacceptable).
 
@@ -182,14 +187,14 @@ break-glass. Implemented in `auth.rs`, `accounts.rs` and `api.rs`; sessions
 carry an idle and an absolute deadline, and login failures are throttled.
 Rejected: JWT (revocation problems), localhost TCP, separate daemons per feature.
 
-## ADR-028 — No reserved usernames
+## ADR-028 — Reserved OS usernames (superseded in v11)
 
-Usernames are labels, not system keys. Panels reserve names because their
-account names become Unix users, home directories or subdomains, where `root`,
-`mail` or `www` would collide. Here only the numeric id reaches those
-namespaces, so uniqueness plus the grammar is sufficient. If a future feature
-maps usernames to subdomains or system accounts, it must introduce a reserved
-list and a migration — a constraint we avoid by keeping usernames cosmetic.
+Schema v11 makes the username an OS account, home directory and DB prefix, so
+reserved system/r3panel names (`root`, daemons, `mysql`, `nginx`, `cron`,
+`admin`, `sudo`, etc.) are rejected by `hosting::validate_username`. The
+grammar is lowercase `[a-z][a-z0-9_]{2,31}`. This avoids OS account/group
+collisions without needing a separate display identity; `display_name` carries
+human-facing labels.
 
 ## ADR-029 — Audit and logs
 
@@ -247,7 +252,7 @@ DESIGN and must be justified again if it ever expands.
 ## ADR-035 — Only root authors routing policy
 
 The panel records domain bindings in SQLite and enqueues; the helper renders the
-nginx map from validated rows, deriving every target from the user id, and
+nginx map from validated rows, deriving every target from the immutable username, and
 rewrites it on each run. A panel compromise therefore cannot point a host at `/`
 or at another user's FastCGI socket. Rejected: panel-written map (confused
 deputy: arbitrary root/socket targets), per-user server blocks written by the
@@ -301,7 +306,7 @@ OpenSSH requires `ChrootDirectory` to be root-owned, while the whole user
 tree `/home/<username>` must remain user-owned. The helper therefore keeps
 `/home` root-owned `0755`, writes one generated `Match User
 <username>` block per user with `ChrootDirectory /home` and
-`ForceCommand internal-sftp -d /<id>`, and points the global
+`ForceCommand internal-sftp -d /<username>`, and points the global
 `AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
 User keys are validated twice (panel and root helper) before no-follow
 writing; user-owned `.ssh/authorized_keys` is ignored. SFTP is public-key
@@ -342,21 +347,23 @@ only themselves. Rejected: keeping panel logins separate from hosting accounts
 be added later as a separate relation if needed). Pre-1.0 v9 migration is a
 clean schema break because one old login could own several tenants.
 
-## ADR-043 — Custom database names with one unix_socket account per user
+## ADR-043 — cPanel-prefixed databases with one unix_socket account per user
 
-Users start with zero MariaDB databases. A database name is validated as a
-lowercase `[a-z0-9_]` identifier, globally unique, not server-reserved and not
-starting with `r3panel_`. The helper creates the database and grants it to the
-user's `<username>@localhost` unix_socket account. Deletion uses a `deleting`
-row state, drops the database, clears all database grants for the user and
-re-grants remaining active databases because MariaDB revokes error on absent
-grants. Rejected: one MariaDB account per database (unix_socket identity is the
-uid), forced name prefixes (user asked for custom names), storing passwords.
+Users start with zero MariaDB databases. The API accepts a lowercase
+`[a-z0-9_]` suffix and stores the full `<username>_<suffix>` name, capped at 64
+bytes and not server-reserved. The helper creates the database and grants it
+to the user's `<username>@localhost` unix_socket account. Deletion uses a
+`deleting` row state, drops the database, clears all database grants for the
+user and re-grants remaining active databases because MariaDB revokes error on
+absent grants. Rejected: unprefixed names (collide across users and break
+namespace expectation), one MariaDB account per database (unix_socket identity
+is the uid), storing passwords. Phase 2 adds optional per-database password
+users on top of this baseline.
 
 ## ADR-044 — Real per-user crontabs through the cron daemon
 
 Cron jobs are stored in SQLite and rendered by the helper into the user's
-crontab via `crontab -u <username> -`; disabled jobs are skipped; stop clears
+crontab via `crontab -u <username> -` (the immutable OS username); disabled jobs are skipped; stop clears
 the crontab; delete removes it. Both panel and helper validate five-field
 schedules and reject control characters in commands, escaping `%` for crontab
 syntax. Rejected: custom scheduler/daemon (time-zone, overlap and missed-run

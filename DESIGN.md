@@ -94,8 +94,9 @@ The panel is not in this path.
 | Field | Meaning |
 |---|---|
 | `id` | immutable numeric key, `20000`-`59999`; also the Unix uid and gid |
-| `username` | changeable label, unique, never used in a system name |
-| `root` | `<user_root>/<id>`, derived, never caller-supplied; helper rejects stored mismatches |
+| `username` | immutable login/OS identity; lowercase `[a-z][a-z0-9_]{2,31}`, unique |
+| `display_name` | optional changeable human label (at most 64 printable chars) |
+| `root` | `<user_root>/<username>`, derived, never caller-supplied; helper rejects stored mismatches |
 | `php` | a configured PHP version |
 | `state` | `starting`, `running`, `stopping`, `stopped`, `deleting`, `deleted`, `error` |
 | `quota_mb`, `quota_inodes` | filesystem quota |
@@ -107,7 +108,7 @@ Isolation layers, each enforced by something we do not write:
 | filesystem | user tree owned `<username>:r3panel-web`, mode `2750` (setgid) |
 | process | php-fpm pool with `user=`, `group=`, `open_basedir` |
 | socket | `web.sock` owner user, group `r3panel-web`, `0660`; `files.sock` root, group `r3panel-web`, `0660`; Dufs backend in user-private `0700` `dufs/` directory |
-| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/home`, start directory `/<id>`, root-owned `AuthorizedKeysFile`, public key only |
+| SFTP | OpenSSH `internal-sftp` chrooted to root-owned `/home`, start directory `/<username>`, root-owned `AuthorizedKeysFile`, public key only (password auth planned) |
 | file access | Dufs as user uid over Unix socket; nginx `auth_request` cookie or Basic panel auth; no Dufs `--auth`, no symlink escape |
 | database | one database, one account, grants scoped to it |
 | scheduler | static systemd unit with `User=`, environment-file paths, `ProtectSystem=full`, `NoNewPrivileges`, `MemoryMax`, `TasksMax` |
@@ -117,13 +118,15 @@ Isolation layers, each enforced by something we do not write:
 
 Users and panel users share one rule:
 
-- the key is an **immutable numeric id**, never reused, never displayed as a
-  path authority;
-- the **username is a changeable label**, unique while in use.
+- the **username is immutable** and is the OS account, home (`/home/<username>`),
+  runtime directory, systemd unit instance, SSH key name and database prefix;
+- the numeric `id` is an internal, never-reused Unix uid/gid and relational key;
+- the optional **`display_name`** is the only changeable human label.
 
-Renaming a user touches one column. Paths, sockets, databases, Unix users and
-units derive from the id, so nothing breaks. This avoids the classic mistake of
-a human-readable canonical key that can never change.
+Renaming a username would move a home, chown files, rewrite grants and SSH
+configuration, so it is not self-service; an explicit admin maintenance
+operation with backup/rollback is a later phase. `user display-name <username>
+<label>` only edits the display label.
 
 ## Deletion
 
@@ -147,29 +150,29 @@ is no per-user role in v1; a read-only role is an additive later change.
 
 ## Naming
 
-`r3panel` is the namespace; the immutable id is the only variable. Usernames never
-appear in a system name. [`src/names.rs`](src/names.rs) is the only place that
-builds these strings:
+`r3panel` is the service namespace; the immutable username is the user object.
+[`src/names.rs`](src/names.rs) is the only place that builds these strings:
 
 | Object | Pattern | Example |
 |---|---|---|
-| file tree | `<user_root>/<id>` | `/home/shop` |
-| runtime dir | `<run_dir>/<id>` | `/run/r3panel/30000` |
-| FastCGI socket | `<run_dir>/<id>/web.sock` | `/run/r3panel/30000/web.sock` |
-| public files socket | `<run_dir>/<id>/files.sock` | `/run/r3panel/30000/files.sock` |
-| Dufs backend socket | `<run_dir>/<id>/dufs/dufs.sock` | `/run/r3panel/30000/dufs/dufs.sock` |
-| authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/authorized_keys/r3panel_30000` |
-| Unix user | `<username>` | `r3panel_30000` |
-| database | `<username>` | `r3panel_30000` |
-| database user | `<username>` | `r3panel_30000` |
-| cron timer | `r3panel-cron@<id>.timer` | `r3panel-cron@30000.timer` |
-| cron service | `r3panel-cron@<id>.service` | `r3panel-cron@30000.service` |
-| Dufs service | `r3panel-dufs@<username>.service` | `r3panel-dufs@30000.service` |
-| files proxy | `r3panel-files@<username>.socket` / `.service` | `r3panel-files@30000.socket` |
+| file tree | `<user_root>/<username>` | `/home/shop` |
+| runtime dir | `<run_dir>/<username>` | `/run/r3panel/shop` |
+| FastCGI socket | `<run_dir>/<username>/web.sock` | `/run/r3panel/shop/web.sock` |
+| PHP-version socket | `<run_dir>/<username>/web-<php>.sock` | `/run/r3panel/shop/web-8.5.sock` |
+| public files socket | `<run_dir>/<username>/files.sock` | `/run/r3panel/shop/files.sock` |
+| Dufs backend socket | `<run_dir>/<username>/dufs/dufs.sock` | `/run/r3panel/shop/dufs/dufs.sock` |
+| authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/authorized_keys/shop` |
+| Unix user / group | `<username>` | `shop` |
+| database | `<username>_<suffix>` | `shop_db` |
+| database user | `<username>` | `shop` |
+| crontab | `crontab -u <username>` | `crontab -u shop` |
+| Dufs service | `r3panel-dufs@<username>.service` | `r3panel-dufs@shop.service` |
+| files proxy | `r3panel-files@<username>.socket` / `.service` | `r3panel-files@shop.socket` |
+| PHP pool | `<pool_dir>/<username>.conf` | `/etc/php/8.2/fpm/pool.d/shop.conf` |
 | web group | `r3panel-web` | — |
 
-The rule: namespace first, purpose second, id last. `_` in SQL and Unix names,
-`-`/`@` in systemd, `/` in paths. No module may concatenate these names itself.
+No module may concatenate these names itself. Database suffixes are validated
+by the panel and stored as the full `<username>_<suffix>` name.
 
 ## Lifecycle
 
@@ -211,7 +214,7 @@ nginx if routing changed and purges expired users, so the same service also
 serves the daily timer.
 
 Commands available to operators: `user add`, `user start`, `user stop`,
-`user delete --yes`, `user rename`.
+`user delete --yes`, `user display-name`.
 
 ## Scheduler and crontabs
 
@@ -226,7 +229,7 @@ Long-running polling daemons are not a shared-hosting model; use cron/webhooks.
 ## Domains
 
 A user has **zero or more domains**. The core has no concept of a zone and
-does not create `<id>.<zone>` names; an external control plane may add one
+does not create `<username>.<zone>` names; an external control plane may add one
 through the API as a bootstrap, but that is not default behaviour.
 
 Domains are validated (`[a-z0-9-]` labels, two or more, punycode only) and
@@ -241,7 +244,7 @@ boundary in SECURITY.
 
 OpenSSH `internal-sftp` uses the root-owned parent `/home` as its chroot
 and a generated per-user `Match User <username>` block with
-`ForceCommand internal-sftp -d /<id>`. The user tree stays user-owned
+`ForceCommand internal-sftp -d /<username>`. The user tree stays user-owned
 `2750`, so the whole tree is visible to the user and new files get user
 ownership. The generated include sets the global `AuthorizedKeysFile` to the
 root-owned `/etc/r3panel/authorized_keys/%u`; the helper validates stored keys
@@ -255,7 +258,7 @@ uid/gid against `/home/<username>`. It binds a private backend socket under
 `/run/r3panel/<username>/dufs/`; the public `/run/r3panel/<username>/files.sock` is owned
 root:`r3panel-web` by `r3panel-files@<username>.socket` and bridged by the
 socket-activated `systemd-socket-proxyd` template `r3panel-files@<username>.service`.
-nginx terminates the panel host route `/files/<id>/` and calls
+nginx terminates the panel host route `/files/<username>/` and calls
 `/v1/files/authorize` with `auth_request`. That endpoint accepts either the
 panel session cookie or HTTP Basic panel credentials (for WebDAV clients),
 applies the shared login throttle, and checks user assignment. Credentials
@@ -336,8 +339,7 @@ The split is *static logic* versus *panel data*:
 | `/etc/nginx/r3panel/site.conf` | root | one static server block using `$r3_root` and `$r3_socket` |
 | `/etc/nginx/r3panel/generated/users.map` | **root helper** | only `map` entries: host → derived root, socket, readiness |
 | `/etc/nginx/r3panel/tls/` | operator | optional `:443` include and certificates |
-| `/etc/php/*/fpm/pool.d/<username>.conf` | r3panel-helper | one pool per user, from a template |
-| `/etc/systemd/system/r3panel-cron@.service/.timer` | root | static templates, `User=r3panel_%i`, paths via `/etc/r3panel/cron.env` |
+| `/etc/php/*/fpm/pool.d/<username>.conf` | r3panel-helper | one pool per configured PHP version used by the user/domains |
 
 A `map` file cannot execute anything and cannot add directives. The panel writes
 it atomically; a root-owned path unit runs `nginx -t` and reloads.
@@ -349,9 +351,9 @@ Every user gets a dedicated MariaDB account named `<username>`, authenticated by
 created by the helper and granted to that one account:
 
 ```sql
-CREATE USER 'r3panel_30000'@'localhost' IDENTIFIED VIA unix_socket;
-CREATE DATABASE `shop`;
-GRANT ALL PRIVILEGES ON `shop`.* TO 'r3panel_30000'@'localhost';
+CREATE USER 'shop'@'localhost' IDENTIFIED VIA unix_socket;
+CREATE DATABASE `shop_shopdb`;
+GRANT ALL PRIVILEGES ON `shop_shopdb`.* TO 'shop'@'localhost';
 ```
 
 The kernel uid is the credential: nothing to store, rotate or leak, and another
@@ -380,7 +382,7 @@ outside the user boundary is not.
 
 Backups are user-run, not a privileged panel feature. A user-owned systemd
 unit dumps its database over its own `unix_socket` account and archives its tree
-as its own uid, writing to `/var/backups/r3panel/<id>`. The panel schedules and
+as its own uid, writing to `/var/backups/r3panel/<username>`. The panel schedules and
 reports it; `r3panel-helper` is not involved, and restoring needs no root either.
 
 ## Resource isolation

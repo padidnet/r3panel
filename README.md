@@ -21,9 +21,12 @@ operator-managed, not part of the core.
 
 [nginx]: https://nginx.org
 
-The user id is an immutable numeric id that is also the Unix uid; the username
-is a changeable label and never appears in a path, unit or database name. Every
-per-user object follows one naming contract, built only in `src/names.rs`.
+The username is the immutable login and OS identity, used for the Unix account,
+home (`/home/<username>`), runtime paths, systemd units, SSH keys and database
+prefix (`<username>_<suffix>`). The numeric id remains the internal Unix
+uid/gid and relational key. An optional `display_name` is the only label that
+can change. Every per-user object follows one naming contract, built only in
+`src/names.rs`.
 
 ## Status
 
@@ -38,7 +41,7 @@ r3panel user start 30000
 r3panel user stop 30000
 r3panel user delete 30000 --yes
 r3panel user list
-r3panel user display-name 30000 "Store Inc"
+r3panel user display-name shop "Store Inc"
 r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
 r3panel key list 30000
 r3panel domain add 30000 shop.example.com --web-path public_html
@@ -50,7 +53,7 @@ r3panel database add 30000 shop_db
 r3panel cron add 30000 '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 
 # The first root user is also a hosting user; passwords are read from stdin.
-r3panel user add admin --role root
+r3panel user add siteadmin --role root
 r3panel serve
 ```
 
@@ -121,9 +124,11 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or hosting packages, no plugin system, no multi-server orchestration,
-no Git-based deployment in v1, no public file CRUD API. Schema v9 was a breaking
-hosting-user model change from earlier RC databases; schema v10 adds per-domain
-PHP versions and cron job limits/logs. CI includes a real integration job running
+no Git-based deployment in v1, no public file CRUD API. Schema v11 makes the
+immutable username the OS/path/database identity (`/home/<username>`,
+`<username>_<suffix>` databases, configurable `php_versions`); schema v10 added
+per-domain PHP versions and cron job limits/logs, and v9 was the earlier
+breaking hosting-user model change. CI includes a real integration job running
 nginx, php-fpm, MariaDB, systemd, cron, Dufs and Adminer against the installed units.
 
 ## License

@@ -194,7 +194,7 @@ succeeds. TXT first avoids that window. The optional `--web-path` is relative to
 `/home/<username>` (default `public_html`); the helper creates that path
 safely with anchored no-follow operations, nginx serves it for the domain, and
 `disable_symlinks on` rejects symlink escapes. Each domain also carries a PHP
-version (`--php 8.2|8.5`, defaulting to the user's version); the helper keeps
+version (`--php <configured-version>`, defaulting to the user's version); the helper keeps
 one FPM pool/socket per PHP version used by the user's domains. Change a
 domain with `r3panel domain update <user-id> <host> [--web-path PATH] [--php V]`.
 
@@ -454,11 +454,11 @@ Endpoints:
 | `GET` | `/v1/users` | root; list hosting users |
 | `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?}`; `Idempotency-Key` required |
 | `GET` | `/v1/users/<id>` | root or self |
-| `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled` |
+| `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled`, `display_name` |
 | `POST` | `/v1/users/<id>/actions` | root or self `{action:"start"}`/`{action:"stop"}`; `delete` root-only with `confirm:true` |
 | `GET`/`POST` | `/v1/users/<id>/keys` | root or self; list/add `{name,public_key}` |
 | `DELETE` | `/v1/users/<id>/keys/<key-id>` | root or self |
-| `GET`/`POST` | `/v1/users/<id>/databases` | root or self; list/create custom-named `{name}` |
+| `GET`/`POST` | `/v1/users/<id>/databases` | root or self; list/create suffix `{name}` stored as `<username>_<name>` |
 | `DELETE` | `/v1/users/<id>/databases/<db-id>` | root or self; queues helper drop/revoke |
 | `GET`/`POST` | `/v1/users/<id>/cron` | root or self; list/add `{schedule,command,enabled?}` |
 | `PATCH`/`DELETE` | `/v1/users/<id>/cron/<job-id>` | root or self; update/remove |
@@ -553,7 +553,7 @@ from the numeric URL id. The wrapper pins Adminer to that account, uses
 `localhost` with an empty password (MariaDB `unix_socket`), and auto-submits
 the prefilled login form for a passwordless panel-to-Adminer hand-off. The
 user sees all databases granted to their account; open
-`https://panel.example.com/adminer/<id>/` or add `?db=<name>` to select one.
+`https://panel.example.com/adminer/<username>/` or add `?db=<name>` to select one.
 Never include the Adminer route in a hosted site block.
 
 Adminer can load a custom `/usr/share/r3panel/adminer.css` beside
@@ -593,7 +593,7 @@ and one concrete block per user:
 ```text
 Match User <username>
     ChrootDirectory /home
-    ForceCommand internal-sftp -d /<id>
+    ForceCommand internal-sftp -d /<username>
     ...
     AuthenticationMethods publickey
 ```
@@ -666,7 +666,7 @@ https://panel.example.com/files/<id>/
 
 The browser uses the panel session cookie. WebDAV clients use the same panel
 username and password with HTTP Basic auth against
-`https://panel.example.com/files/<id>/`; nginx calls
+`https://panel.example.com/files/<username>/`; nginx calls
 `/v1/files/authorize`, which accepts either cookie or Basic credentials and
 checks account ownership (and login throttles). Credentials are stripped before
 the request reaches Dufs. Dufs has no `--auth` rules of its own; nginx is the
@@ -687,17 +687,18 @@ authentication, so keep only theme files there.
 Users start with **zero databases**. Create custom-named databases with:
 
 ```sh
-r3panel database add 30000 shop
+r3panel database add 30000 shopdb
 r3panel database list 30000
 r3panel database remove 30000 1
 ```
 
-Names use lowercase letters, digits and `_`, start with a letter/digit, are
-globally unique, and cannot be server-reserved or start with `r3panel_`. The
-helper creates the MariaDB database and grants it to the user's single
-`<username>@localhost` unix_socket account; deletion marks the row and the
-helper drops the database, clears database grants and re-grants the user's
-remaining active databases. No database passwords are stored or exposed.
+The API accepts a lowercase suffix using letters, digits and `_`, starting
+with a letter/digit; the stored name is `<username>_<suffix>` (for example
+`shop_shopdb`), globally unique, and capped at 64 bytes. The helper creates the
+MariaDB database and grants it to the user's single `<username>@localhost`
+unix_socket account; deletion marks the row and the helper drops the database,
+clears database grants and re-grants the user's remaining active databases. No
+database passwords are stored or exposed in this phase.
 
 ## 14. Crontabs
 

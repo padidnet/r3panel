@@ -80,9 +80,9 @@ Controls, in order of importance:
 1. **Only the root helper writes the map.** The panel stores domain bindings in
    SQLite and enqueues; it has no write access to nginx configuration.
 2. **Targets are derived, never stored.** Root, socket and readiness come from
-   the immutable user id in `names.rs`; the database cannot name a path.
-3. **The helper validates every row before rendering** (canonical hostname, id
-   range). An invalid row aborts the rewrite, leaving the last good map.
+   the immutable username in `names.rs`; the database cannot name a path.
+3. **The helper validates every row before rendering** (canonical hostname,
+   username grammar). An invalid row aborts the rewrite, leaving the last good map.
 4. **The static site block is root-owned** and the map contains only `map`
    entries; there is no directive injection surface.
 5. **`disable_symlinks on`** prevents a user symlink from escaping its tree.
@@ -164,12 +164,13 @@ that user's database. That is the isolation boundary.
    `init` and `doctor --fix` obey the same boundary: they may create panel
    state paths, normalize their modes, and migrate the database, but never
    write the nginx map or routing config.
-5. `r3panel-helper` validates every argument (id range, username grammar, PHP enum)
-   and refuses anything else.
+5. `r3panel-helper` validates every argument (id range, username grammar,
+   configured PHP version, database prefix) and refuses anything else.
 6. No user shares a database account with another user.
-7. Usernames never become paths, units or database names; only ids do.
+7. Usernames are validated lowercase OS names and are the only path, unit and
+   database-prefix key; ids are never used in system names.
 8. Only root writes routing policy; the panel writes intent to SQLite.
-9. Routing targets are derived from the user id, never stored or accepted.
+9. Routing targets are derived from the user username, never stored or accepted.
 10. Only hosts with a DNS proof in the root-owned verified store are routed.
 11. The queue carries user ids, never commands; the helper derives the action
     from the database.
@@ -191,7 +192,8 @@ that user's database. That is the isolation boundary.
     re-validated by the root helper; they are written only to the root-owned
     `AuthorizedKeysFile` directory using no-follow anchored operations.
     User-owned `.ssh/authorized_keys` is ignored. sshd Match blocks derive
-    from user ids; SFTP is public-key only with forwarding and TTY disabled.
+    from usernames; SFTP is public-key only with forwarding and TTY disabled
+    (password authentication is a planned opt-in phase).
 19. File access authorization accepts only a valid panel session cookie or
     HTTP Basic panel credentials, applies the shared login throttle, and passes
     the same user-assignment check before nginx connects to `files.sock`.

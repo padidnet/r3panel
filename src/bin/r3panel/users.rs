@@ -45,7 +45,11 @@ fn add(
 ) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let mut role = "user".to_string();
-    let mut php = "8.2".to_string();
+    let mut php = config
+        .php_versions
+        .first()
+        .cloned()
+        .ok_or("no PHP versions are configured")?;
     let mut quota_mb = 0u64;
     let mut index = 2;
     while index < args.len() {

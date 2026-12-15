@@ -159,6 +159,7 @@ fn login_sessions_and_csrf() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     let mut fixture = fixture("users");
     let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
@@ -172,7 +173,9 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
         "/v1/users",
         &root_cookie,
         &root_csrf,
-        Some(r#"{"username":"shop","password":"shop correct horse battery","quota_mb":512}"#),
+        Some(
+            r#"{"username":"shop","display_name":"Shop Inc.","password":"shop correct horse battery","quota_mb":512}"#,
+        ),
     );
     create
         .headers
@@ -186,6 +189,7 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     let user_id = first["id"].as_i64().unwrap();
     assert_eq!(first["state"], json!("starting"));
     assert_eq!(first["unix_user"], json!("shop"));
+    assert_eq!(first["display_name"], json!("Shop Inc."));
     let expected_root = fixture.root.join("homes/shop").display().to_string();
     assert_eq!(first["root"], json!(expected_root));
     assert!(first.get("password_hash").is_none());
@@ -282,6 +286,25 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     assert_eq!(deleted.status, 200);
     assert_eq!(value(&deleted)["state"], json!("deleting"));
 
+    let renamed = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"display_name":"Shop Team"}"#),
+    ));
+    assert_eq!(renamed.status, 200, "{}", renamed.body);
+    assert_eq!(value(&renamed)["username"], json!("shop"));
+    assert_eq!(value(&renamed)["display_name"], json!("Shop Team"));
+    assert_eq!(value(&renamed)["root"], json!(expected_root));
+    let immutable = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"username":"other"}"#),
+    ));
+    assert_eq!(immutable.status, 400);
     let disabled = app.handle(authed(
         "PATCH",
         &format!("/v1/users/{}", alice.id),

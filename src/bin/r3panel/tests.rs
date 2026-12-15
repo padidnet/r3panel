@@ -28,7 +28,7 @@ fn init_json_has_paths_schema_and_directory_modes() {
     assert_eq!(value["schema"], json!(3));
     assert_eq!(value["database_mode"], json!("0600"));
     assert_eq!(value["queue"], json!("/run/r3panel/queue"));
-    assert_eq!(value["user_root"], json!("/srv/r3panel"));
+    assert_eq!(value["user_root"], json!("/home"));
     assert_eq!(value["directories"][0]["name"], json!("state_dir"));
     assert_eq!(value["directories"][0]["mode"], json!("0750"));
     assert_eq!(value["directories"][0]["created"], json!(false));
