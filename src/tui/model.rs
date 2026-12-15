@@ -112,6 +112,17 @@ pub struct DatabaseBackupRow {
     pub backup: store::DatabaseBackup,
 }
 
+/// Effective limits and explicit overrides for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitsRow {
+    /// User id.
+    pub user_id: i64,
+    /// Explicit overrides.
+    pub overrides: packages::UserOverrides,
+    /// Effective limits after package + override resolution.
+    pub effective: packages::EffectiveLimits,
+}
+
 /// A cron job row joined with its owning username.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronRow {
@@ -148,6 +159,12 @@ pub struct Data {
     pub backups: Vec<DatabaseBackupRow>,
     /// Configured PHP versions from the panel config.
     pub php_versions: Vec<String>,
+    /// Effective limits and overrides per user.
+    pub limits: Vec<LimitsRow>,
+    /// Login throttle metrics snapshot.
+    pub throttle: system::ThrottleSnapshot,
+    /// Latest rename job per user (includes completed/failed history).
+    pub latest_rename_jobs: Vec<store::RenameJob>,
 }
 
 impl Data {
@@ -170,6 +187,22 @@ impl Data {
             .map(|row| &row.view)
     }
 
+    /// Effective limits/overrides row for one user.
+    pub fn limits_for(&self, user_id: i64) -> Option<&LimitsRow> {
+        self.limits.iter().find(|row| row.user_id == user_id)
+    }
+
+    /// Active rename jobs followed by latest jobs not already active.
+    pub fn rename_jobs(&self) -> Vec<&store::RenameJob> {
+        let mut jobs: Vec<&store::RenameJob> = self.jobs.active_rename_jobs.iter().collect();
+        for job in &self.latest_rename_jobs {
+            if !jobs.iter().any(|existing| existing.id == job.id) {
+                jobs.push(job);
+            }
+        }
+        jobs
+    }
+
     /// Resolve a user id to its username.
     pub fn username(&self, id: i64) -> String {
         self.users
@@ -182,23 +215,54 @@ impl Data {
 
 /// Load all TUI data through shared store/system operations.
 pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, system::SystemError> {
+    load_with_limit(store, config, 200)
+}
+
+/// Load all TUI data with an explicit audit record limit.
+pub fn load_with_limit(
+    store: &store::Store,
+    config: &config::Config,
+    audit_limit: u32,
+) -> Result<Data, system::SystemError> {
+    let now = system::now();
     let status = system::status(store, config)?;
     let users = store.users()?;
     let packages = store.packages()?;
     let domains = store.domains()?;
-    let audit = system::audit(store, 200)?;
+    let audit = system::audit(store, audit_limit)?;
     let jobs = system::jobs(store, config)?;
+    let throttle = system::throttle_snapshot(store, now)?;
     let mut databases = Vec::new();
     let mut keys = Vec::new();
     let mut cron = Vec::new();
     let mut bandwidth = Vec::new();
     let mut backups = Vec::new();
-    let now = system::now();
+    let mut limits = Vec::new();
+    let mut latest_rename_jobs = Vec::new();
     for user in &users {
         bandwidth.push(BandwidthRow {
             user_id: user.id,
             view: system::user_bandwidth(store, user.id, now)?,
         });
+        let package = match user.package_id {
+            Some(id) => store.package_by_id(id)?,
+            None => None,
+        };
+        let overrides = store.user_overrides(user.id)?;
+        limits.push(LimitsRow {
+            user_id: user.id,
+            effective: packages::resolve(
+                user.quota_mb,
+                user.quota_inodes,
+                &user.php,
+                package.as_ref(),
+                &overrides,
+            ),
+            overrides,
+        });
+        if let Some(job) = store.latest_rename_job(user.id)? {
+            latest_rename_jobs.push(job);
+        }
         for database in store.user_databases(user.id)? {
             for backup in store.database_backups(user.id, database.id)? {
                 backups.push(DatabaseBackupRow {
@@ -238,6 +302,9 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
         bandwidth,
         backups,
         php_versions: config.php_versions.clone(),
+        limits,
+        throttle,
+        latest_rename_jobs,
     })
 }
 
@@ -311,6 +378,11 @@ pub enum Modal {
 pub enum Effect {
     /// Reload all data from the shared layer.
     Refresh,
+    /// Change the TUI audit read limit.
+    SetAuditLimit {
+        /// Record limit (1-1000).
+        limit: u32,
+    },
     /// Create a user.
     AddUser {
         /// Username.
@@ -689,6 +761,8 @@ pub struct TuiState {
     pub modal: Option<Modal>,
     /// Latest action status message.
     pub message: Option<Message>,
+    /// Maximum number of audit records shown on the Audit screen.
+    pub audit_limit: u32,
     /// Set when the event loop should exit.
     pub should_quit: bool,
 }
@@ -702,6 +776,7 @@ impl TuiState {
             selection: [0; 9],
             modal: None,
             message: None,
+            audit_limit: 200,
             should_quit: false,
         }
     }
@@ -722,7 +797,7 @@ impl TuiState {
             Screen::Keys => self.data.keys.len(),
             Screen::Cron => self.data.cron.len(),
             Screen::Audit => self.data.audit.len(),
-            Screen::Jobs => self.data.jobs.active_rename_jobs.len(),
+            Screen::Jobs => self.data.rename_jobs().len(),
         }
     }
 
@@ -738,7 +813,7 @@ impl TuiState {
             self.data.keys.len(),
             self.data.cron.len(),
             self.data.audit.len(),
-            self.data.jobs.active_rename_jobs.len(),
+            self.data.rename_jobs().len(),
         ];
         for (index, count) in counts.into_iter().enumerate() {
             self.selection[index] = clamp_selection(self.selection[index], count);
@@ -1381,6 +1456,52 @@ mod tests {
             other => panic!("unexpected effect: {other:?}"),
         }
         assert_eq!(state.modal, None);
+    }
+
+    #[test]
+    fn bool_toggle_and_audit_limit_form_transitions() {
+        let mut state = TuiState::new(data());
+        state.screen = Screen::Users;
+        apply_key(&mut state, Key::Char('a'));
+        // Users palette: Add user then Set password, Enable/disable, Set role...
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Down);
+        apply_key(&mut state, Key::Enter);
+        let form = match &state.modal {
+            Some(Modal::Form(form)) => form.clone(),
+            other => panic!("unexpected modal: {other:?}"),
+        };
+        assert_eq!(form.kind, ActionKind::SetUserDisabled);
+        assert_eq!(form.fields[0].value, "false");
+        apply_key(&mut state, Key::Char(' '));
+        let form = match &state.modal {
+            Some(Modal::Form(form)) => form.clone(),
+            other => panic!("unexpected modal: {other:?}"),
+        };
+        assert_eq!(form.fields[0].value, "true");
+        let effect = apply_key(&mut state, Key::Enter);
+        assert_eq!(
+            effect,
+            Some(Effect::SetUserDisabled {
+                user_id: 30_000,
+                username: "alice".to_string(),
+                disabled: true,
+            })
+        );
+
+        let mut state = TuiState::new(data());
+        state.screen = Screen::Audit;
+        apply_key(&mut state, Key::Char('a'));
+        apply_key(&mut state, Key::Enter);
+        match &state.modal {
+            Some(Modal::Form(form)) => {
+                assert_eq!(form.kind, ActionKind::SetAuditLimit);
+                assert_eq!(form.fields[0].value, "200");
+            }
+            other => panic!("unexpected modal: {other:?}"),
+        }
+        let effect = apply_key(&mut state, Key::Enter);
+        assert_eq!(effect, Some(Effect::SetAuditLimit { limit: 200 }));
     }
 
     #[test]

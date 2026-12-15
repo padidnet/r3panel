@@ -2230,3 +2230,153 @@ fn client_ip_groups_ipv6_by_64_and_unwraps_mapped_ipv4() {
     assert_eq!(set_ip("2001:db8:abcd:1235::1"), "2001:db8:abcd:1235::/64");
     assert_eq!(set_ip("not-an-ip"), "local");
 }
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn api_mutation_unknown_and_required_field_probes_from_openapi() {
+    let mut fixture = fixture("drift-probes");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+
+    let package = app
+        .store
+        .add_package(
+            &crate::packages::PackageFields {
+                name: "probe".to_string(),
+                quota_mb: 0,
+                quota_inodes: 0,
+                bandwidth_mb: 0,
+                max_domains: 0,
+                max_databases: 0,
+                max_ssh_keys: 0,
+                max_cron_jobs: 0,
+                default_php: "8.2".to_string(),
+            },
+            now(),
+        )
+        .unwrap();
+    let now = now();
+    app.store
+        .add_domain(
+            "shop.example.com",
+            alice.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
+        .unwrap();
+    let parsed_key = crate::keys::parse_public_key(&test_key_line("probe")).unwrap();
+    let key = app
+        .store
+        .add_user_key(
+            alice.id,
+            "probe",
+            &parsed_key.canonical,
+            &parsed_key.fingerprint,
+            now,
+        )
+        .unwrap();
+    let database = app
+        .store
+        .add_user_database(alice.id, "alice_probe", now)
+        .unwrap();
+    let backup = app
+        .store
+        .add_database_backup(alice.id, database.id, "nightly", 0, "", "recorded", now)
+        .unwrap()
+        .unwrap();
+    let job = app
+        .store
+        .add_cron_job(alice.id, "*/5 * * * *", "echo probe", true, 60, 128, now)
+        .unwrap();
+
+    let document: Value = serde_json::from_str(super::openapi::document()).unwrap();
+    let params = [
+        ("{user_id}", alice.id.to_string()),
+        ("{package_id}", package.id.to_string()),
+        ("{host}", "shop.example.com".to_string()),
+        ("{key_id}", key.id.to_string()),
+        ("{database_id}", database.id.to_string()),
+        ("{backup_id}", backup.id.to_string()),
+        ("{job_id}", job.id.to_string()),
+    ];
+    let mut probed = 0usize;
+    for (template, item) in document["paths"].as_object().unwrap() {
+        if template.starts_with("/v1/auth/") {
+            continue;
+        }
+        let Some(schema) = item
+            .get("post")
+            .or_else(|| item.get("patch"))
+            .or_else(|| item.get("put"))
+            .and_then(|operation| {
+                operation.pointer("/requestBody/content/application~1json/schema")
+            })
+        else {
+            continue;
+        };
+        let method = if item.get("post").is_some() {
+            "POST"
+        } else if item.get("patch").is_some() {
+            "PATCH"
+        } else {
+            "PUT"
+        };
+        let operation = item.get(method.to_ascii_lowercase().as_str()).unwrap();
+        let operation_id = operation["operationId"].as_str().unwrap();
+        let resolved = match schema["$ref"].as_str() {
+            Some(reference) => {
+                let name = reference.rsplit('/').next().unwrap();
+                &document["components"]["schemas"][name]
+            }
+            None => schema,
+        };
+        let mut path = template.clone();
+        for (placeholder, value) in &params {
+            path = path.replace(placeholder, value);
+        }
+        let make = |body: &str| {
+            let mut request = authed(method, &path, &root_cookie, &root_csrf, Some(body));
+            if operation_id == "createUser" {
+                request
+                    .headers
+                    .push(("idempotency-key".to_string(), "probe-create".to_string()));
+            }
+            request
+        };
+
+        let unknown = app.handle(make(r#"{"__unknown_probe__":true}"#));
+        assert_eq!(
+            unknown.status, 400,
+            "{operation_id} accepted unknown field: {}",
+            unknown.body
+        );
+        assert_eq!(
+            value(&unknown)["code"],
+            json!("invalid_request"),
+            "{operation_id} unknown-field error shape"
+        );
+
+        let required: Vec<&str> = resolved["required"]
+            .as_array()
+            .map(|values| values.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if !required.is_empty() {
+            let missing = app.handle(make("{}"));
+            assert_eq!(
+                missing.status, 400,
+                "{operation_id} accepted missing required fields {required:?}: {}",
+                missing.body
+            );
+            assert_eq!(
+                value(&missing)["code"],
+                json!("invalid_request"),
+                "{operation_id} missing-required error shape"
+            );
+        }
+        probed += 1;
+    }
+    assert_eq!(probed, 17, "unexpected mutation request-body count");
+}

@@ -26,7 +26,7 @@ pub struct Session {
 }
 
 /// Aggregate counters for one throttle table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ThrottleCounters {
     /// Active keys inside the window.
     pub tracked: i64,

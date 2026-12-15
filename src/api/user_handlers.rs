@@ -196,27 +196,43 @@ impl App {
                 "provide exactly one of `password`, `role`, `disabled` or `display_name`",
             ));
         }
-        let mut detail = "";
-        if let Some(value) = body.get("password") {
+        let user = if let Some(value) = body.get("password") {
             let password = field_str_value(value, "password")?;
-            control::set_user_password(&mut self.store, &self.config, target.id, password, now())
-                .map_err(map_control)?;
-            detail = "password";
+            control::set_user_password(
+                &mut self.store,
+                &self.config,
+                target.id,
+                password,
+                Some(auth.user.id),
+                now(),
+            )
+            .map_err(map_control)?;
+            self.store
+                .user(id)
+                .map_err(super::map_store)?
+                .ok_or_else(ApiError::not_found)?
         } else if let Some(value) = body.get("role") {
             let role = field_str_value(value, "role")?;
-            auth::validate_role(role).map_err(ApiError::bad)?;
-            self.store
-                .set_role(&target.username, role)
-                .map_err(super::users::map_account)?;
-            detail = "role";
+            control::set_user_role(
+                &mut self.store,
+                &target.username,
+                role,
+                Some(auth.user.id),
+                now(),
+            )
+            .map_err(map_control)?
         } else if let Some(value) = body.get("disabled") {
             let disabled = value
                 .as_bool()
                 .ok_or_else(|| ApiError::bad("`disabled` must be a boolean"))?;
-            self.store
-                .set_disabled(&target.username, disabled)
-                .map_err(super::users::map_account)?;
-            detail = "disabled";
+            control::set_user_disabled(
+                &mut self.store,
+                &target.username,
+                disabled,
+                Some(auth.user.id),
+                now(),
+            )
+            .map_err(map_control)?
         } else if let Some(value) = body.get("display_name") {
             let display_name = field_str_value(value, "display_name")?;
             control::update_display_name(
@@ -226,17 +242,10 @@ impl App {
                 Some(auth.user.id),
                 now(),
             )
-            .map_err(map_control)?;
-            detail = "display_name";
-        }
-        let user = self
-            .store
-            .user(id)
-            .map_err(super::map_store)?
-            .ok_or_else(ApiError::not_found)?;
-        self.store
-            .audit(Some(auth.user.id), Some(id), "user.update", detail, now())
-            .map_err(ApiError::internal)?;
+            .map_err(map_control)?
+        } else {
+            target
+        };
         Ok(super::Response::json(200, present::user(&user)))
     }
 

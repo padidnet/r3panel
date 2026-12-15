@@ -5,7 +5,7 @@
 //! in separate pure modules for `TestBackend` tests.
 
 pub mod actions;
-mod apply;
+pub mod apply;
 pub mod model;
 pub mod ui;
 
@@ -241,6 +241,17 @@ mod tests {
             state.message.as_ref().map(|m| m.text.as_str()),
             Some("refreshed")
         );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetAuditLimit { limit: 5 },
+        );
+        assert_eq!(state.audit_limit, 5);
+        assert_eq!(
+            state.message.as_ref().map(|m| m.text.as_str()),
+            Some("audit limit set to 5")
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -310,6 +321,17 @@ mod tests {
                 display_name: "Carol".to_string(),
             },
         );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetUserPassword {
+                user_id,
+                username: username.clone(),
+                password: "carol new correct horse battery".to_string(),
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
         apply_effect(
             &mut store,
             &config,
@@ -453,9 +475,34 @@ mod tests {
                 username: username.clone(),
                 database_id,
                 name: "carol_appdb".to_string(),
-                enabled: false,
+                enabled: true,
             },
         );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RotateDatabasePassword {
+                user_id,
+                username: username.clone(),
+                database_id,
+                name: "carol_appdb".to_string(),
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RevealDatabasePassword {
+                user_id,
+                username: username.clone(),
+                database_id,
+                name: "carol_appdb".to_string(),
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
         apply_effect(
             &mut store,
             &config,
@@ -545,12 +592,97 @@ mod tests {
             &mut store,
             &config,
             &mut state,
+            Effect::SetUserPackage {
+                user_id,
+                username: username.clone(),
+                package_id: None,
+                package_label: "none".to_string(),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::UpdatePackage {
+                id: package_id,
+                name: "starter".to_string(),
+                fields: crate::packages::PackageFields {
+                    name: "starter".to_string(),
+                    quota_mb: 2048,
+                    quota_inodes: 0,
+                    bandwidth_mb: 0,
+                    max_domains: 5,
+                    max_databases: 5,
+                    max_ssh_keys: 5,
+                    max_cron_jobs: 5,
+                    default_php: "8.2".to_string(),
+                },
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RemovePackage {
+                id: package_id,
+                name: "starter".to_string(),
+            },
+        );
+        assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
             Effect::DeleteUser {
                 id: user_id,
                 username,
             },
         );
         assert!(state.message.as_ref().is_some_and(|message| !message.error));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn apply_effect_requests_rename_for_stopped_user() {
+        let (root, config, mut store) = fixture("rename-action");
+        let hash = crate::auth::hash_password("correct horse battery").unwrap();
+        let user = store
+            .add_user(
+                &store::NewUser {
+                    username: "alice".to_string(),
+                    display_name: String::new(),
+                    role: "user".to_string(),
+                    php: "8.2".to_string(),
+                    quota_mb: 0,
+                },
+                &hash,
+                1,
+                30_000,
+                &config.user_root,
+            )
+            .unwrap();
+        store
+            .set_state(user.id, crate::hosting::State::Stopped, 2)
+            .unwrap();
+        let data = load(&store, &config).unwrap();
+        let mut state = TuiState::new(data);
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::RenameUser {
+                user_id: user.id,
+                username: "alice".to_string(),
+                new_username: "alice2".to_string(),
+            },
+        );
+        assert!(
+            state.message.as_ref().is_some_and(|message| !message.error),
+            "{:?}",
+            state.message
+        );
+        assert_eq!(state.data.jobs.active_rename_jobs.len(), 1);
         let _ = fs::remove_dir_all(root);
     }
 

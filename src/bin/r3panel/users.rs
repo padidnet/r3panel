@@ -209,7 +209,7 @@ fn password(
         .user_by_login(&username)?
         .ok_or_else(|| format!("user {username} does not exist"))?;
     let password = read_password()?;
-    control::set_user_password(store, config, user.id, &password, super::now()?)?;
+    control::set_user_password(store, config, user.id, &password, None, super::now()?)?;
     output(
         args,
         json!({ "username": username, "updated": true }),

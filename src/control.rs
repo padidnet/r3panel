@@ -578,7 +578,6 @@ pub fn set_user_disabled(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
-    hosting::validate_username(username)?;
     store.set_disabled(username, disabled)?;
     let user = store
         .user_by_login(username)?
@@ -602,7 +601,6 @@ pub fn set_user_role(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
-    hosting::validate_username(username)?;
     auth::validate_role(role).map_err(ControlError::InvalidRole)?;
     store.set_role(username, role)?;
     let user = store
@@ -657,7 +655,8 @@ pub fn set_user_password(
     config: &config::Config,
     user_id: i64,
     password: &str,
-    _now: i64,
+    actor: Option<i64>,
+    now: i64,
 ) -> Result<(), ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
@@ -674,6 +673,7 @@ pub fn set_user_password(
     if config.ssh_password_auth {
         queue::enqueue(&config.run_dir, user_id)?;
     }
+    audit(store, actor, user_id, "user.update", "password", now)?;
     Ok(())
 }
 

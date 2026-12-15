@@ -597,7 +597,7 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Cron(error) => ApiError::bad(error.to_string()),
         control::ControlError::Quota(error) => ApiError::bad(error.to_string()),
         control::ControlError::Store(error) => map_store(error),
-        control::ControlError::Accounts(error) => ApiError::internal(error),
+        control::ControlError::Accounts(error) => users::map_account(error),
         control::ControlError::Io(error) => ApiError::internal(error),
         control::ControlError::Secret(error) => ApiError::internal(error),
         control::ControlError::RenameConflict(message) => ApiError::new(409, "conflict", message),

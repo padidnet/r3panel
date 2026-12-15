@@ -2,7 +2,7 @@
 
 use crate::{auth, config, control, packages, store, system};
 
-use super::model::{load, Effect, Message, TuiState};
+use super::model::{load_with_limit, Effect, Message, TuiState};
 
 /// Apply one effect and reload state, setting a success/error message.
 pub fn apply_effect(
@@ -11,12 +11,23 @@ pub fn apply_effect(
     state: &mut TuiState,
     effect: Effect,
 ) {
-    if effect == Effect::Refresh {
-        match reload(store, config, state) {
-            Ok(()) => state.set_message(Message::info("refreshed")),
-            Err(error) => state.set_message(Message::error(error)),
+    match &effect {
+        Effect::Refresh => {
+            match reload(store, config, state) {
+                Ok(()) => state.set_message(Message::info("refreshed")),
+                Err(error) => state.set_message(Message::error(error)),
+            }
+            return;
         }
-        return;
+        Effect::SetAuditLimit { limit } => {
+            state.audit_limit = *limit;
+            match reload(store, config, state) {
+                Ok(()) => state.set_message(Message::info(format!("audit limit set to {limit}"))),
+                Err(error) => state.set_message(Message::error(error)),
+            }
+            return;
+        }
+        _ => {}
     }
     let result = execute(store, config, &effect);
     match result {
@@ -33,7 +44,8 @@ fn reload(
     config: &config::Config,
     state: &mut TuiState,
 ) -> Result<(), String> {
-    let data = load(store, config).map_err(|error| error.to_string())?;
+    let data =
+        load_with_limit(store, config, state.audit_limit).map_err(|error| error.to_string())?;
     state.set_data(data);
     Ok(())
 }
@@ -57,7 +69,7 @@ fn execute(
     effect: &Effect,
 ) -> Result<String, String> {
     match effect {
-        Effect::Refresh => unreachable!(),
+        Effect::Refresh | Effect::SetAuditLimit { .. } => unreachable!(),
         Effect::StartUser { id, username } => {
             ctrl(control::user_action(
                 store,
@@ -154,6 +166,7 @@ fn execute(
                 config,
                 *user_id,
                 password,
+                None,
                 now(),
             ))?;
             Ok(format!("password updated for {username}"))

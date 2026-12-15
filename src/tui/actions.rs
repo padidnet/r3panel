@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::control::OverridePatch;
-use crate::{packages, store};
+use crate::{auth, databases, packages, store};
 
 use super::model::{Data, Effect};
 
@@ -76,6 +76,8 @@ pub enum ActionKind {
     SetCronEnabled,
     /// Remove a cron job.
     RemoveCronJob,
+    /// Set the Audit screen record limit.
+    SetAuditLimit,
 }
 
 /// Target row/context supplied by the screen selection or by form fields.
@@ -437,11 +439,17 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: P_NONE,
             form_fields: P_NONE,
         },
+        SetAuditLimit => ActionSpec {
+            operation_id: "auditLimit",
+            path_params: &["limit"],
+            body_params: P_NONE,
+            form_fields: &["limit"],
+        },
     }
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 31] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 32] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -473,6 +481,7 @@ pub const ALL_ACTION_KINDS: [ActionKind; 31] = [
     ActionKind::UpdateCronJob,
     ActionKind::SetCronEnabled,
     ActionKind::RemoveCronJob,
+    ActionKind::SetAuditLimit,
 ];
 
 impl ActionKind {
@@ -511,6 +520,7 @@ impl ActionKind {
             UpdateCronJob => "Update cron job",
             SetCronEnabled => "Enable/disable cron job",
             RemoveCronJob => "Remove cron job",
+            SetAuditLimit => "Set audit limit",
         }
     }
 
@@ -656,7 +666,10 @@ pub fn palette_for(
                 add(RemoveCronJob, "Remove cron job", ctx);
             }
         }
-        Screen::Dashboard | Screen::Audit | Screen::Jobs => {}
+        Screen::Audit => {
+            add(SetAuditLimit, "Set audit limit", ActionContext::default());
+        }
+        Screen::Dashboard | Screen::Jobs => {}
     }
     choices
 }
@@ -874,6 +887,7 @@ fn field_default(
             backup_id.map(|id| id.to_string()).unwrap_or_default(),
             "backup row id from details",
         ),
+        (SetAuditLimit, "limit") => text("Limit", "200".to_string(), "1-1000 records"),
         (AddCronJob, "user_id") => text("User", user_default, "username or numeric id"),
         (AddCronJob, "schedule") => text("Schedule", String::new(), "five cron fields"),
         (AddCronJob, "command") => text("Command", String::new(), "command line"),
@@ -1061,6 +1075,11 @@ fn parse_package_id(value: &str, data: &Data) -> Result<Option<i64>, String> {
         .ok_or_else(|| format!("package `{value}` does not exist"))
 }
 
+fn validated_role(role: String) -> Result<String, String> {
+    auth::validate_role(&role)?;
+    Ok(role)
+}
+
 fn context_user(context: &ActionContext, data: &Data) -> Result<(i64, String), String> {
     let id = context
         .user_id
@@ -1110,31 +1129,33 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
     use ActionKind::*;
     let v = |key| form.value(key);
     match form.kind {
-        AddUser => Ok(Effect::AddUser {
-            username: required(v("username"), "username")?,
-            display_name: trim(v("display_name")).to_string(),
-            password: v("password").to_string(),
-            role: if trim(v("role")).is_empty() {
-                "user".to_string()
-            } else {
-                trim(v("role")).to_string()
-            },
-            php: optional_string(v("php")),
-            quota_mb: optional_u64(v("quota_mb"), "quota_mb")?,
-            quota_inodes: optional_u64(v("quota_inodes"), "quota_inodes")?,
-            bandwidth_mb: optional_u64(v("bandwidth_mb"), "bandwidth_mb")?,
-            max_domains: optional_u32(v("max_domains"), "max_domains")?,
-            max_databases: optional_u32(v("max_databases"), "max_databases")?,
-            max_ssh_keys: optional_u32(v("max_ssh_keys"), "max_ssh_keys")?,
-            max_cron_jobs: optional_u32(v("max_cron_jobs"), "max_cron_jobs")?,
-            package_id: parse_package_id(v("package_id"), data)?,
-        }),
+        AddUser => {
+            let password = v("password").to_string();
+            auth::validate_password(&password)?;
+            Ok(Effect::AddUser {
+                username: required(v("username"), "username")?,
+                display_name: trim(v("display_name")).to_string(),
+                password,
+                role: validated_role(if trim(v("role")).is_empty() {
+                    "user".to_string()
+                } else {
+                    trim(v("role")).to_string()
+                })?,
+                php: optional_string(v("php")),
+                quota_mb: optional_u64(v("quota_mb"), "quota_mb")?,
+                quota_inodes: optional_u64(v("quota_inodes"), "quota_inodes")?,
+                bandwidth_mb: optional_u64(v("bandwidth_mb"), "bandwidth_mb")?,
+                max_domains: optional_u32(v("max_domains"), "max_domains")?,
+                max_databases: optional_u32(v("max_databases"), "max_databases")?,
+                max_ssh_keys: optional_u32(v("max_ssh_keys"), "max_ssh_keys")?,
+                max_cron_jobs: optional_u32(v("max_cron_jobs"), "max_cron_jobs")?,
+                package_id: parse_package_id(v("package_id"), data)?,
+            })
+        }
         SetUserPassword => {
             let (user_id, username) = context_user(&form.context, data)?;
             let password = v("password").to_string();
-            if password.is_empty() {
-                return Err("password is required".to_string());
-            }
+            auth::validate_password(&password)?;
             Ok(Effect::SetUserPassword {
                 user_id,
                 username,
@@ -1151,7 +1172,7 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
         }
         SetUserRole => {
             let (user_id, username) = context_user(&form.context, data)?;
-            let role = required(v("role"), "role")?;
+            let role = validated_role(required(v("role"), "role")?)?;
             Ok(Effect::SetUserRole {
                 user_id,
                 username,
@@ -1399,6 +1420,13 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
         }
         AddBackup => {
             let (user_id, username, database_id, _name) = context_database(&form.context, data)?;
+            let status = match optional_string(v("status")) {
+                Some(status) => Some(
+                    databases::validate_backup_status(&status)
+                        .map_err(|error| error.to_string())?,
+                ),
+                None => None,
+            };
             Ok(Effect::AddBackup {
                 user_id,
                 username,
@@ -1406,7 +1434,7 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 label: required(v("label"), "label")?,
                 size_bytes: default_u64(v("size_bytes"), "size_bytes")?,
                 checksum_sha256: optional_string(v("checksum_sha256")),
-                status: optional_string(v("status")),
+                status,
             })
         }
         RemoveBackup => {
@@ -1471,6 +1499,14 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 username,
                 job_id,
             })
+        }
+        SetAuditLimit => {
+            let limit = required(v("limit"), "limit")?
+                .parse::<u32>()
+                .ok()
+                .filter(|limit| (1..=1000).contains(limit))
+                .ok_or_else(|| "`limit` must be between 1 and 1000".to_string())?;
+            Ok(Effect::SetAuditLimit { limit })
         }
     }
 }

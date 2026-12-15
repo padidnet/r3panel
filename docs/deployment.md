@@ -879,9 +879,15 @@ metadata, and cron add/update/enable/disable/remove. Forms use the same field
 names as the local API JSON parameters; destructive/rotation actions require a
 `[y]` confirmation. Every mutation is queued and audited exactly like the
 CLI/API path. User shortcuts `s` start, `x` stop and `p` package picker remain.
-A test (`cli_and_tui_cover_local_api_mutation_parameters`) measures both CLI
-and TUI against the generated local OpenAPI operation parameters and fails if
-coverage drops below 100%.
+Parity is enforced by audit tests rather than a runtime contract framework:
+the root `src/parity.rs` audit measures CLI/TUI mutation coverage against the
+generated OpenAPI parameters, checks required/type/enum/boolean validation,
+API handler allowed fields, nginx/config/schema consistency and intentional
+read/API-only classification. `tests/cli_parity.rs` drives the real CLI binary
+across every command family, and `tests/behavioral_parity.rs` executes the same
+mutation flow through API, CLI and TUI and compares normalized SQLite rows,
+audit records, queue ids and presenter JSON. Run the focused summary with
+`cargo test parity -- --nocapture`.
 
 Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `Up`/`Down` or
 `j`/`k` select, `a` actions, `r` reloads, `?` shows help and `q` quits. In a

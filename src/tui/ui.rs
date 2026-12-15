@@ -163,6 +163,26 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
                 status.bandwidth_limited_users
             ),
         ),
+        line(
+            "throttle user",
+            format!(
+                "limit={} tracked={} blocked={} failures={}",
+                state.data.throttle.users_limit,
+                state.data.throttle.users.tracked,
+                state.data.throttle.users.blocked,
+                state.data.throttle.users.failures
+            ),
+        ),
+        line(
+            "throttle ip",
+            format!(
+                "limit={} tracked={} blocked={} failures={}",
+                state.data.throttle.ips_limit,
+                state.data.throttle.ips.tracked,
+                state.data.throttle.ips.blocked,
+                state.data.throttle.ips.failures
+            ),
+        ),
     ];
     let paragraph = Paragraph::new(lines)
         .block(panel("Overview"))
@@ -258,6 +278,33 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
                         ]
                     }),
             )
+            .chain(state.data.limits_for(user.id).into_iter().flat_map(|row| {
+                let o = &row.overrides;
+                let e = &row.effective;
+                vec![
+                    field(
+                        "eff counts",
+                        format!(
+                            "domains={} db={} keys={} cron={}",
+                            e.max_domains, e.max_databases, e.max_ssh_keys, e.max_cron_jobs
+                        ),
+                    ),
+                    field(
+                        "overrides",
+                        format!(
+                            "quota={:?} inodes={:?} bw={:?} php={:?}",
+                            o.quota_mb, o.quota_inodes, o.bandwidth_mb, o.php
+                        ),
+                    ),
+                    field(
+                        "override counts",
+                        format!(
+                            "domains={:?} db={:?} keys={:?} cron={:?}",
+                            o.max_domains, o.max_databases, o.max_ssh_keys, o.max_cron_jobs
+                        ),
+                    ),
+                ]
+            }))
             .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -637,10 +684,11 @@ fn render_audit(frame: &mut Frame, area: Rect, state: &TuiState) {
             ]
         })
         .unwrap_or_default();
+    let title = format!("Audit (limit {})", state.audit_limit);
     render_list(
         frame,
         area,
-        "Audit",
+        &title,
         &["ID", "TS", "Actor", "Target", "Action", "Detail"],
         &[
             Constraint::Length(5),
@@ -658,10 +706,8 @@ fn render_audit(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_jobs(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Vec<String>> = state
-        .data
-        .jobs
-        .active_rename_jobs
+    let jobs = state.data.rename_jobs();
+    let rows: Vec<Vec<String>> = jobs
         .iter()
         .map(|job| {
             vec![
@@ -698,7 +744,7 @@ fn render_jobs(frame: &mut Frame, area: Rect, state: &TuiState) {
     render_list(
         frame,
         area,
-        "Active rename jobs",
+        "Rename jobs",
         &["ID", "User", "Old", "New", "Status", "Stage"],
         &[
             Constraint::Length(5),
@@ -1171,6 +1217,51 @@ mod tests {
                 },
             }],
             php_versions: vec!["8.2".to_string(), "8.3".to_string()],
+            limits: vec![super::super::model::LimitsRow {
+                user_id: 30_000,
+                overrides: crate::packages::UserOverrides {
+                    quota_mb: Some(2048),
+                    ..Default::default()
+                },
+                effective: crate::packages::EffectiveLimits {
+                    quota_mb: 2048,
+                    quota_inodes: 5000,
+                    bandwidth_mb: 20_000,
+                    max_domains: 2,
+                    max_databases: 2,
+                    max_ssh_keys: 2,
+                    max_cron_jobs: 2,
+                    php: "8.2".to_string(),
+                },
+            }],
+            throttle: crate::system::ThrottleSnapshot {
+                window: 900,
+                users: crate::accounts::ThrottleCounters {
+                    tracked: 2,
+                    blocked: 1,
+                    failures: 3,
+                },
+                users_limit: 10,
+                ips: crate::accounts::ThrottleCounters {
+                    tracked: 1,
+                    blocked: 0,
+                    failures: 1,
+                },
+                ips_limit: 30,
+            },
+            latest_rename_jobs: vec![store::RenameJob {
+                id: 9,
+                user_id: 30_001,
+                old_username: "bob".to_string(),
+                new_username: "bob2".to_string(),
+                status: "completed".to_string(),
+                stage: "completed".to_string(),
+                backup_dir: String::new(),
+                error: String::new(),
+                created_at: 20,
+                updated_at: 21,
+                completed_at: Some(21),
+            }],
             jobs: crate::system::Jobs {
                 queue_pending: vec![30_000],
                 active_rename_jobs: vec![store::RenameJob {
@@ -1217,6 +1308,8 @@ mod tests {
         assert!(screen.contains("2026-12"));
         assert!(screen.contains("queue pending"));
         assert!(screen.contains("[30000]"));
+        assert!(screen.contains("throttle user"));
+        assert!(screen.contains("limit=10 tracked=2 blocked=1 failures=3"));
     }
 
     #[test]
@@ -1229,6 +1322,7 @@ mod tests {
         assert!(screen.contains("starter"));
         assert!(screen.contains("/home/alice"));
         assert!(screen.contains("0.5/1"));
+        assert!(screen.contains("eff counts"));
         assert!(screen.contains("s start"));
 
         state.modal = Some(Modal::PackagePicker {
@@ -1252,7 +1346,9 @@ mod tests {
             (Screen::Keys, "SHA256:abc"),
             (Screen::Cron, "php cron.php"),
             (Screen::Audit, "user.create"),
+            (Screen::Audit, "Audit (limit 200)"),
             (Screen::Jobs, "alice2"),
+            (Screen::Jobs, "bob2"),
         ] {
             state.screen = screen;
             let rendered = draw(&state);
@@ -1288,14 +1384,17 @@ mod tests {
         let screen = draw(&state);
         assert!(screen.contains("Choose an action"));
         assert!(screen.contains("Add user"));
-        state.modal = Some(Modal::Form(crate::tui::actions::build_form(
+        let mut form = crate::tui::actions::build_form(
             ActionKind::AddUser,
             Default::default(),
             &sample_data(),
-        )));
+        );
+        form.error = Some("username is required".to_string());
+        state.modal = Some(Modal::Form(form));
         let screen = draw(&state);
         assert!(screen.contains("Username"));
         assert!(screen.contains("Password"));
+        assert!(screen.contains("Error: username is required"));
     }
 
     #[test]

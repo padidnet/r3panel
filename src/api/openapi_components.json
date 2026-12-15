@@ -500,10 +500,6 @@
         },
         "php": {
           "type": "string",
-          "enum": [
-            "8.2",
-            "8.5"
-          ],
           "description": "Configured PHP version (see config php_versions)."
         },
         "status": {
@@ -553,11 +549,7 @@
         },
         "php": {
           "type": "string",
-          "enum": [
-            "8.2",
-            "8.5"
-          ],
-          "description": "Domain PHP version; defaults to the user default PHP."
+          "description": "Configured PHP version; defaults to the user default PHP."
         }
       }
     },

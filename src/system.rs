@@ -14,7 +14,7 @@ pub const LOGIN_ATTEMPTS: u32 = 10;
 pub const LOGIN_IP_ATTEMPTS: u32 = 30;
 
 /// Snapshot of aggregate login throttle counters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ThrottleSnapshot {
     /// Window length in seconds.
     pub window: i64,
