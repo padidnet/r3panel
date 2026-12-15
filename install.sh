@@ -848,11 +848,14 @@ else
         tls_cn=${R3PANEL_TLS_CN:-$(hostname -f 2>/dev/null || hostname || printf 'r3panel.local')}
         if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
             -subj "/CN=$tls_cn" -addext "subjectAltName=DNS:$tls_cn,IP:127.0.0.1" \
-            -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >/dev/null 2>&1; then
+            -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >"$DL_TMP/openssl.log" 2>&1; then
             rm -f /etc/r3panel/tls/panel.key /etc/r3panel/tls/panel.crt
-            openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+            if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
                 -subj "/CN=$tls_cn" \
-                -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >/dev/null 2>&1
+                -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >"$DL_TMP/openssl.log" 2>&1; then
+                cat "$DL_TMP/openssl.log" >&2
+                fail "failed to generate self-signed TLS certificate"
+            fi
         fi
         chmod 0600 /etc/r3panel/tls/panel.key
         chmod 0644 /etc/r3panel/tls/panel.crt
