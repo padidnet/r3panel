@@ -48,3 +48,6 @@ pub mod system;
 pub mod token;
 pub mod tui;
 pub mod txt;
+
+#[cfg(test)]
+mod parity;

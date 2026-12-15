@@ -125,10 +125,6 @@ impl Drop for TerminalGuard {
 }
 
 #[cfg(test)]
-#[path = "parity.rs"]
-mod parity;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::packages::PackageFields;
