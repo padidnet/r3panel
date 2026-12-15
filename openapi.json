@@ -1,1802 +1,489 @@
 {
-  "openapi": "3.0.3",
-  "info": {
-    "title": "r3panel operator API",
-    "version": "1.0.0",
-    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token`. File and Adminer auth_request endpoints also accept HTTP Basic panel credentials for WebDAV/browser clients. Login failures are throttled per username and source address.",
-    "license": {
-      "name": "MIT OR Apache-2.0"
-    }
-  },
-  "x-r3panel-schema-version": 13,
-  "servers": [
-    {
-      "url": "https://panel.example.com",
-      "description": "Operator panel host (nginx to unix socket)"
-    }
-  ],
-  "security": [
-    {
-      "cookieAuth": []
-    }
-  ],
-  "paths": {
-    "/v1/health": {
-      "get": {
-        "operationId": "health",
-        "summary": "Liveness probe",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Health"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/openapi.json": {
-      "get": {
-        "operationId": "openapi",
-        "summary": "This OpenAPI document",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "OpenAPI 3.0 document",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/auth/login": {
-      "post": {
-        "operationId": "login",
-        "summary": "Start a panel session",
-        "security": [],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LoginResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
-    "/v1/auth/logout": {
-      "post": {
-        "operationId": "logout",
-        "summary": "End the current session",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Logged out",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Ok"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/v1/auth/me": {
-      "get": {
-        "operationId": "me",
-        "summary": "Current user and CSRF token",
-        "responses": {
-          "200": {
-            "description": "Current account",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "user",
-                    "csrf"
-                  ],
-                  "properties": {
-                    "user": {
-                      "$ref": "#/components/schemas/User"
-                    },
-                    "csrf": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          }
-        }
-      }
-    },
-    "/v1/auth/password": {
-      "post": {
-        "operationId": "changePassword",
-        "summary": "Change own password",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PasswordChange"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Changed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PasswordChanged"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/adminer/authorize": {
-      "get": {
-        "operationId": "adminerAuthorize",
-        "summary": "Internal Adminer auth_request",
-        "description": "Used by nginx auth_request for /adminer/<user-id>/. Accepts a panel session cookie or HTTP Basic panel credentials and returns 204 when the credentials are valid and the user matches the authenticated account (or the caller is root).",
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "X-Original-URI",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Authorized"
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/files/authorize": {
-      "get": {
-        "operationId": "filesAuthorize",
-        "summary": "Internal file-access auth_request",
-        "description": "Used by nginx auth_request for /files/<user-id>/. Accepts a panel session cookie or HTTP Basic panel credentials, checks account ownership (or root), and applies login throttling. Basic auth does not create a web session.",
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "X-Original-URI",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Authorized"
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/metrics": {
-      "get": {
-        "operationId": "metrics",
-        "summary": "Aggregate login throttle counters",
-        "responses": {
-          "200": {
-            "description": "Metrics",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThrottleMetrics"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/v1/metrics/prometheus": {
-      "get": {
-        "operationId": "metricsPrometheus",
-        "summary": "Prometheus throttle counters",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Prometheus text",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/users": {
-      "get": {
-        "operationId": "listUsers",
-        "summary": "List hosting users (root)",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/User"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      },
-      "post": {
-        "operationId": "createUser",
-        "summary": "Create a hosting user (root)",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateUser"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/User"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "getUser",
-        "summary": "Get a hosting user (root or self)",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/User"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "updateUser",
-        "summary": "Update password, role or disabled (root)",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateUser"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/User"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/actions": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "post": {
-        "operationId": "userAction",
-        "summary": "Start, stop or delete a hosting user",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "description": "Root or self may start/stop; delete is root-only and requires confirm=true. Stop disables web/FPM and cron while SFTP, Dufs and databases remain available.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UserAction"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/User"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/keys": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "listUserKeys",
-        "summary": "List user SSH keys",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/UserKey"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "addUserKey",
-        "summary": "Install a user SSH key",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateUserKey"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserKey"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/keys/{key_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/KeyId"
-        }
-      ],
-      "delete": {
-        "operationId": "removeUserKey",
-        "summary": "Remove a user SSH key",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Removed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemovedId"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "listUserDatabases",
-        "summary": "List active user databases",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/UserDatabase"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "addUserDatabase",
-        "summary": "Create a custom-named user database",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateUserDatabase"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserDatabase"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases/{database_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/DatabaseId"
-        }
-      ],
-      "delete": {
-        "operationId": "removeUserDatabase",
-        "summary": "Request helper deletion of a user database",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Queued for deletion",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "id",
-                    "deleting"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "integer"
-                    },
-                    "deleting": {
-                      "type": "boolean"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "updateUserDatabase",
-        "summary": "Enable or disable the optional per-database password user",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateUserDatabase"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UserDatabase"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/cron": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "listCronJobs",
-        "summary": "List user cron jobs",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/CronJob"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "addCronJob",
-        "summary": "Add a user crontab entry",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateCronJob"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CronJob"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/cron/{job_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/CronJobId"
-        }
-      ],
-      "patch": {
-        "operationId": "updateCronJob",
-        "summary": "Update a user crontab entry",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateCronJob"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CronJob"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "removeCronJob",
-        "summary": "Remove a user crontab entry",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Removed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemovedId"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/domains": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "listUserDomains",
-        "summary": "List user domains",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Domain"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "createUserDomain",
-        "summary": "Bind a hostname to the user's relative web path",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateDomain"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Domain"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/domains/{host}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/Host"
-        }
-      ],
-      "get": {
-        "operationId": "getUserDomain",
-        "summary": "Get a user domain",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Domain"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "delete": {
-        "operationId": "deleteUserDomain",
-        "summary": "Unbind a user domain",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Removed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "host",
-                    "removed"
-                  ],
-                  "properties": {
-                    "host": {
-                      "type": "string"
-                    },
-                    "removed": {
-                      "type": "boolean"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "patch": {
-        "operationId": "updateUserDomain",
-        "summary": "Update a domain's web path or PHP version",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "web_path": {
-                    "type": "string"
-                  },
-                  "php": {
-                    "type": "string",
-                    "enum": [
-                      "8.2",
-                      "8.5"
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Domain"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/domains/{host}/verify": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/Host"
-        }
-      ],
-      "post": {
-        "operationId": "verifyUserDomain",
-        "summary": "Queue DNS verification for a user domain",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Queued",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Verify"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases/{database_id}/password": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/DatabaseId"
-        }
-      ],
-      "get": {
-        "operationId": "getUserDatabasePassword",
-        "summary": "Reveal the generated password for an enabled database password user",
-        "responses": {
-          "200": {
-            "description": "Credentials",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DatabaseCredentials"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases/{database_id}/rotate": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/DatabaseId"
-        }
-      ],
-      "post": {
-        "operationId": "rotateUserDatabasePassword",
-        "summary": "Rotate the database password and return the new credentials once",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Credentials",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DatabaseCredentials"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases/{database_id}/backups": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/DatabaseId"
-        }
-      ],
-      "get": {
-        "operationId": "listDatabaseBackups",
-        "summary": "List recorded backup metadata for a user database",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DatabaseBackup"
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "addDatabaseBackup",
-        "summary": "Record backup metadata for a user database",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateDatabaseBackup"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DatabaseBackup"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/databases/{database_id}/backups/{backup_id}": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        },
-        {
-          "$ref": "#/components/parameters/DatabaseId"
-        },
-        {
-          "$ref": "#/components/parameters/BackupId"
-        }
-      ],
-      "delete": {
-        "operationId": "removeDatabaseBackup",
-        "summary": "Remove one backup metadata record",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Removed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "id",
-                    "removed"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "integer"
-                    },
-                    "removed": {
-                      "type": "boolean"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/v1/users/{user_id}/rename": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/UserId"
-        }
-      ],
-      "get": {
-        "operationId": "getUserRename",
-        "summary": "Get the latest admin rename maintenance job for a user",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RenameJob"
-                }
-              }
-            }
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      },
-      "post": {
-        "operationId": "requestUserRename",
-        "summary": "Queue an explicit admin-only rename maintenance job for a stopped user",
-        "security": [
-          {
-            "cookieAuth": [],
-            "csrfToken": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RequestRename"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Queued",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RenameJob"
-                }
-              }
-            }
-          },
-          "BadRequest": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "Unauthorized": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "Forbidden": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "NotFound": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "Conflict": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "UnsupportedMedia": {
-            "$ref": "#/components/responses/UnsupportedMedia"
-          }
-        }
-      }
-    }
-  },
   "components": {
-    "securitySchemes": {
-      "cookieAuth": {
-        "type": "apiKey",
-        "in": "cookie",
-        "name": "__Host-r3panel",
-        "description": "Session cookie from /v1/auth/login. Requires HTTPS."
-      },
-      "csrfToken": {
-        "type": "apiKey",
-        "in": "header",
-        "name": "X-CSRF-Token",
-        "description": "Per-session CSRF token from login or /v1/auth/me."
-      },
-      "basicAuth": {
-        "type": "http",
-        "scheme": "basic",
-        "description": "Panel username and password for auth_request endpoints/WebDAV."
-      }
-    },
     "parameters": {
-      "UserId": {
-        "name": "user_id",
+      "BackupId": {
         "in": "path",
+        "name": "backup_id",
         "required": true,
         "schema": {
-          "type": "integer",
-          "minimum": 20000,
-          "maximum": 59999
-        }
-      },
-      "Host": {
-        "name": "host",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "string",
-          "maxLength": 253
-        }
-      },
-      "KeyId": {
-        "name": "key_id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "integer",
-          "minimum": 1
-        }
-      },
-      "DatabaseId": {
-        "name": "database_id",
-        "in": "path",
-        "required": true,
-        "schema": {
-          "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "CronJobId": {
-        "name": "job_id",
         "in": "path",
+        "name": "job_id",
         "required": true,
         "schema": {
-          "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "DatabaseId": {
+        "in": "path",
+        "name": "database_id",
+        "required": true,
+        "schema": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "Host": {
+        "in": "path",
+        "name": "host",
+        "required": true,
+        "schema": {
+          "maxLength": 253,
+          "type": "string"
         }
       },
       "IdempotencyKey": {
-        "name": "Idempotency-Key",
         "in": "header",
+        "name": "Idempotency-Key",
         "required": true,
         "schema": {
-          "type": "string",
-          "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[!-~]+$"
+          "minLength": 1,
+          "pattern": "^[!-~]+$",
+          "type": "string"
         }
       },
-      "BackupId": {
-        "name": "backup_id",
+      "KeyId": {
         "in": "path",
+        "name": "key_id",
         "required": true,
         "schema": {
-          "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "UserId": {
+        "in": "path",
+        "name": "user_id",
+        "required": true,
+        "schema": {
+          "maximum": 59999,
+          "minimum": 20000,
+          "type": "integer"
         }
       }
     },
     "responses": {
       "BadRequest": {
-        "description": "Bad request",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
           }
-        }
-      },
-      "Unauthorized": {
-        "description": "Unauthenticated",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "Forbidden": {
-        "description": "Forbidden",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "NotFound": {
-        "description": "Not found",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
+        },
+        "description": "Bad request"
       },
       "Conflict": {
-        "description": "Conflict",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
           }
-        }
+        },
+        "description": "Conflict"
       },
-      "UnsupportedMedia": {
-        "description": "Content-Type must be application/json",
+      "Forbidden": {
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
           }
-        }
+        },
+        "description": "Forbidden"
+      },
+      "NotFound": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "Not found"
       },
       "RateLimited": {
-        "description": "Too many attempts",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
           }
-        }
+        },
+        "description": "Too many attempts"
       },
       "ServerError": {
-        "description": "Internal error",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
           }
-        }
+        },
+        "description": "Internal error"
+      },
+      "Unauthorized": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "Unauthenticated"
+      },
+      "UnsupportedMedia": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "Content-Type must be application/json"
       }
     },
     "schemas": {
-      "Error": {
-        "type": "object",
+      "CreateCronJob": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "memory_mb": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
         "required": [
-          "code",
-          "message"
+          "schedule",
+          "command"
         ],
+        "type": "object"
+      },
+      "CreateDatabaseBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "checksum_sha256": {
+            "pattern": "^([0-9a-fA-F]{64})?$",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "recorded",
+              "verified",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
+      "CreateDomain": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "php": {
+            "description": "Domain PHP version; defaults to the user default PHP.",
+            "enum": [
+              "8.2",
+              "8.5"
+            ],
+            "type": "string"
+          },
+          "web_path": {
+            "default": "public_html",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host"
+        ],
+        "type": "object"
+      },
+      "CreateUser": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "php": {
+            "type": "string"
+          },
+          "quota_mb": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "root",
+              "user"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "CreateUserDatabase": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Database suffix; stored as <username>_<suffix>.",
+            "pattern": "^[a-z0-9][a-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "password_user": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateUserKey": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "public_key"
+        ],
+        "type": "object"
+      },
+      "CronJob": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "log_file": {
+            "type": "string"
+          },
+          "memory_mb": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "schedule",
+          "command",
+          "enabled",
+          "created_at",
+          "updated_at",
+          "timeout_seconds",
+          "memory_mb",
+          "log_file"
+        ],
+        "type": "object"
+      },
+      "DatabaseBackup": {
+        "properties": {
+          "checksum_sha256": {
+            "type": "string"
+          },
+          "completed_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "database_id": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "recorded",
+              "verified",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "database_id",
+          "user_id",
+          "label",
+          "size_bytes",
+          "checksum_sha256",
+          "status",
+          "created_at",
+          "completed_at"
+        ],
+        "type": "object"
+      },
+      "DatabaseCredentials": {
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "username",
+          "password",
+          "version",
+          "rotated_at"
+        ],
+        "type": "object"
+      },
+      "Domain": {
+        "properties": {
+          "checked_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "failed_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "host": {
+            "type": "string"
+          },
+          "php": {
+            "description": "Configured PHP version (see config php_versions).",
+            "enum": [
+              "8.2",
+              "8.5"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "verified",
+              "failing"
+            ],
+            "type": "string"
+          },
+          "txt_name": {
+            "type": "string"
+          },
+          "txt_value": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "verified_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "verify_token": {
+            "type": "string"
+          },
+          "web_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "user_id",
+          "web_path",
+          "php",
+          "status",
+          "verify_token",
+          "txt_name",
+          "txt_value"
+        ],
+        "type": "object"
+      },
+      "Error": {
         "properties": {
           "code": {
             "type": "string"
@@ -1804,84 +491,67 @@
           "message": {
             "type": "string"
           }
-        }
-      },
-      "Ok": {
-        "type": "object",
+        },
         "required": [
-          "ok"
+          "code",
+          "message"
         ],
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          }
-        }
+        "type": "object"
       },
       "Health": {
-        "type": "object",
-        "required": [
-          "ok"
-        ],
         "properties": {
           "ok": {
             "type": "boolean"
           }
-        }
-      },
-      "RemovedId": {
-        "type": "object",
+        },
         "required": [
-          "id"
+          "ok"
         ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "removed": {
-            "type": "boolean"
-          },
-          "deleting": {
-            "type": "boolean"
-          }
-        }
+        "type": "object"
       },
       "LoginRequest": {
-        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
         "required": [
           "username",
           "password"
         ],
-        "additionalProperties": false,
-        "properties": {
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          }
-        }
+        "type": "object"
       },
       "LoginResponse": {
-        "type": "object",
+        "properties": {
+          "csrf": {
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        },
         "required": [
           "user",
           "csrf"
         ],
+        "type": "object"
+      },
+      "Ok": {
         "properties": {
-          "user": {
-            "$ref": "#/components/schemas/User"
-          },
-          "csrf": {
-            "type": "string"
+          "ok": {
+            "type": "boolean"
           }
-        }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
       },
       "PasswordChange": {
-        "type": "object",
-        "required": [
-          "current_password",
-          "new_password"
-        ],
         "additionalProperties": false,
         "properties": {
           "current_password": {
@@ -1890,14 +560,14 @@
           "new_password": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "type": "object"
       },
       "PasswordChanged": {
-        "type": "object",
-        "required": [
-          "ok",
-          "sessions_revoked"
-        ],
         "properties": {
           "ok": {
             "type": "boolean"
@@ -1905,10 +575,263 @@
           "sessions_revoked": {
             "type": "integer"
           }
-        }
+        },
+        "required": [
+          "ok",
+          "sessions_revoked"
+        ],
+        "type": "object"
+      },
+      "RemovedId": {
+        "properties": {
+          "deleting": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "RenameJob": {
+        "properties": {
+          "backup_dir": {
+            "type": "string"
+          },
+          "completed_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "new_username": {
+            "type": "string"
+          },
+          "old_username": {
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "pending",
+              "backed_up",
+              "services_stopped",
+              "os_renamed",
+              "databases_ready",
+              "state_committed",
+              "completed",
+              "rolled_back"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "old_username",
+          "new_username",
+          "status",
+          "stage",
+          "backup_dir",
+          "error",
+          "created_at",
+          "updated_at",
+          "completed_at"
+        ],
+        "type": "object"
+      },
+      "RequestRename": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "new_username": {
+            "pattern": "^[a-z][a-z0-9_]{2,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_username",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "ThrottleCounters": {
+        "properties": {
+          "blocked": {
+            "type": "integer"
+          },
+          "failures": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "tracked": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limit",
+          "tracked",
+          "blocked",
+          "failures"
+        ],
+        "type": "object"
+      },
+      "ThrottleMetrics": {
+        "properties": {
+          "ip": {
+            "$ref": "#/components/schemas/ThrottleCounters"
+          },
+          "username": {
+            "$ref": "#/components/schemas/ThrottleCounters"
+          },
+          "window_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_seconds",
+          "username",
+          "ip"
+        ],
+        "type": "object"
+      },
+      "UpdateCronJob": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "memory_mb": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateUser": {
+        "additionalProperties": false,
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "root",
+              "user"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateUserDatabase": {
+        "additionalProperties": false,
+        "properties": {
+          "password_user": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "password_user"
+        ],
+        "type": "object"
       },
       "User": {
-        "type": "object",
+        "properties": {
+          "crontab": {
+            "type": "string"
+          },
+          "database_user": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "php": {
+            "type": "string"
+          },
+          "quota_inodes": {
+            "type": "integer"
+          },
+          "quota_mb": {
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "root",
+              "user"
+            ],
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unix_user": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
         "required": [
           "id",
           "username",
@@ -1924,280 +847,57 @@
           "database_user",
           "crontab"
         ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "username": {
-            "type": "string"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "root",
-              "user"
-            ]
-          },
-          "disabled": {
-            "type": "boolean"
-          },
-          "state": {
-            "type": "string"
-          },
-          "root": {
-            "type": "string"
-          },
-          "php": {
-            "type": "string"
-          },
-          "quota_mb": {
-            "type": "integer"
-          },
-          "quota_inodes": {
-            "type": "integer"
-          },
-          "unix_user": {
-            "type": "string"
-          },
-          "database_user": {
-            "type": "string"
-          },
-          "crontab": {
-            "type": "string"
-          }
-        }
-      },
-      "CreateUser": {
-        "type": "object",
-        "required": [
-          "username",
-          "password"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "root",
-              "user"
-            ]
-          },
-          "php": {
-            "type": "string"
-          },
-          "quota_mb": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "display_name": {
-            "type": "string"
-          }
-        }
-      },
-      "UpdateUser": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "password": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "root",
-              "user"
-            ]
-          },
-          "disabled": {
-            "type": "boolean"
-          },
-          "display_name": {
-            "type": "string"
-          }
-        }
+        "type": "object"
       },
       "UserAction": {
-        "type": "object",
-        "required": [
-          "action"
-        ],
         "additionalProperties": false,
         "properties": {
           "action": {
-            "type": "string",
             "enum": [
               "start",
               "stop",
               "delete"
-            ]
+            ],
+            "type": "string"
           },
           "confirm": {
             "type": "boolean"
           }
-        }
-      },
-      "Domain": {
-        "type": "object",
+        },
         "required": [
-          "host",
-          "user_id",
-          "web_path",
-          "php",
-          "status",
-          "verify_token",
-          "txt_name",
-          "txt_value"
+          "action"
         ],
+        "type": "object"
+      },
+      "UserDatabase": {
         "properties": {
-          "host": {
-            "type": "string"
-          },
-          "user_id": {
+          "created_at": {
             "type": "integer"
           },
-          "web_path": {
-            "type": "string"
-          },
-          "php": {
-            "type": "string",
-            "enum": [
-              "8.2",
-              "8.5"
-            ],
-            "description": "Configured PHP version (see config php_versions)."
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "verified",
-              "failing"
-            ]
-          },
-          "verify_token": {
-            "type": "string"
-          },
-          "txt_name": {
-            "type": "string"
-          },
-          "txt_value": {
-            "type": "string"
-          },
-          "verified_at": {
-            "type": "integer",
-            "nullable": true
-          },
-          "checked_at": {
-            "type": "integer",
-            "nullable": true
-          },
-          "failed_at": {
-            "type": "integer",
-            "nullable": true
-          }
-        }
-      },
-      "CreateDomain": {
-        "type": "object",
-        "required": [
-          "host"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "host": {
-            "type": "string"
-          },
-          "web_path": {
-            "type": "string",
-            "default": "public_html"
-          },
-          "php": {
-            "type": "string",
-            "enum": [
-              "8.2",
-              "8.5"
-            ],
-            "description": "Domain PHP version; defaults to the user default PHP."
-          }
-        }
-      },
-      "Verify": {
-        "type": "object",
-        "required": [
-          "host",
-          "user_id",
-          "queued"
-        ],
-        "properties": {
-          "host": {
-            "type": "string"
-          },
-          "user_id": {
-            "type": "integer"
-          },
-          "queued": {
-            "type": "boolean"
-          }
-        }
-      },
-      "UserKey": {
-        "type": "object",
-        "required": [
-          "id",
-          "user_id",
-          "name",
-          "public_key",
-          "fingerprint",
-          "created_at"
-        ],
-        "properties": {
           "id": {
             "type": "integer"
           },
+          "name": {
+            "type": "string"
+          },
+          "password_rotated_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "password_user": {
+            "type": "boolean"
+          },
+          "password_version": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
           "user_id": {
             "type": "integer"
-          },
-          "name": {
-            "type": "string"
-          },
-          "public_key": {
-            "type": "string"
-          },
-          "fingerprint": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "integer"
           }
-        }
-      },
-      "CreateUserKey": {
-        "type": "object",
-        "required": [
-          "name",
-          "public_key"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "public_key": {
-            "type": "string"
-          }
-        }
-      },
-      "UserDatabase": {
-        "type": "object",
+        },
         "required": [
           "id",
           "user_id",
@@ -2208,398 +908,1766 @@
           "password_version",
           "password_rotated_at"
         ],
+        "type": "object"
+      },
+      "UserKey": {
         "properties": {
-          "id": {
+          "created_at": {
             "type": "integer"
           },
-          "user_id": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
             "type": "integer"
           },
           "name": {
             "type": "string"
           },
-          "state": {
+          "public_key": {
             "type": "string"
-          },
-          "created_at": {
-            "type": "integer"
-          },
-          "password_user": {
-            "type": "boolean"
-          },
-          "password_version": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "password_rotated_at": {
-            "type": "integer",
-            "nullable": true
-          }
-        }
-      },
-      "CreateUserDatabase": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9_]{0,63}$",
-            "description": "Database suffix; stored as <username>_<suffix>."
-          },
-          "password_user": {
-            "type": "boolean",
-            "default": false
-          }
-        }
-      },
-      "CronJob": {
-        "type": "object",
-        "required": [
-          "id",
-          "user_id",
-          "schedule",
-          "command",
-          "enabled",
-          "created_at",
-          "updated_at",
-          "timeout_seconds",
-          "memory_mb",
-          "log_file"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
           },
           "user_id": {
             "type": "integer"
-          },
-          "schedule": {
-            "type": "string"
-          },
-          "command": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "created_at": {
-            "type": "integer"
-          },
-          "updated_at": {
-            "type": "integer"
-          },
-          "timeout_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "memory_mb": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "log_file": {
-            "type": "string"
           }
-        }
-      },
-      "CreateCronJob": {
-        "type": "object",
-        "required": [
-          "schedule",
-          "command"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "schedule": {
-            "type": "string"
-          },
-          "command": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "timeout_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "memory_mb": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "UpdateCronJob": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "schedule": {
-            "type": "string"
-          },
-          "command": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "timeout_seconds": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "memory_mb": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "ThrottleCounters": {
-        "type": "object",
-        "required": [
-          "limit",
-          "tracked",
-          "blocked",
-          "failures"
-        ],
-        "properties": {
-          "limit": {
-            "type": "integer"
-          },
-          "tracked": {
-            "type": "integer"
-          },
-          "blocked": {
-            "type": "integer"
-          },
-          "failures": {
-            "type": "integer"
-          }
-        }
-      },
-      "ThrottleMetrics": {
-        "type": "object",
-        "required": [
-          "window_seconds",
-          "username",
-          "ip"
-        ],
-        "properties": {
-          "window_seconds": {
-            "type": "integer"
-          },
-          "username": {
-            "$ref": "#/components/schemas/ThrottleCounters"
-          },
-          "ip": {
-            "$ref": "#/components/schemas/ThrottleCounters"
-          }
-        }
-      },
-      "UpdateUserDatabase": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "password_user"
-        ],
-        "properties": {
-          "password_user": {
-            "type": "boolean"
-          }
-        }
-      },
-      "DatabaseCredentials": {
-        "type": "object",
-        "required": [
-          "username",
-          "password",
-          "version",
-          "rotated_at"
-        ],
-        "properties": {
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "rotated_at": {
-            "type": "integer"
-          }
-        }
-      },
-      "CreateDatabaseBackup": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "label"
-        ],
-        "properties": {
-          "label": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "size_bytes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "checksum_sha256": {
-            "type": "string",
-            "pattern": "^([0-9a-fA-F]{64})?$"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "recorded",
-              "verified",
-              "failed"
-            ]
-          }
-        }
-      },
-      "DatabaseBackup": {
-        "type": "object",
-        "required": [
-          "id",
-          "database_id",
-          "user_id",
-          "label",
-          "size_bytes",
-          "checksum_sha256",
-          "status",
-          "created_at",
-          "completed_at"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "database_id": {
-            "type": "integer"
-          },
-          "user_id": {
-            "type": "integer"
-          },
-          "label": {
-            "type": "string"
-          },
-          "size_bytes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "checksum_sha256": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "recorded",
-              "verified",
-              "failed"
-            ]
-          },
-          "created_at": {
-            "type": "integer"
-          },
-          "completed_at": {
-            "type": "integer",
-            "nullable": true
-          }
-        }
-      },
-      "RequestRename": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "new_username",
-          "confirm"
-        ],
-        "properties": {
-          "new_username": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{2,31}$"
-          },
-          "confirm": {
-            "type": "boolean",
-            "enum": [
-              true
-            ]
-          }
-        }
-      },
-      "RenameJob": {
-        "type": "object",
+        },
         "required": [
           "id",
           "user_id",
-          "old_username",
-          "new_username",
-          "status",
-          "stage",
-          "backup_dir",
-          "error",
-          "created_at",
-          "updated_at",
-          "completed_at"
+          "name",
+          "public_key",
+          "fingerprint",
+          "created_at"
         ],
+        "type": "object"
+      },
+      "Verify": {
         "properties": {
-          "id": {
-            "type": "integer"
+          "host": {
+            "type": "string"
+          },
+          "queued": {
+            "type": "boolean"
           },
           "user_id": {
             "type": "integer"
-          },
-          "old_username": {
-            "type": "string"
-          },
-          "new_username": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "running",
-              "completed",
-              "failed"
-            ]
-          },
-          "stage": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "backed_up",
-              "services_stopped",
-              "os_renamed",
-              "databases_ready",
-              "state_committed",
-              "completed",
-              "rolled_back"
-            ]
-          },
-          "backup_dir": {
-            "type": "string"
-          },
-          "error": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "integer"
-          },
-          "updated_at": {
-            "type": "integer"
-          },
-          "completed_at": {
-            "type": "integer",
-            "nullable": true
           }
-        }
+        },
+        "required": [
+          "host",
+          "user_id",
+          "queued"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "basicAuth": {
+        "description": "Panel username and password for auth_request endpoints/WebDAV.",
+        "scheme": "basic",
+        "type": "http"
+      },
+      "cookieAuth": {
+        "description": "Session cookie from /v1/auth/login. Requires HTTPS.",
+        "in": "cookie",
+        "name": "__Host-r3panel",
+        "type": "apiKey"
+      },
+      "csrfToken": {
+        "description": "Per-session CSRF token from login or /v1/auth/me.",
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "type": "apiKey"
       }
     }
-  }
+  },
+  "info": {
+    "description": "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token`. File and Adminer auth_request endpoints also accept HTTP Basic panel credentials for WebDAV/browser clients. Login failures are throttled per username and source address.",
+    "license": {
+      "name": "MIT OR Apache-2.0"
+    },
+    "title": "r3panel operator API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/v1/adminer/authorize": {
+      "get": {
+        "operationId": "adminerAuthorize",
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Internal Adminer auth_request"
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        },
+        "security": [],
+        "summary": "Start a panel session"
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "operationId": "logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "End the current session"
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "csrf": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "$ref": "#/components/schemas/User"
+                    }
+                  },
+                  "required": [
+                    "user",
+                    "csrf"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "Current user and CSRF token"
+      }
+    },
+    "/v1/auth/password": {
+      "post": {
+        "operationId": "changePassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChanged"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Change own password"
+      }
+    },
+    "/v1/files/authorize": {
+      "get": {
+        "operationId": "filesAuthorize",
+        "responses": {
+          "204": {
+            "description": "Authorized"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "summary": "Internal file-access auth_request"
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [],
+        "summary": "Liveness probe"
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThrottleMetrics"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [],
+        "summary": "Aggregate login throttle counters"
+      }
+    },
+    "/v1/metrics/prometheus": {
+      "get": {
+        "operationId": "metricsPrometheus",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [],
+        "summary": "Prometheus throttle counters"
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [],
+        "summary": "This OpenAPI document"
+      }
+    },
+    "/v1/users": {
+      "get": {
+        "operationId": "listUsers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/User"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List hosting users (root)"
+      },
+      "post": {
+        "operationId": "createUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Create a hosting user (root)"
+      }
+    },
+    "/v1/users/{user_id}": {
+      "get": {
+        "operationId": "getUser",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "Get a hosting user (root or self)"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "patch": {
+        "operationId": "updateUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Update password, role, disabled or display name (root)"
+      }
+    },
+    "/v1/users/{user_id}/actions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "userAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Start, stop or delete a hosting user"
+      }
+    },
+    "/v1/users/{user_id}/cron": {
+      "get": {
+        "operationId": "listCronJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CronJob"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List user cron jobs"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "addCronJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCronJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJob"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Add a user crontab entry"
+      }
+    },
+    "/v1/users/{user_id}/cron/{job_id}": {
+      "delete": {
+        "operationId": "removeCronJob",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedId"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Remove a user crontab entry"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/CronJobId"
+        }
+      ],
+      "patch": {
+        "operationId": "updateCronJob",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCronJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Update a user crontab entry"
+      }
+    },
+    "/v1/users/{user_id}/databases": {
+      "get": {
+        "operationId": "listUserDatabases",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserDatabase"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List active user databases"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "addUserDatabase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserDatabase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDatabase"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Create a prefixed user database"
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}": {
+      "delete": {
+        "operationId": "removeUserDatabase",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "deleting": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "deleting"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Request helper deletion of a user database"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "patch": {
+        "operationId": "updateUserDatabase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserDatabase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDatabase"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Enable or disable the optional per-database password user"
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/backups": {
+      "get": {
+        "operationId": "listDatabaseBackups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DatabaseBackup"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List recorded backup metadata for a user database"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "post": {
+        "operationId": "addDatabaseBackup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDatabaseBackup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseBackup"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Record backup metadata for a user database"
+      }
+    },
+    "/v1/users/{user_id}/databases/{database_id}/backups/{backup_id}": {
+      "delete": {
+        "operationId": "removeDatabaseBackup",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Remove one backup metadata record"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        },
+        {
+          "$ref": "#/components/parameters/BackupId"
+        }
+      ]
+    },
+    "/v1/users/{user_id}/databases/{database_id}/password": {
+      "get": {
+        "operationId": "getUserDatabasePassword",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseCredentials"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "Reveal the generated password for an enabled database password user"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ]
+    },
+    "/v1/users/{user_id}/databases/{database_id}/rotate": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/DatabaseId"
+        }
+      ],
+      "post": {
+        "operationId": "rotateUserDatabasePassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseCredentials"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Rotate the database password and return the new credentials once"
+      }
+    },
+    "/v1/users/{user_id}/domains": {
+      "get": {
+        "operationId": "listUserDomains",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Domain"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List user domains"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "createUserDomain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDomain"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Bind a hostname to the user's relative web path"
+      }
+    },
+    "/v1/users/{user_id}/domains/{host}": {
+      "delete": {
+        "operationId": "deleteUserDomain",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "host": {
+                      "type": "string"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Unbind a user domain"
+      },
+      "get": {
+        "operationId": "getUserDomain",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "Get a user domain"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        }
+      ],
+      "patch": {
+        "operationId": "updateUserDomain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "php": {
+                    "type": "string"
+                  },
+                  "web_path": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Update a domain's web path or PHP version"
+      }
+    },
+    "/v1/users/{user_id}/domains/{host}/verify": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        }
+      ],
+      "post": {
+        "operationId": "verifyUserDomain",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Verify"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Queue DNS verification for a user domain"
+      }
+    },
+    "/v1/users/{user_id}/keys": {
+      "get": {
+        "operationId": "listUserKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserKey"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "List user SSH keys"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "addUserKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserKey"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Install a user SSH key"
+      }
+    },
+    "/v1/users/{user_id}/keys/{key_id}": {
+      "delete": {
+        "operationId": "removeUserKey",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Remove a user SSH key"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/KeyId"
+        }
+      ]
+    },
+    "/v1/users/{user_id}/rename": {
+      "get": {
+        "operationId": "getUserRename",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameJob"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "summary": "Get the latest admin rename maintenance job for a user"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "requestUserRename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameJob"
+                }
+              }
+            },
+            "description": "Queued"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "summary": "Queue an explicit admin-only rename maintenance job for a stopped user"
+      }
+    }
+  },
+  "security": [
+    {
+      "cookieAuth": []
+    }
+  ],
+  "servers": [
+    {
+      "description": "Operator panel host (nginx to unix socket)",
+      "url": "https://panel.example.com"
+    }
+  ],
+  "x-r3panel-schema-version": 13
 }

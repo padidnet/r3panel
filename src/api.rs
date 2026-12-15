@@ -22,6 +22,8 @@ use crate::{control, domains, hosting, store, token};
 mod adminer;
 mod files;
 mod metrics;
+mod openapi;
+mod routes;
 mod user_handlers;
 mod users;
 
@@ -32,8 +34,10 @@ enum PasswordOutcome {
     Blocked,
 }
 
-/// Served OpenAPI document.
-pub const OPENAPI: &str = include_str!("../openapi.json");
+/// Generated OpenAPI document derived from the API route table.
+pub fn openapi_json() -> &'static str {
+    openapi::document()
+}
 
 const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
@@ -145,86 +149,75 @@ impl App {
     }
 
     fn route(&mut self, request: &Request) -> Result<Response, ApiError> {
-        let segments: Vec<&str> = request
-            .path
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .collect();
-        match (request.method.as_str(), segments.as_slice()) {
-            ("GET", ["v1", "health"]) => Ok(Response::json(200, json!({ "ok": true }))),
-            ("GET", ["v1", "openapi.json"]) => Ok(Response {
+        let Some((route, params)) = routes::match_route(&request.method, &request.path) else {
+            return Err(ApiError::not_found());
+        };
+        match route.handler {
+            routes::Handler::Health => Ok(Response::json(200, json!({ "ok": true }))),
+            routes::Handler::Openapi => Ok(Response {
                 status: 200,
-                body: OPENAPI.to_string(),
+                body: openapi_json().to_string(),
                 content_type: None,
                 set_cookie: None,
                 www_authenticate: None,
             }),
-            ("POST", ["v1", "auth", "login"]) => self.login(request),
-            ("POST", ["v1", "auth", "logout"]) => self.logout(request),
-            ("GET", ["v1", "auth", "me"]) => self.me(request),
-            ("POST", ["v1", "auth", "password"]) => self.change_password(request),
-            ("GET", ["v1", "adminer", "authorize"]) => self.adminer_authorize(request),
-            ("GET", ["v1", "files", "authorize"]) => self.files_authorize(request),
-            ("GET", ["v1", "metrics"]) => self.metrics(request),
-            ("GET", ["v1", "metrics", "prometheus"]) => self.metrics_prometheus(),
-            ("GET", ["v1", "users"]) => self.list_users(request),
-            ("POST", ["v1", "users"]) => self.create_user(request),
-            ("GET", ["v1", "users", id]) => self.get_user(request, id),
-            ("PATCH", ["v1", "users", id]) => self.update_user(request, id),
-            ("POST", ["v1", "users", id, "rename"]) => self.request_user_rename(request, id),
-            ("GET", ["v1", "users", id, "rename"]) => self.get_user_rename(request, id),
-            ("POST", ["v1", "users", id, "actions"]) => self.user_action(request, id),
-            ("GET", ["v1", "users", id, "keys"]) => self.list_user_keys(request, id),
-            ("POST", ["v1", "users", id, "keys"]) => self.add_user_key(request, id),
-            ("DELETE", ["v1", "users", id, "keys", key_id]) => {
-                self.remove_user_key(request, id, key_id)
+            routes::Handler::Login => self.login(request),
+            routes::Handler::Logout => self.logout(request),
+            routes::Handler::Me => self.me(request),
+            routes::Handler::ChangePassword => self.change_password(request),
+            routes::Handler::AdminerAuthorize => self.adminer_authorize(request),
+            routes::Handler::FilesAuthorize => self.files_authorize(request),
+            routes::Handler::Metrics => self.metrics(request),
+            routes::Handler::MetricsPrometheus => self.metrics_prometheus(),
+            routes::Handler::ListUsers => self.list_users(request),
+            routes::Handler::CreateUser => self.create_user(request),
+            routes::Handler::GetUser => self.get_user(request, params[0]),
+            routes::Handler::UpdateUser => self.update_user(request, params[0]),
+            routes::Handler::RequestUserRename => self.request_user_rename(request, params[0]),
+            routes::Handler::GetUserRename => self.get_user_rename(request, params[0]),
+            routes::Handler::UserAction => self.user_action(request, params[0]),
+            routes::Handler::ListUserKeys => self.list_user_keys(request, params[0]),
+            routes::Handler::AddUserKey => self.add_user_key(request, params[0]),
+            routes::Handler::RemoveUserKey => self.remove_user_key(request, params[0], params[1]),
+            routes::Handler::ListUserDatabases => self.list_user_databases(request, params[0]),
+            routes::Handler::AddUserDatabase => self.add_user_database(request, params[0]),
+            routes::Handler::UpdateUserDatabase => {
+                self.update_user_database(request, params[0], params[1])
             }
-            ("GET", ["v1", "users", id, "databases"]) => self.list_user_databases(request, id),
-            ("POST", ["v1", "users", id, "databases"]) => self.add_user_database(request, id),
-            ("PATCH", ["v1", "users", id, "databases", database_id]) => {
-                self.update_user_database(request, id, database_id)
+            routes::Handler::RemoveUserDatabase => {
+                self.remove_user_database(request, params[0], params[1])
             }
-            ("DELETE", ["v1", "users", id, "databases", database_id]) => {
-                self.remove_user_database(request, id, database_id)
+            routes::Handler::GetUserDatabasePassword => {
+                self.get_user_database_password(request, params[0], params[1])
             }
-            ("GET", ["v1", "users", id, "databases", database_id, "password"]) => {
-                self.get_user_database_password(request, id, database_id)
+            routes::Handler::RotateUserDatabasePassword => {
+                self.rotate_user_database_password(request, params[0], params[1])
             }
-            ("POST", ["v1", "users", id, "databases", database_id, "rotate"]) => {
-                self.rotate_user_database_password(request, id, database_id)
+            routes::Handler::ListDatabaseBackups => {
+                self.list_database_backups(request, params[0], params[1])
             }
-            ("GET", ["v1", "users", id, "databases", database_id, "backups"]) => {
-                self.list_database_backups(request, id, database_id)
+            routes::Handler::AddDatabaseBackup => {
+                self.add_database_backup(request, params[0], params[1])
             }
-            ("POST", ["v1", "users", id, "databases", database_id, "backups"]) => {
-                self.add_database_backup(request, id, database_id)
+            routes::Handler::RemoveDatabaseBackup => {
+                self.remove_database_backup(request, params[0], params[1], params[2])
             }
-            ("DELETE", ["v1", "users", id, "databases", database_id, "backups", backup_id]) => {
-                self.remove_database_backup(request, id, database_id, backup_id)
+            routes::Handler::ListCronJobs => self.list_cron_jobs(request, params[0]),
+            routes::Handler::AddCronJob => self.add_cron_job(request, params[0]),
+            routes::Handler::UpdateCronJob => self.update_cron_job(request, params[0], params[1]),
+            routes::Handler::RemoveCronJob => self.remove_cron_job(request, params[0], params[1]),
+            routes::Handler::ListUserDomains => self.list_user_domains(request, params[0]),
+            routes::Handler::CreateUserDomain => self.create_user_domain(request, params[0]),
+            routes::Handler::GetUserDomain => self.get_user_domain(request, params[0], params[1]),
+            routes::Handler::UpdateUserDomain => {
+                self.update_user_domain(request, params[0], params[1])
             }
-            ("GET", ["v1", "users", id, "cron"]) => self.list_cron_jobs(request, id),
-            ("POST", ["v1", "users", id, "cron"]) => self.add_cron_job(request, id),
-            ("PATCH", ["v1", "users", id, "cron", job_id]) => {
-                self.update_cron_job(request, id, job_id)
+            routes::Handler::VerifyUserDomain => {
+                self.verify_user_domain(request, params[0], params[1])
             }
-            ("DELETE", ["v1", "users", id, "cron", job_id]) => {
-                self.remove_cron_job(request, id, job_id)
+            routes::Handler::DeleteUserDomain => {
+                self.delete_user_domain(request, params[0], params[1])
             }
-            ("GET", ["v1", "users", id, "domains"]) => self.list_user_domains(request, id),
-            ("POST", ["v1", "users", id, "domains"]) => self.create_user_domain(request, id),
-            ("GET", ["v1", "users", id, "domains", host]) => {
-                self.get_user_domain(request, id, host)
-            }
-            ("PATCH", ["v1", "users", id, "domains", host]) => {
-                self.update_user_domain(request, id, host)
-            }
-            ("POST", ["v1", "users", id, "domains", host, "verify"]) => {
-                self.verify_user_domain(request, id, host)
-            }
-            ("DELETE", ["v1", "users", id, "domains", host]) => {
-                self.delete_user_domain(request, id, host)
-            }
-            _ => Err(ApiError::not_found()),
         }
     }
 

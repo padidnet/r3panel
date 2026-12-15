@@ -1,9 +1,9 @@
-#!/bin/bash
+#!/bin/sh
 # Real end-to-end integration test for r3panel.
 # Runs on an ephemeral Debian/Ubuntu VM with nginx, php8.2-fpm, MariaDB,
-# systemd, cron, sshd and root. Installs the deployed units/configuration
-# from this repository and exercises CLI/API + helper + web + files + Adminer.
-set -euo pipefail
+# systemd, cron, sshd and root. Installs r3panel with install.sh and exercises
+# CLI/API + helper + web + files + Adminer + rename + uninstall.
+set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "integration.sh must run as root (use sudo)" >&2
@@ -19,21 +19,26 @@ SHOP_PASSWORD='shop integration password 123'
 log() { echo "== $*"; }
 # Self-signed HTTPS is used because production cookies are Secure.
 curl() { command curl -k "$@"; }
-on_error() {
-    echo "== integration failure diagnostics (line ${BASH_LINENO[0]:-?})" >&2
-    journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
-    systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
-    r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
+on_exit() {
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "== integration failure diagnostics (exit $rc)" >&2
+        journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
+        systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
+        r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
+    fi
 }
-trap on_error ERR
+trap on_exit 0
 wait_for() {
-    local desc="$1"
+    wait_desc=$1
     shift
-    for _ in $(seq 1 120); do
+    wait_count=0
+    while [ "$wait_count" -lt 120 ]; do
         if "$@"; then return 0; fi
+        wait_count=$((wait_count + 1))
         sleep 1
     done
-    echo "timed out waiting for $desc" >&2
+    echo "timed out waiting for $wait_desc" >&2
     return 1
 }
 
@@ -60,17 +65,17 @@ grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
 
 # Test-only DNS TXT responder: answers from the panel's domains table.
 cat > /usr/local/bin/r3panel-test-dig <<'DIG'
-#!/usr/bin/env python3
-import sqlite3, sys
-name = sys.argv[-1]
-host = name[len('_r3panel.'):] if name.startswith('_r3panel.') else name
-try:
-    con = sqlite3.connect('/var/lib/r3panel/state.db')
-    row = con.execute('SELECT verify_token FROM domains WHERE host = ?', (host,)).fetchone()
-    if row:
-        print('"r3panel-verify=%s"' % row[0])
-except Exception:
-    pass
+#!/bin/sh
+for arg in "$@"; do name=$arg; done
+case "$name" in
+    _r3panel.*) host=${name#_r3panel.} ;;
+    *) host=$name ;;
+esac
+token=$(sqlite3 /var/lib/r3panel/state.db \
+    "SELECT verify_token FROM domains WHERE host = '$host';" 2>/dev/null || true)
+if [ -n "$token" ]; then
+    printf '"r3panel-verify=%s"\n' "$token"
+fi
 DIG
 chmod 0755 /usr/local/bin/r3panel-test-dig
 
@@ -91,31 +96,33 @@ wait_active() { systemctl is-active --quiet "$1"; }
 log "bootstrap root user and create hosting user via CLI"
 printf '%s\n' 'root integration password 123' | runuser -u r3panel -- \
     r3panel --config "$CONFIG" user add siteadmin --role root --json > /tmp/root.json
-ROOT_ID="$(python3 -c 'import json; print(json.load(open("/tmp/root.json"))["id"])')"
+ROOT_ID="$(jq -r .id /tmp/root.json)"
 printf '%s\n' "$SHOP_PASSWORD" | runuser -u r3panel -- \
     r3panel --config "$CONFIG" user add shop --php 8.2 --quota-mb 0 --json > /tmp/shop.json
-SHOP_ID="$(python3 -c 'import json; print(json.load(open("/tmp/shop.json"))["id"])')"
+SHOP_ID="$(jq -r .id /tmp/shop.json)"
 SHOP_USER=shop
-export SHOP_ID ROOT_ID
-wait_for "users running" bash -c '
+export SHOP_ID ROOT_ID SHOP_USER SITE_HOST PANEL_HOST
+wait_for "users running" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
-  python3 -c "import json,sys; d=json.load(sys.stdin); assert all(u[\"state\"] == \"running\" for u in d if u[\"id\"] in (int(\"$ROOT_ID\"), int(\"$SHOP_ID\")))"'
+  jq -e '\''all(.[]; (((.id|tostring) != env.ROOT_ID and (.id|tostring) != env.SHOP_ID) or .state == "running"))'\'' >/dev/null'
 
 log "API login and domain/database/cron setup"
 curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
     -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \
     https://127.0.0.1:8443/v1/auth/login
 COOKIE="$(grep -i '^set-cookie:' /tmp/login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
-CSRF="$(python3 -c 'import json; print(json.load(open("/tmp/body.json"))["csrf"])')"
+CSRF="$(jq -r .csrf /tmp/body.json)"
 test -n "$COOKIE"
 api() {
-    local method="$1" path="$2" data="${3:-}"
-    if [ -n "$data" ]; then
+    api_method=$1
+    api_path=$2
+    api_data=${3:-}
+    if [ -n "$api_data" ]; then
         curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
-            -H 'Content-Type: application/json' -X "$method" -d "$data" "https://127.0.0.1:8443$path"
+            -H 'Content-Type: application/json' -X "$api_method" -d "$api_data" "https://127.0.0.1:8443$api_path"
     else
         curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $COOKIE" -H "X-CSRF-Token: $CSRF" \
-            -X "$method" "https://127.0.0.1:8443$path"
+            -X "$api_method" "https://127.0.0.1:8443$api_path"
     fi
 }
 
@@ -123,26 +130,26 @@ api POST "/v1/users/$SHOP_ID/domains" \
     '{"host":"'"$SITE_HOST"'","web_path":"sites/shop","php":"8.2"}' > /tmp/domain.json
 api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
 api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb","password_user":true}' >/tmp/db.json
-DB_ID="$(python3 -c 'import json; print(json.load(open("/tmp/db.json"))["id"])')"
+DB_ID="$(jq -r .id /tmp/db.json)"
 api POST "/v1/users/$SHOP_ID/cron" \
     '{"schedule":"* * * * *","command":"echo cron-ok","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
-JOB_ID="$(python3 -c 'import json; print(json.load(open("/tmp/cron.json"))["id"])')"
+JOB_ID="$(jq -r .id /tmp/cron.json)"
 
-wait_for "domain verified and routed" bash -c '
+wait_for "domain verified and routed" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf domain list --json |
-  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(x[\"host\"] == \"'$SITE_HOST'\" and x[\"status\"] == \"verified\" for x in d)"'
+  jq -e '\''any(.[]; .host == env.SITE_HOST and .status == "verified")'\'' >/dev/null'
 wait_for "nginx map includes site" grep -q "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map
-wait_for "database created by helper" bash -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null 2>&1"
+wait_for "database created by helper" sh -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null 2>&1"
 api GET "/v1/users/$SHOP_ID/databases/$DB_ID/password" >/tmp/db-password.json
-DB_PASSWORD_USER="$(python3 -c 'import json; print(json.load(open("/tmp/db-password.json"))["username"])')"
-DB_PASSWORD="$(python3 -c 'import json; print(json.load(open("/tmp/db-password.json"))["password"])')"
+DB_PASSWORD_USER="$(jq -r .username /tmp/db-password.json)"
+DB_PASSWORD="$(jq -r .password /tmp/db-password.json)"
 export DB_ID DB_PASSWORD_USER DB_PASSWORD
 test "$DB_PASSWORD_USER" = "r3panel_db_shop_shopdb"
 test "${#DB_PASSWORD}" = 64
-wait_for "password database user created" bash -c '
+wait_for "password database user created" sh -c '
   MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
     -e "USE shop_shopdb" >/dev/null 2>&1'
-wait_for "crontab installed" bash -c "crontab -u $SHOP_USER -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_USER/cron/$JOB_ID'"
+wait_for "crontab installed" sh -c "crontab -u $SHOP_USER -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_USER/cron/$JOB_ID'"
 
 CUSTOM_WEB="/home/$SHOP_USER/sites/shop"
 test -d "$CUSTOM_WEB"
@@ -156,11 +163,11 @@ chmod 0644 "$CUSTOM_WEB/index.php"
 
 log "database password rotation and backup metadata"
 api POST "/v1/users/$SHOP_ID/databases/$DB_ID/rotate" '{}' >/tmp/db-rotate.json
-DB_PASSWORD_2="$(python3 -c 'import json; print(json.load(open("/tmp/db-rotate.json"))["password"])')"
+DB_PASSWORD_2="$(jq -r .password /tmp/db-rotate.json)"
 export DB_PASSWORD_2
 test "$DB_PASSWORD_2" != "$DB_PASSWORD"
-test "$(python3 -c 'import json; print(json.load(open("/tmp/db-rotate.json"))["version"])')" = "2"
-wait_for "rotated password database user" bash -c '
+test "$(jq -r .version /tmp/db-rotate.json)" = "2"
+wait_for "rotated password database user" sh -c '
   MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
     -e "SELECT 1" >/dev/null 2>&1'
 if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
@@ -170,16 +177,16 @@ if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER"
 fi
 api POST "/v1/users/$SHOP_ID/databases/$DB_ID/backups" \
     '{"label":"nightly","size_bytes":1234,"status":"verified"}' >/tmp/backup.json
-BACKUP_ID="$(python3 -c 'import json; print(json.load(open("/tmp/backup.json"))["id"])')"
-python3 -c 'import json; d=json.load(open("/tmp/backup.json")); assert d["label"] == "nightly" and d["status"] == "verified" and d["size_bytes"] == 1234'
+BACKUP_ID="$(jq -r .id /tmp/backup.json)"
+jq -e '.label == "nightly" and .status == "verified" and .size_bytes == 1234' /tmp/backup.json >/dev/null
 api GET "/v1/users/$SHOP_ID/databases/$DB_ID/backups" >/tmp/backups.json
-python3 -c 'import json; d=json.load(open("/tmp/backups.json")); assert len(d) == 1 and d[0]["label"] == "nightly"'
+jq -e 'length == 1 and .[0].label == "nightly"' /tmp/backups.json >/dev/null
 api DELETE "/v1/users/$SHOP_ID/databases/$DB_ID/backups/$BACKUP_ID" >/tmp/backup-remove.json
 api GET "/v1/users/$SHOP_ID/databases/$DB_ID/backups" >/tmp/backups.json
-python3 -c 'import json; d=json.load(open("/tmp/backups.json")); assert len(d) == 0'
+jq -e 'length == 0' /tmp/backups.json >/dev/null
 
 log "nginx -> php8.2-fpm -> MariaDB unix_socket site request"
-wait_for "site executes PHP and DB" bash -c '
+wait_for "site executes PHP and DB" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 echo "site response: $(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)"
@@ -232,15 +239,15 @@ rm -rf "/run/r3panel/$SHOP_USER"
 systemctl start r3panel-helper-boot.service
 test -f "/run/r3panel/$SHOP_USER/ready"
 systemctl start "r3panel-dufs@$SHOP_USER.service" "r3panel-files@$SHOP_USER.socket" php8.2-fpm nginx
-wait_for "site works after boot convergence" bash -c '
+wait_for "site works after boot convergence" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 
 log "stop keeps file/DB access and clears crontab"
 api POST "/v1/users/$SHOP_ID/actions" '{"action":"stop"}' >/dev/null
-wait_for "user stopped" bash -c '
+wait_for "user stopped" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
-  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"state\"] == \"stopped\" for u in d)"'
+  jq -e '\''any(.[]; (.id|tostring) == env.SHOP_ID and .state == "stopped")'\'' >/dev/null'
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_USER/")" = "200"
 test -S "/run/r3panel/$SHOP_USER/files.sock"
@@ -258,19 +265,19 @@ curl -sS -D /tmp/root-login.headers -o /tmp/root-login.json -H "Host: $PANEL_HOS
     -d '{"username":"siteadmin","password":"root integration password 123"}' \
     https://127.0.0.1:8443/v1/auth/login
 ROOT_COOKIE="$(grep -i '^set-cookie:' /tmp/root-login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
-ROOT_CSRF="$(python3 -c 'import json; print(json.load(open("/tmp/root-login.json"))["csrf"])')"
+ROOT_CSRF="$(jq -r .csrf /tmp/root-login.json)"
 export ROOT_COOKIE ROOT_CSRF
 curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" -H "X-CSRF-Token: $ROOT_CSRF" \
     -H 'Content-Type: application/json' -X POST \
     -d '{"new_username":"store","confirm":true}' \
     "https://127.0.0.1:8443/v1/users/$SHOP_ID/rename" >/tmp/rename.json
-python3 -c 'import json; d=json.load(open("/tmp/rename.json")); assert d["status"] == "pending" and d["old_username"] == "shop" and d["new_username"] == "store", d'
-wait_for "rename maintenance completed" bash -c '
+jq -e '.status == "pending" and .old_username == "shop" and .new_username == "store"' /tmp/rename.json >/dev/null
+wait_for "rename maintenance completed" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user rename-status '$SHOP_ID' --json |
-  python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"status\"] == \"completed\" and d[\"stage\"] == \"completed\", d"'
-RENAME_JSON="$(curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" \
-    "https://127.0.0.1:8443/v1/users/$SHOP_ID/rename")"
-BACKUP_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["backup_dir"])' "$RENAME_JSON")"
+  jq -e '\''.status == "completed" and .stage == "completed"'\'' >/dev/null'
+curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID/rename" >/tmp/rename-final.json
+BACKUP_DIR="$(jq -r .backup_dir /tmp/rename-final.json)"
 test -f "$BACKUP_DIR/manifest.json"
 test -f "$BACKUP_DIR/state.db"
 test "$(stat -c %a "$BACKUP_DIR")" = "700"
@@ -289,20 +296,20 @@ fi
 MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
     -e 'USE store_shopdb' >/dev/null
 api GET "/v1/users/$SHOP_ID/databases/$DB_ID/password" >/tmp/db-password-renamed.json
-python3 -c 'import json,sys; d=json.load(open("/tmp/db-password-renamed.json")); assert d["username"] == "r3panel_db_store_shopdb" and d["password"] == sys.argv[1], d' "$DB_PASSWORD_2"
+jq -e --arg password "$DB_PASSWORD_2" '.username == "r3panel_db_store_shopdb" and .password == $password' /tmp/db-password-renamed.json >/dev/null
 wait_for "renamed files service active" systemctl is-active --quiet r3panel-dufs@store.service
 wait_for "renamed files socket active" test -S /run/r3panel/store/files.sock
 test "$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/files/store/")" = "200"
 api POST "/v1/users/$SHOP_ID/actions" '{"action":"start"}' >/dev/null
-wait_for "renamed user running" bash -c '
+wait_for "renamed user running" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
-  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"username\"] == \"store\" and u[\"state\"] == \"running\" for u in d)"'
+  jq -e '\''any(.[]; (.id|tostring) == env.SHOP_ID and .username == "store" and .state == "running")'\'' >/dev/null'
 test -f /etc/php/8.2/fpm/pool.d/store.conf
 test ! -e /etc/php/8.2/fpm/pool.d/shop.conf
 RENAMED_WEB="/home/store/sites/shop"
 sed -i -e "s/'shop'/'store'/g" -e "s/shop_shopdb/store_shopdb/g" "$RENAMED_WEB/index.php"
-wait_for "renamed site serves PHP against renamed database" bash -c '
+wait_for "renamed site serves PHP against renamed database" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 

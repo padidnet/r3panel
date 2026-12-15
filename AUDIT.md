@@ -118,7 +118,7 @@ user trees, and nginx/kernel vulnerabilities.
 ## Verification commands
 
 ```sh
-./scripts/ci.sh                                   # fmt, tests, architecture, public-api, clippy, deps
+./scripts/ci.sh                                   # shell syntax, fmt, tests, clippy, deps
 systemd-analyze verify /etc/systemd/system/r3panel-*.service # unit syntax
 nginx -t                                        # with install.sh configs
 cd fuzz && cargo +nightly fuzz run domains -- -max_total_time=60

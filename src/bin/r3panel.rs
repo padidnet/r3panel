@@ -32,6 +32,7 @@ Commands:
                                   panel-owned directories and the database
   version                         print the version
   serve                           run the unix-socket JSON API
+  openapi                         print the generated OpenAPI 3.0 document
   user add|password|list|disable|enable|start|stop|delete|display-name ...
                                   manage hosting users; passwords are read from stdin
   domain add <user-id> <host> [--web-path PATH] [--php V]
@@ -111,6 +112,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "database" => database(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
         "serve" => r3panel::serve::serve(&config_path),
+        "openapi" => {
+            print!("{}", r3panel::api::openapi_json());
+            Ok(())
+        }
         other => Err(format!("unknown command `{other}` (try `r3panel help`)").into()),
     }
 }

@@ -547,8 +547,9 @@ throttle applies to Basic auth on the file/Adminer authorization endpoints.
 IPv4 clients are keyed per address and IPv6 clients by their /64 prefix; the
 source address is nginx's `X-Real-IP`. Sessions use a 12-hour idle and seven-day
 absolute limit, at most five per user. Passwords are argon2id; session tokens
-are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json`
-and stored as [`openapi.json`](../openapi.json).
+are stored hashed. The OpenAPI document is served at `GET /v1/openapi.json` and
+generated from the Rust route table; [`openapi.json`](../openapi.json) is the
+checked-in generated copy (refresh with `r3panel openapi > openapi.json`).
 
 **Schema v9 was a breaking model change (current schema is v13).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login

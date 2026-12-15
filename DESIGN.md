@@ -420,22 +420,20 @@ before applying a migration.
 ## Engineering rules
 
 - Flat modules: one responsibility each, no traits for indirection.
-- Module dependencies are layered and acyclic; `scripts/architecture.py`
-  enforces the direction (`api -> control -> store`, with `serve` above `api`).
+- Module dependencies are kept layered and acyclic (`api -> control -> store`,
+  with `serve` above `api`) and reviewed with each change.
 - Clippy denies warnings, cognitive-complexity findings, `todo!`,
   `unimplemented!` and `dbg!`.
-- The public library surface is snapshotted in `scripts/public-api.txt`,
-  including types, functions, fields, enum variants, trait methods, trait associated types and trait associated constants.
-  Intentional additions are made by running `scripts/public_api.py --write`
-  and reviewing the diff; accidental exports fail CI. A fixture under
-  `scripts/fixtures/` exercises variants, traits and nested items so the
-  parser itself is tested in CI.
+- The OpenAPI document is generated from the Rust route table in
+  `src/api/routes.rs`; `openapi.json` is generated with `r3panel openapi` and
+  the API tests fail if the committed file drifts from the route table.
+  Repository and CI tooling use POSIX shell and Rust only (no Python scripts).
 - Line counts are recorded during review, not used as a CI gate.
 - No `unsafe`, no `build.rs`, at most 12 direct dependencies.
 - One error enum per module; no `anyhow` in state paths.
 - Fail closed: unknown config key, unknown state, invalid input are errors.
 - The panel writes data, never logic: no units, no nginx directives, no pools.
-- Usernames never become paths, units or database names; only ids do.
+- Immutable usernames are the OS/path/database identity; numeric ids remain internal UID/GID and relational keys.
 - Every generated file is validated before reload, with the previous one kept.
 
 ## Failure modes

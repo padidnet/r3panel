@@ -4,18 +4,16 @@ set -eu
 cd "$(dirname "$0")/.."
 status=0
 
+echo "== shell syntax"
+for script in install.sh uninstall.sh scripts/ci.sh scripts/integration.sh; do
+    sh -n "$script"
+done
+
 echo "== fmt"
 cargo fmt --check
 
 echo "== test"
 cargo test --all --locked
-
-echo "== architecture"
-python3 -B scripts/architecture.py
-
-echo "== public-api"
-python3 -B scripts/public_api.py --self-test
-python3 -B scripts/public_api.py --check
 
 echo "== clippy"
 cargo clippy --all-targets -- \

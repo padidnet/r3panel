@@ -1,0 +1,982 @@
+{
+  "securitySchemes": {
+    "cookieAuth": {
+      "type": "apiKey",
+      "in": "cookie",
+      "name": "__Host-r3panel",
+      "description": "Session cookie from /v1/auth/login. Requires HTTPS."
+    },
+    "csrfToken": {
+      "type": "apiKey",
+      "in": "header",
+      "name": "X-CSRF-Token",
+      "description": "Per-session CSRF token from login or /v1/auth/me."
+    },
+    "basicAuth": {
+      "type": "http",
+      "scheme": "basic",
+      "description": "Panel username and password for auth_request endpoints/WebDAV."
+    }
+  },
+  "parameters": {
+    "UserId": {
+      "name": "user_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 20000,
+        "maximum": 59999
+      }
+    },
+    "Host": {
+      "name": "host",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "string",
+        "maxLength": 253
+      }
+    },
+    "KeyId": {
+      "name": "key_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "DatabaseId": {
+      "name": "database_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "CronJobId": {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "IdempotencyKey": {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "schema": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[!-~]+$"
+      }
+    },
+    "BackupId": {
+      "name": "backup_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+        "type": "integer",
+        "minimum": 1
+      }
+    }
+  },
+  "responses": {
+    "BadRequest": {
+      "description": "Bad request",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "Unauthorized": {
+      "description": "Unauthenticated",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "Forbidden": {
+      "description": "Forbidden",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "NotFound": {
+      "description": "Not found",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "Conflict": {
+      "description": "Conflict",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "UnsupportedMedia": {
+      "description": "Content-Type must be application/json",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "RateLimited": {
+      "description": "Too many attempts",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    },
+    "ServerError": {
+      "description": "Internal error",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Error"
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "Error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "Ok": {
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Health": {
+      "type": "object",
+      "required": [
+        "ok"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "RemovedId": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "removed": {
+          "type": "boolean"
+        },
+        "deleting": {
+          "type": "boolean"
+        }
+      }
+    },
+    "LoginRequest": {
+      "type": "object",
+      "required": [
+        "username",
+        "password"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        }
+      }
+    },
+    "LoginResponse": {
+      "type": "object",
+      "required": [
+        "user",
+        "csrf"
+      ],
+      "properties": {
+        "user": {
+          "$ref": "#/components/schemas/User"
+        },
+        "csrf": {
+          "type": "string"
+        }
+      }
+    },
+    "PasswordChange": {
+      "type": "object",
+      "required": [
+        "current_password",
+        "new_password"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "current_password": {
+          "type": "string"
+        },
+        "new_password": {
+          "type": "string"
+        }
+      }
+    },
+    "PasswordChanged": {
+      "type": "object",
+      "required": [
+        "ok",
+        "sessions_revoked"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "sessions_revoked": {
+          "type": "integer"
+        }
+      }
+    },
+    "User": {
+      "type": "object",
+      "required": [
+        "id",
+        "username",
+        "display_name",
+        "role",
+        "disabled",
+        "state",
+        "root",
+        "php",
+        "quota_mb",
+        "quota_inodes",
+        "unix_user",
+        "database_user",
+        "crontab"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "username": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "root",
+            "user"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "php": {
+          "type": "string"
+        },
+        "quota_mb": {
+          "type": "integer"
+        },
+        "quota_inodes": {
+          "type": "integer"
+        },
+        "unix_user": {
+          "type": "string"
+        },
+        "database_user": {
+          "type": "string"
+        },
+        "crontab": {
+          "type": "string"
+        }
+      }
+    },
+    "CreateUser": {
+      "type": "object",
+      "required": [
+        "username",
+        "password"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "root",
+            "user"
+          ]
+        },
+        "php": {
+          "type": "string"
+        },
+        "quota_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "display_name": {
+          "type": "string"
+        }
+      }
+    },
+    "UpdateUser": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "password": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "root",
+            "user"
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "display_name": {
+          "type": "string"
+        }
+      }
+    },
+    "UserAction": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "start",
+            "stop",
+            "delete"
+          ]
+        },
+        "confirm": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Domain": {
+      "type": "object",
+      "required": [
+        "host",
+        "user_id",
+        "web_path",
+        "php",
+        "status",
+        "verify_token",
+        "txt_name",
+        "txt_value"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "web_path": {
+          "type": "string"
+        },
+        "php": {
+          "type": "string",
+          "enum": [
+            "8.2",
+            "8.5"
+          ],
+          "description": "Configured PHP version (see config php_versions)."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "verified",
+            "failing"
+          ]
+        },
+        "verify_token": {
+          "type": "string"
+        },
+        "txt_name": {
+          "type": "string"
+        },
+        "txt_value": {
+          "type": "string"
+        },
+        "verified_at": {
+          "type": "integer",
+          "nullable": true
+        },
+        "checked_at": {
+          "type": "integer",
+          "nullable": true
+        },
+        "failed_at": {
+          "type": "integer",
+          "nullable": true
+        }
+      }
+    },
+    "CreateDomain": {
+      "type": "object",
+      "required": [
+        "host"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "web_path": {
+          "type": "string",
+          "default": "public_html"
+        },
+        "php": {
+          "type": "string",
+          "enum": [
+            "8.2",
+            "8.5"
+          ],
+          "description": "Domain PHP version; defaults to the user default PHP."
+        }
+      }
+    },
+    "Verify": {
+      "type": "object",
+      "required": [
+        "host",
+        "user_id",
+        "queued"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "queued": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UserKey": {
+      "type": "object",
+      "required": [
+        "id",
+        "user_id",
+        "name",
+        "public_key",
+        "fingerprint",
+        "created_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "public_key": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer"
+        }
+      }
+    },
+    "CreateUserKey": {
+      "type": "object",
+      "required": [
+        "name",
+        "public_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "public_key": {
+          "type": "string"
+        }
+      }
+    },
+    "UserDatabase": {
+      "type": "object",
+      "required": [
+        "id",
+        "user_id",
+        "name",
+        "state",
+        "created_at",
+        "password_user",
+        "password_version",
+        "password_rotated_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "password_user": {
+          "type": "boolean"
+        },
+        "password_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "password_rotated_at": {
+          "type": "integer",
+          "nullable": true
+        }
+      }
+    },
+    "CreateUserDatabase": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_]{0,63}$",
+          "description": "Database suffix; stored as <username>_<suffix>."
+        },
+        "password_user": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "CronJob": {
+      "type": "object",
+      "required": [
+        "id",
+        "user_id",
+        "schedule",
+        "command",
+        "enabled",
+        "created_at",
+        "updated_at",
+        "timeout_seconds",
+        "memory_mb",
+        "log_file"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "log_file": {
+          "type": "string"
+        }
+      }
+    },
+    "CreateCronJob": {
+      "type": "object",
+      "required": [
+        "schedule",
+        "command"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schedule": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "UpdateCronJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schedule": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ThrottleCounters": {
+      "type": "object",
+      "required": [
+        "limit",
+        "tracked",
+        "blocked",
+        "failures"
+      ],
+      "properties": {
+        "limit": {
+          "type": "integer"
+        },
+        "tracked": {
+          "type": "integer"
+        },
+        "blocked": {
+          "type": "integer"
+        },
+        "failures": {
+          "type": "integer"
+        }
+      }
+    },
+    "ThrottleMetrics": {
+      "type": "object",
+      "required": [
+        "window_seconds",
+        "username",
+        "ip"
+      ],
+      "properties": {
+        "window_seconds": {
+          "type": "integer"
+        },
+        "username": {
+          "$ref": "#/components/schemas/ThrottleCounters"
+        },
+        "ip": {
+          "$ref": "#/components/schemas/ThrottleCounters"
+        }
+      }
+    },
+    "UpdateUserDatabase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "password_user"
+      ],
+      "properties": {
+        "password_user": {
+          "type": "boolean"
+        }
+      }
+    },
+    "DatabaseCredentials": {
+      "type": "object",
+      "required": [
+        "username",
+        "password",
+        "version",
+        "rotated_at"
+      ],
+      "properties": {
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rotated_at": {
+          "type": "integer"
+        }
+      }
+    },
+    "CreateDatabaseBackup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checksum_sha256": {
+          "type": "string",
+          "pattern": "^([0-9a-fA-F]{64})?$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "recorded",
+            "verified",
+            "failed"
+          ]
+        }
+      }
+    },
+    "DatabaseBackup": {
+      "type": "object",
+      "required": [
+        "id",
+        "database_id",
+        "user_id",
+        "label",
+        "size_bytes",
+        "checksum_sha256",
+        "status",
+        "created_at",
+        "completed_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "database_id": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checksum_sha256": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "recorded",
+            "verified",
+            "failed"
+          ]
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "completed_at": {
+          "type": "integer",
+          "nullable": true
+        }
+      }
+    },
+    "RequestRename": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "new_username",
+        "confirm"
+      ],
+      "properties": {
+        "new_username": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,31}$"
+        },
+        "confirm": {
+          "type": "boolean",
+          "enum": [
+            true
+          ]
+        }
+      }
+    },
+    "RenameJob": {
+      "type": "object",
+      "required": [
+        "id",
+        "user_id",
+        "old_username",
+        "new_username",
+        "status",
+        "stage",
+        "backup_dir",
+        "error",
+        "created_at",
+        "updated_at",
+        "completed_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        },
+        "old_username": {
+          "type": "string"
+        },
+        "new_username": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "running",
+            "completed",
+            "failed"
+          ]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "backed_up",
+            "services_stopped",
+            "os_renamed",
+            "databases_ready",
+            "state_committed",
+            "completed",
+            "rolled_back"
+          ]
+        },
+        "backup_dir": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        },
+        "completed_at": {
+          "type": "integer",
+          "nullable": true
+        }
+      }
+    }
+  }
+}

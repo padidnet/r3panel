@@ -1412,7 +1412,8 @@ fn admin_rename_is_root_only_explicit_and_queued_as_maintenance() {
 
 #[test]
 fn openapi_is_valid_and_covers_every_route() {
-    let spec: Value = serde_json::from_str(OPENAPI).unwrap();
+    let generated = super::openapi::document();
+    let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
     for path in [
         "/v1/health",
@@ -1445,6 +1446,20 @@ fn openapi_is_valid_and_covers_every_route() {
     ] {
         assert!(spec["paths"].get(path).is_some(), "missing {path}");
     }
+    for route in super::routes::ROUTES {
+        let method = route.method.to_ascii_lowercase();
+        assert!(
+            spec["paths"][route.path].get(&method).is_some(),
+            "missing {} {}",
+            route.method,
+            route.path
+        );
+    }
+    assert_eq!(
+        generated,
+        include_str!("../../openapi.json"),
+        "run `r3panel openapi > openapi.json` after changing the route table"
+    );
     let mut fixture = fixture("openapi");
     let response = fixture.app.handle(request("GET", "/v1/openapi.json", None));
     assert_eq!(response.status, 200);
