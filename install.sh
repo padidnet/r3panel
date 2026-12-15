@@ -918,6 +918,9 @@ domain_reverify_grace_hours = 24
 __R3PANEL_CONF__
 
 # Keep the generated sshd include near the top of the main sshd_config.
+if [ -d /run ] && [ ! -d /run/sshd ]; then
+    install -d -m 0755 /run/sshd
+fi
 if [ -f /etc/ssh/sshd_config ]; then
     if ! grep -q '^[[:space:]]*Include[[:space:]]*/etc/ssh/r3panel.conf' /etc/ssh/sshd_config; then
         SSHD_BACKUP=$(mktemp "${TMPDIR:-/tmp}/r3panel-sshd.XXXXXX")
