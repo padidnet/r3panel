@@ -70,6 +70,7 @@ install -m 0644 "$REPO/deploy/adminer/index.php" /usr/share/r3panel/index.php
 "$REPO/deploy/dufs/fetch.sh" /usr/bin/dufs
 
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
+export MYSQL_BIN
 cat > "$CONFIG" <<CONF
 state_dir       = /var/lib/r3panel
 user_root       = /home
