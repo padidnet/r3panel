@@ -49,6 +49,8 @@ pub struct Config {
     pub sshd_service: String,
     /// MariaDB client binary used for provisioning.
     pub mysql_bin: String,
+    /// Database dump binary used for rename backups.
+    pub mysqldump_bin: String,
     /// crontab(1) binary used to manage per-user crontabs.
     pub crontab_bin: String,
     /// timeout(1) binary used by generated per-job cron wrappers.
@@ -99,6 +101,7 @@ impl Default for Config {
             sshd_bin: "/usr/sbin/sshd".to_string(),
             sshd_service: "ssh".to_string(),
             mysql_bin: "mysql".to_string(),
+            mysqldump_bin: "mysqldump".to_string(),
             crontab_bin: "/usr/bin/crontab".to_string(),
             cron_timeout_bin: "/usr/bin/timeout".to_string(),
             db_charset: "utf8mb4".to_string(),
@@ -226,6 +229,7 @@ impl Config {
                 "sshd_bin" => config.sshd_bin = word(key, value)?,
                 "sshd_service" => config.sshd_service = word(key, value)?,
                 "mysql_bin" => config.mysql_bin = word(key, value)?,
+                "mysqldump_bin" => config.mysqldump_bin = word(key, value)?,
                 "crontab_bin" => config.crontab_bin = word(key, value)?,
                 "cron_timeout_bin" => config.cron_timeout_bin = word(key, value)?,
                 "db_charset" => config.db_charset = identifier(key, value)?,

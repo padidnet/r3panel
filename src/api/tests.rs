@@ -1297,6 +1297,120 @@ fn database_password_users_secrets_rotation_and_backup_metadata() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
+fn admin_rename_is_root_only_explicit_and_queued_as_maintenance() {
+    let mut fixture = fixture("rename-api");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let starting = add_user(
+        &mut fixture.app,
+        "starting",
+        "correct horse battery",
+        "user",
+    );
+    fixture
+        .app
+        .store
+        .set_state(starting.id, hosting::State::Starting, 2)
+        .unwrap();
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+
+    let rename_path = format!("/v1/users/{}/rename", alice.id);
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &rename_path,
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"new_username":"alice2","confirm":true}"#),
+        ))
+        .status,
+        403
+    );
+    for (body, status) in [
+        (r#"{"new_username":"alice2"}"#, 400),
+        (r#"{"new_username":"alice2","confirm":false}"#, 400),
+        (r#"{"new_username":"Bad Name","confirm":true}"#, 400),
+        (r#"{"new_username":"root","confirm":true}"#, 400),
+        (r#"{"new_username":"alice","confirm":true}"#, 400),
+        (r#"{"new_username":"bob","confirm":true}"#, 409),
+    ] {
+        assert_eq!(
+            app.handle(authed(
+                "POST",
+                &rename_path,
+                &root_cookie,
+                &root_csrf,
+                Some(body),
+            ))
+            .status,
+            status,
+            "{body}"
+        );
+    }
+    let running_rename = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/rename", starting.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"new_username":"started2","confirm":true}"#),
+    ));
+    assert_eq!(running_rename.status, 409);
+
+    let created = app.handle(authed(
+        "POST",
+        &rename_path,
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"new_username":"alice2","confirm":true}"#),
+    ));
+    assert_eq!(created.status, 202, "{}", created.body);
+    let job = value(&created);
+    assert_eq!(job["old_username"], json!("alice"));
+    assert_eq!(job["new_username"], json!("alice2"));
+    assert_eq!(job["status"], json!("pending"));
+    assert_eq!(job["stage"], json!("pending"));
+    assert_eq!(job["user_id"], json!(alice.id));
+
+    let fetched = app.handle(authed("GET", &rename_path, &root_cookie, "", None));
+    assert_eq!(fetched.status, 200);
+    assert_eq!(value(&fetched)["id"], job["id"]);
+    assert_eq!(
+        app.handle(authed("GET", &rename_path, &alice_cookie, "", None))
+            .status,
+        403
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &rename_path,
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"new_username":"alice3","confirm":true}"#),
+        ))
+        .status,
+        409
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/actions", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(r#"{"action":"start"}"#),
+        ))
+        .status,
+        409
+    );
+    let user = app.store.user(alice.id).unwrap().unwrap();
+    assert_eq!(user.username, "alice");
+    assert!(bob.id != alice.id);
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let spec: Value = serde_json::from_str(OPENAPI).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
@@ -1314,6 +1428,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/users",
         "/v1/users/{user_id}",
         "/v1/users/{user_id}/actions",
+        "/v1/users/{user_id}/rename",
         "/v1/users/{user_id}/keys",
         "/v1/users/{user_id}/keys/{key_id}",
         "/v1/users/{user_id}/databases",

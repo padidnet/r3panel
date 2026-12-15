@@ -70,7 +70,8 @@ install -m 0644 "$REPO/deploy/adminer/index.php" /usr/share/r3panel/index.php
 "$REPO/deploy/dufs/fetch.sh" /usr/bin/dufs
 
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
-export MYSQL_BIN
+MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
+export MYSQL_BIN MYSQLDUMP_BIN
 cat > "$CONFIG" <<CONF
 state_dir       = /var/lib/r3panel
 user_root       = /home
@@ -88,6 +89,7 @@ sshd_config     = /etc/ssh/r3panel-test.conf
 sshd_bin        = /usr/sbin/sshd
 sshd_service    = ssh
 mysql_bin       = $MYSQL_BIN
+mysqldump_bin   = $MYSQLDUMP_BIN
 crontab_bin     = /usr/bin/crontab
 cron_timeout_bin = /usr/bin/timeout
 db_charset      = utf8mb4
@@ -330,5 +332,59 @@ fi
 $MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null
 MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
     -e 'SELECT 1' >/dev/null
+
+log "admin-only rename maintenance moves OS user, home, databases and secrets"
+curl -sS -D /tmp/root-login.headers -o /tmp/root-login.json -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"siteadmin","password":"root integration password 123"}' \
+    https://127.0.0.1:8443/v1/auth/login
+ROOT_COOKIE="$(grep -i '^set-cookie:' /tmp/root-login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
+ROOT_CSRF="$(python3 -c 'import json; print(json.load(open("/tmp/root-login.json"))["csrf"])')"
+export ROOT_COOKIE ROOT_CSRF
+curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" -H "X-CSRF-Token: $ROOT_CSRF" \
+    -H 'Content-Type: application/json' -X POST \
+    -d '{"new_username":"store","confirm":true}' \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID/rename" >/tmp/rename.json
+python3 -c 'import json; d=json.load(open("/tmp/rename.json")); assert d["status"] == "pending" and d["old_username"] == "shop" and d["new_username"] == "store", d'
+wait_for "rename maintenance completed" bash -c '
+  r3panel --config /etc/r3panel/r3panel.conf user rename-status '$SHOP_ID' --json |
+  python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"status\"] == \"completed\" and d[\"stage\"] == \"completed\", d"'
+RENAME_JSON="$(curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID/rename")"
+BACKUP_DIR="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["backup_dir"])' "$RENAME_JSON")"
+test -f "$BACKUP_DIR/manifest.json"
+test -f "$BACKUP_DIR/state.db"
+test "$(stat -c %a "$BACKUP_DIR")" = "700"
+id store >/dev/null
+if id shop >/dev/null 2>&1; then
+    echo "old OS user still exists after rename" >&2
+    exit 1
+fi
+test -d /home/store
+test ! -e /home/shop
+$MYSQL_BIN --protocol=socket -uroot -e 'USE store_shopdb' >/dev/null
+if $MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null 2>&1; then
+    echo "old database still exists after rename" >&2
+    exit 1
+fi
+MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
+    -e 'USE store_shopdb' >/dev/null
+api GET "/v1/users/$SHOP_ID/databases/$DB_ID/password" >/tmp/db-password-renamed.json
+python3 -c 'import json,sys; d=json.load(open("/tmp/db-password-renamed.json")); assert d["username"] == "r3panel_db_store_shopdb" and d["password"] == sys.argv[1], d' "$DB_PASSWORD_2"
+wait_for "renamed files service active" systemctl is-active --quiet r3panel-dufs@store.service
+wait_for "renamed files socket active" test -S /run/r3panel/store/files.sock
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/files/store/")" = "200"
+api POST "/v1/users/$SHOP_ID/actions" '{"action":"start"}' >/dev/null
+wait_for "renamed user running" bash -c '
+  r3panel --config /etc/r3panel/r3panel.conf user list --json |
+  python3 -c "import json,sys; d=json.load(sys.stdin); assert any(u[\"id\"] == int(\"$SHOP_ID\") and u[\"username\"] == \"store\" and u[\"state\"] == \"running\" for u in d)"'
+test -f /etc/php/8.2/fpm/pool.d/store.conf
+test ! -e /etc/php/8.2/fpm/pool.d/shop.conf
+RENAMED_WEB="/home/store/sites/shop"
+sed -i "s/'shop'/'store'/" "$RENAMED_WEB/index.php"
+wait_for "renamed site serves PHP against renamed database" bash -c '
+  body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
+  test "$body" = "db-ok"'
 
 log "integration checks passed"

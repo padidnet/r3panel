@@ -79,6 +79,10 @@ pub enum ControlError {
     Secret(secrets::SecretError),
     /// Cron job disappeared.
     MissingCron(i64),
+    /// Rename conflicts with the current lifecycle or resource state.
+    RenameConflict(String),
+    /// Rename request is invalid.
+    RenameInvalid(String),
 }
 
 impl fmt::Display for ControlError {
@@ -104,6 +108,7 @@ impl fmt::Display for ControlError {
             Self::MissingSecret(id) => write!(f, "database {id} secret is missing"),
             Self::Secret(error) => write!(f, "{error}"),
             Self::MissingCron(id) => write!(f, "cron job {id} does not exist"),
+            Self::RenameConflict(message) | Self::RenameInvalid(message) => write!(f, "{message}"),
         }
     }
 }
@@ -239,6 +244,7 @@ pub fn user_action(
     now: i64,
 ) -> Result<store::User, ControlError> {
     hosting::validate_id(id)?;
+    reject_active_rename(store, id)?;
     if store.user(id)?.is_none() {
         return Err(ControlError::MissingUser(id));
     }
@@ -250,6 +256,84 @@ pub fn user_action(
     let user = store.user(id)?.ok_or(ControlError::MissingUser(id))?;
     audit(store, actor, id, "user.action", action.as_str(), now)?;
     Ok(user)
+}
+
+fn reject_active_rename(store: &store::Store, user_id: i64) -> Result<(), ControlError> {
+    if store.active_rename_for_user(user_id)?.is_some() {
+        return Err(ControlError::RenameConflict(
+            "an admin rename is in progress for this user".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Request an explicit admin-only rename maintenance job for a stopped user.
+pub fn request_rename(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    new_username: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::RenameJob, ControlError> {
+    hosting::validate_id(user_id)?;
+    let new_username = hosting::validate_username(new_username)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if store.active_rename_for_user(user_id)?.is_some() {
+        return Err(ControlError::RenameConflict(
+            "a rename is already pending for this user".to_string(),
+        ));
+    }
+    if user.state != "stopped" {
+        return Err(ControlError::RenameConflict(
+            "user must be stopped before rename".to_string(),
+        ));
+    }
+    if user.username == new_username {
+        return Err(ControlError::RenameInvalid(
+            "new username must differ from the current username".to_string(),
+        ));
+    }
+    if store.user_by_login(&new_username)?.is_some() {
+        return Err(store::StoreError::DuplicateUsername(new_username).into());
+    }
+    let prefix = format!("{}_", user.username);
+    for database in store.user_databases(user_id)? {
+        if database.state != "active" {
+            return Err(ControlError::RenameConflict(
+                "wait for pending database deletion before rename".to_string(),
+            ));
+        }
+        let suffix = database.name.strip_prefix(&prefix).ok_or_else(|| {
+            ControlError::RenameInvalid(
+                "stored database name does not match the current username prefix".to_string(),
+            )
+        })?;
+        let new_name = format!("{new_username}_{suffix}");
+        if new_name.len() > 64 {
+            return Err(ControlError::RenameInvalid(
+                "renamed database name would exceed 64 bytes".to_string(),
+            ));
+        }
+        if store.database_name_exists(&new_name)? {
+            return Err(ControlError::RenameConflict(format!(
+                "database `{new_name}` already exists"
+            )));
+        }
+    }
+    let job = store.add_rename_job(user_id, &user.username, &new_username, now)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "user.rename.request",
+        &format!("{} -> {} job {}", user.username, new_username, job.id),
+        now,
+    )?;
+    Ok(job)
 }
 
 /// Bind and queue a hostname to a user's web path.
@@ -265,6 +349,7 @@ pub fn create_domain(
     now: i64,
 ) -> Result<store::Domain, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     let owner = store
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
@@ -312,6 +397,7 @@ pub fn update_domain(
     now: i64,
 ) -> Result<store::Domain, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     let host = domains::normalize(host)?;
     let current = store
         .domain(&host)?
@@ -350,6 +436,7 @@ pub fn verify_domain(
     let user_id = store
         .domain_owner(&host)?
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    reject_active_rename(store, user_id)?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(store, actor, user_id, "domain.verify", &host, now)?;
     Ok((host, user_id))
@@ -364,6 +451,10 @@ pub fn delete_domain(
     now: i64,
 ) -> Result<(String, i64), ControlError> {
     let host = domains::normalize(host)?;
+    let user_id = store
+        .domain_owner(&host)?
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    reject_active_rename(store, user_id)?;
     let user_id = store
         .remove_domain(&host)?
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
@@ -383,6 +474,7 @@ pub fn add_user_key(
     now: i64,
 ) -> Result<store::UserKey, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     if store.user(user_id)?.is_none() {
         return Err(ControlError::MissingUser(user_id));
     }
@@ -411,6 +503,7 @@ pub fn remove_user_key(
     now: i64,
 ) -> Result<(), ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     if !store.remove_user_key(user_id, key_id)? {
         return Err(ControlError::MissingKey(key_id));
     }
@@ -437,6 +530,7 @@ pub fn add_user_database(
     now: i64,
 ) -> Result<store::UserDatabase, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     let owner = store
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
@@ -469,6 +563,7 @@ pub fn delete_user_database(
     now: i64,
 ) -> Result<(), ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     if !store.mark_database_deleting(user_id, database_id)? {
         return Err(ControlError::MissingDatabase(database_id));
     }
@@ -519,6 +614,7 @@ pub fn set_database_password_user(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::UserDatabase, ControlError> {
+    reject_active_rename(store, user_id)?;
     let database = owned_active_database(store, user_id, database_id)?;
     if using_password_user(&database) == enabled {
         return Ok(database);
@@ -562,6 +658,7 @@ pub fn rotate_database_password(
     actor: Option<i64>,
     now: i64,
 ) -> Result<databases::DatabaseCredentials, ControlError> {
+    reject_active_rename(store, user_id)?;
     let database = owned_active_database(store, user_id, database_id)?;
     if !using_password_user(&database) {
         return Err(ControlError::DatabasePasswordDisabled(database_id));
@@ -634,6 +731,7 @@ pub fn add_database_backup(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::DatabaseBackup, ControlError> {
+    reject_active_rename(store, user_id)?;
     let database = owned_active_database(store, user_id, database_id)?;
     let label = databases::validate_backup_label(label)?;
     let checksum = databases::validate_backup_checksum(checksum_sha256.unwrap_or(""))?;
@@ -679,6 +777,7 @@ pub fn remove_database_backup(
     actor: Option<i64>,
     now: i64,
 ) -> Result<(), ControlError> {
+    reject_active_rename(store, user_id)?;
     let database = owned_active_database(store, user_id, database_id)?;
     if !store.remove_database_backup(user_id, database_id, backup_id)? {
         return Err(ControlError::MissingBackup(backup_id));
@@ -719,6 +818,7 @@ pub fn add_cron_job(
     now: i64,
 ) -> Result<store::CronJob, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     if store.user(user_id)?.is_none() {
         return Err(ControlError::MissingUser(user_id));
     }
@@ -756,6 +856,7 @@ pub fn update_cron_job(
     now: i64,
 ) -> Result<store::CronJob, ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     let current = store
         .cron_job(user_id, job_id)?
         .ok_or(ControlError::MissingCron(job_id))?;
@@ -805,6 +906,7 @@ pub fn remove_cron_job(
     now: i64,
 ) -> Result<(), ControlError> {
     hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
     if !store.remove_cron_job(user_id, job_id)? {
         return Err(ControlError::MissingCron(job_id));
     }

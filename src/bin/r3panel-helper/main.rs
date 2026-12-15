@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::{json, Value};
+
 mod safe_fs;
 mod verified;
 
@@ -86,7 +88,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database).map_err(|error| error.to_string())?;
     store.migrate().map_err(|error| error.to_string())?;
-    let mut runner = Runner::root(&config.mysql_bin, &config.crontab_bin);
+    let mut runner = Runner::root(
+        &config.mysql_bin,
+        &config.mysqldump_bin,
+        &config.crontab_bin,
+    );
 
     match command.as_str() {
         "boot" => boot(&config, &store, &mut runner),
@@ -101,7 +107,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
 struct Runner {
     mock: bool,
     mock_output: Option<(String, String)>,
+    #[cfg(test)]
+    fail_on: Option<String>,
     mysql: String,
+    mysqldump: String,
     crontab: String,
     log: Vec<String>,
 }
@@ -127,11 +136,14 @@ impl Runner {
             .map_err(|_| format!("malformed gid for group {name}"))
     }
 
-    fn root(mysql: &str, crontab: &str) -> Self {
+    fn root(mysql: &str, mysqldump: &str, crontab: &str) -> Self {
         Self {
             mock: false,
             mock_output: None,
+            #[cfg(test)]
+            fail_on: None,
             mysql: mysql.to_string(),
+            mysqldump: mysqldump.to_string(),
             crontab: crontab.to_string(),
             log: Vec::new(),
         }
@@ -142,7 +154,9 @@ impl Runner {
         Self {
             mock: true,
             mock_output: None,
+            fail_on: None,
             mysql: "mysql".to_string(),
+            mysqldump: "mysqldump".to_string(),
             crontab: "crontab".to_string(),
             log: Vec::new(),
         }
@@ -152,6 +166,12 @@ impl Runner {
         let line = format!("{program} {}", args.join(" "));
         self.log.push(line.clone());
         if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
             return Ok(());
         }
         let status = Command::new(program)
@@ -205,8 +225,15 @@ impl Runner {
     }
 
     fn run_mysql(&mut self, sql: &str, logged: &str) -> Result<(), String> {
-        self.log.push(format!("mysql << {logged}"));
+        let line = format!("mysql << {logged}");
+        self.log.push(line.clone());
         if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
             return Ok(());
         }
         let mut child = Command::new(&self.mysql)
@@ -221,6 +248,70 @@ impl Runner {
             .write_all(sql.as_bytes())
             .map_err(|error| format!("mysql: {error}"))?;
         let status = child.wait().map_err(|error| format!("mysql: {error}"))?;
+        if !status.success() {
+            return Err(format!("mysql: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn mysql_scalar(&mut self, sql: &str) -> Result<String, String> {
+        let line = format!("mysql -N -B -e {sql}");
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok("0".to_string());
+        }
+        let output = Command::new(&self.mysql)
+            .args(["--protocol=socket", "-uroot", "-N", "-B", "-e", sql])
+            .output()
+            .map_err(|error| format!("mysql: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("mysql: exited {}", output.status));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn dump_database(&mut self, database: &str, path: &Path) -> Result<(), String> {
+        let args = vec![
+            "--protocol=socket".to_string(),
+            "-uroot".to_string(),
+            "--single-transaction".to_string(),
+            "--routines".to_string(),
+            "--triggers".to_string(),
+            "--events".to_string(),
+            format!("--result-file={}", path.display()),
+            database.to_string(),
+        ];
+        self.exec(&self.mysqldump.clone(), &args)
+    }
+
+    fn sql_file(&mut self, database: Option<&str>, path: &Path) -> Result<(), String> {
+        let mut args = vec!["--protocol=socket".to_string(), "-uroot".to_string()];
+        if let Some(database) = database {
+            args.push(database.to_string());
+        }
+        let line = format!("mysql {} < {}", args.join(" "), path.display());
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok(());
+        }
+        let input = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let status = Command::new(&self.mysql)
+            .args(&args)
+            .stdin(Stdio::from(input))
+            .status()
+            .map_err(|error| format!("mysql: {error}"))?;
         if !status.success() {
             return Err(format!("mysql: exited {status}"));
         }
@@ -268,6 +359,848 @@ impl Runner {
     }
 }
 
+#[derive(Debug, Clone)]
+struct RenameDatabase {
+    id: i64,
+    old_name: String,
+    new_name: String,
+    password_user: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RenameManifest {
+    user_id: i64,
+    old_username: String,
+    new_username: String,
+    old_root: String,
+    new_root: String,
+    databases: Vec<RenameDatabase>,
+}
+
+impl RenameManifest {
+    fn from_job(
+        config: &config::Config,
+        store: &store::Store,
+        job: &store::RenameJob,
+    ) -> Result<Self, String> {
+        let user = store
+            .user(job.user_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("user {} does not exist", job.user_id))?;
+        if user.state != "stopped" {
+            return Err("user must be stopped before rename".to_string());
+        }
+        if user.username != job.old_username {
+            return Err(format!(
+                "rename job {} expects username {}, found {}",
+                job.id, job.old_username, user.username
+            ));
+        }
+        let new_username =
+            hosting::validate_username(&job.new_username).map_err(|error| error.to_string())?;
+        let old_root = names::home(&config.user_root, &user.username);
+        if Path::new(&user.root) != old_root.as_path() {
+            return Err(format!(
+                "user {} root {} does not match derived {}",
+                user.id,
+                user.root,
+                old_root.display()
+            ));
+        }
+        let new_root = names::home(&config.user_root, &new_username);
+        let prefix = format!("{}_", user.username);
+        let mut databases = Vec::new();
+        for database in store
+            .user_databases(user.id)
+            .map_err(|error| error.to_string())?
+        {
+            if database.state != "active" {
+                return Err(format!(
+                    "database {} {} is not active",
+                    database.id, database.name
+                ));
+            }
+            let suffix = database.name.strip_prefix(&prefix).ok_or_else(|| {
+                format!(
+                    "database {} name {} does not match prefix {}",
+                    database.id, database.name, prefix
+                )
+            })?;
+            let new_name = format!("{new_username}_{suffix}");
+            if new_name.len() > databases::MAX_NAME {
+                return Err(format!(
+                    "renamed database {new_name} exceeds {} bytes",
+                    databases::MAX_NAME
+                ));
+            }
+            databases.push(RenameDatabase {
+                id: database.id,
+                old_name: database.name,
+                new_name,
+                password_user: database.password_user,
+            });
+        }
+        Ok(Self {
+            user_id: user.id,
+            old_username: user.username,
+            new_username,
+            old_root: old_root.to_string_lossy().into_owned(),
+            new_root: new_root.to_string_lossy().into_owned(),
+            databases,
+        })
+    }
+
+    fn to_json(&self) -> String {
+        json!({
+            "user_id": self.user_id,
+            "old_username": self.old_username,
+            "new_username": self.new_username,
+            "old_root": self.old_root,
+            "new_root": self.new_root,
+            "databases": self.databases.iter().map(|database| json!({
+                "id": database.id,
+                "old_name": database.old_name,
+                "new_name": database.new_name,
+                "password_user": database.password_user,
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    fn from_json(text: &str) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_str(text).map_err(|error| format!("manifest: {error}"))?;
+        let user_id = value
+            .get("user_id")
+            .and_then(Value::as_i64)
+            .ok_or("manifest: missing user_id")?;
+        let text_field = |key: &str| -> Result<String, String> {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("manifest: missing {key}"))
+        };
+        let old_username = text_field("old_username")?;
+        let new_username = text_field("new_username")?;
+        let old_root = text_field("old_root")?;
+        let new_root = text_field("new_root")?;
+        let mut databases = Vec::new();
+        for entry in value
+            .get("databases")
+            .and_then(Value::as_array)
+            .ok_or("manifest: missing databases")?
+        {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or("manifest: bad database id")?;
+            let old_name = entry
+                .get("old_name")
+                .and_then(Value::as_str)
+                .ok_or("manifest: bad database old_name")?
+                .to_string();
+            let new_name = entry
+                .get("new_name")
+                .and_then(Value::as_str)
+                .ok_or("manifest: bad database new_name")?
+                .to_string();
+            let password_user = entry
+                .get("password_user")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            databases.push(RenameDatabase {
+                id,
+                old_name,
+                new_name,
+                password_user,
+            });
+        }
+        Ok(Self {
+            user_id,
+            old_username,
+            new_username,
+            old_root,
+            new_root,
+            databases,
+        })
+    }
+}
+
+fn root_owner() -> Option<(u32, u32)> {
+    if cfg!(test) {
+        None
+    } else {
+        Some((0, 0))
+    }
+}
+
+fn process_renames(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<bool, String> {
+    let jobs = store
+        .active_rename_jobs()
+        .map_err(|error| error.to_string())?;
+    let mut changed = false;
+    for job in jobs {
+        changed = true;
+        match job.status.as_str() {
+            "pending" => {
+                if let Err(error) = execute_rename(config, store, runner, &job) {
+                    update_rename_job(
+                        store,
+                        job.id,
+                        "running",
+                        &job.stage,
+                        &job.backup_dir,
+                        &error,
+                        None,
+                    )?;
+                    return Err(error);
+                }
+            }
+            "running" => {
+                let manifest = read_manifest(&job.backup_dir)?;
+                if job.stage == "state_committed" {
+                    if let Err(error) = cleanup_committed_rename(
+                        config,
+                        store,
+                        runner,
+                        &manifest,
+                        Path::new(&job.backup_dir),
+                        job.id,
+                    ) {
+                        update_rename_job(
+                            store,
+                            job.id,
+                            "running",
+                            "state_committed",
+                            &job.backup_dir,
+                            &format!("cleanup: {error}"),
+                            None,
+                        )?;
+                        return Err(format!("rename job {} cleanup: {error}", job.id));
+                    }
+                } else {
+                    let error = format!(
+                        "helper restarted during rename at stage {}; rolling back",
+                        job.stage
+                    );
+                    if let Err(rollback_error) = rollback_rename(config, runner, &manifest) {
+                        let message = format!("{error}; rollback failed: {rollback_error}");
+                        update_rename_job(
+                            store,
+                            job.id,
+                            "running",
+                            &job.stage,
+                            &job.backup_dir,
+                            &message,
+                            None,
+                        )?;
+                        return Err(message);
+                    }
+                    update_rename_job(
+                        store,
+                        job.id,
+                        "failed",
+                        "rolled_back",
+                        &job.backup_dir,
+                        &error,
+                        Some(now()),
+                    )?;
+                }
+            }
+            other => return Err(format!("rename job {} has unknown status {other}", job.id)),
+        }
+    }
+    Ok(changed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_rename_job(
+    store: &mut store::Store,
+    id: i64,
+    status: &str,
+    stage: &str,
+    backup_dir: &str,
+    error: &str,
+    completed_at: Option<i64>,
+) -> Result<(), String> {
+    store
+        .update_rename_job(id, status, stage, backup_dir, error, now(), completed_at)
+        .map_err(|error| error.to_string())
+}
+
+fn read_manifest(backup_dir: &str) -> Result<RenameManifest, String> {
+    let path = Path::new(backup_dir).join("manifest.json");
+    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    RenameManifest::from_json(&text)
+}
+
+fn execute_rename(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+) -> Result<(), String> {
+    let manifest = match preflight_rename(config, store, runner, job) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            update_rename_job(
+                store,
+                job.id,
+                "failed",
+                "rolled_back",
+                "",
+                &format!("preflight: {error}"),
+                Some(now()),
+            )?;
+            return Ok(());
+        }
+    };
+    let backup_result = create_rename_backup(config, store, runner, &manifest, job.id);
+    let (backup_dir, backup_error) = match backup_result {
+        Ok(path) => (path, None),
+        Err(error) => {
+            update_rename_job(
+                store,
+                job.id,
+                "failed",
+                "rolled_back",
+                "",
+                &format!("backup: {error}"),
+                Some(now()),
+            )?;
+            return Ok(());
+        }
+    };
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "backed_up",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    if let Some(error) = backup_error {
+        return Err(error);
+    }
+    let result = rename_steps(config, store, runner, job, &manifest, &backup_dir);
+    if let Err(error) = result {
+        let current = store
+            .rename_job(job.id)
+            .map_err(|error| error.to_string())?
+            .ok_or("rename job disappeared")?;
+        if current.stage == "state_committed" {
+            let message = format!("rename committed but cleanup failed: {error}");
+            update_rename_job(
+                store,
+                job.id,
+                "running",
+                "state_committed",
+                &backup_dir_text,
+                &message,
+                None,
+            )?;
+            return Err(message);
+        }
+        match rollback_rename(config, runner, &manifest) {
+            Ok(()) => {
+                update_rename_job(
+                    store,
+                    job.id,
+                    "failed",
+                    "rolled_back",
+                    &backup_dir_text,
+                    &format!("rename failed and rolled back: {error}"),
+                    Some(now()),
+                )?;
+                Ok(())
+            }
+            Err(rollback_error) => {
+                let message = format!("rename failed: {error}; rollback failed: {rollback_error}");
+                update_rename_job(
+                    store,
+                    job.id,
+                    "running",
+                    &current.stage,
+                    &backup_dir_text,
+                    &message,
+                    None,
+                )?;
+                Err(message)
+            }
+        }
+    } else {
+        Ok(())
+    }
+}
+
+fn preflight_rename(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+) -> Result<RenameManifest, String> {
+    let manifest = RenameManifest::from_job(config, store, job)?;
+    if store
+        .user_by_login(&manifest.new_username)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err(format!("username {} already exists", manifest.new_username));
+    }
+    if runner
+        .output("getent", &["passwd".into(), manifest.new_username.clone()])?
+        .is_some()
+    {
+        return Err(format!("OS user {} already exists", manifest.new_username));
+    }
+    if runner
+        .output("getent", &["group".into(), manifest.new_username.clone()])?
+        .is_some()
+    {
+        return Err(format!("OS group {} already exists", manifest.new_username));
+    }
+    if !runner.is_mock() {
+        let old_passwd = runner
+            .output("getent", &["passwd".into(), manifest.old_username.clone()])?
+            .ok_or_else(|| format!("OS user {} does not exist", manifest.old_username))?;
+        let fields: Vec<&str> = old_passwd.trim().split(':').collect();
+        let uid: u32 = fields
+            .get(2)
+            .ok_or("malformed passwd entry")?
+            .parse()
+            .map_err(|_| "malformed passwd uid")?;
+        if i64::from(uid) != manifest.user_id {
+            return Err(format!(
+                "OS user {} uid {uid} does not match {}",
+                manifest.old_username, manifest.user_id
+            ));
+        }
+        if runner
+            .output("getent", &["group".into(), manifest.old_username.clone()])?
+            .is_none()
+        {
+            return Err(format!("OS group {} does not exist", manifest.old_username));
+        }
+    }
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if !old_home.is_dir() {
+        return Err(format!("home {} is missing", old_home.display()));
+    }
+    if new_home.exists() {
+        return Err(format!("home {} already exists", new_home.display()));
+    }
+    let mut database_names = Vec::new();
+    let mut accounts = vec![format!("'{}'", manifest.new_username)];
+    for database in &manifest.databases {
+        databases::validate_stored_name(&manifest.old_username, &database.old_name)
+            .map_err(|error| error.to_string())?;
+        databases::validate_stored_name(&manifest.new_username, &database.new_name)
+            .map_err(|error| error.to_string())?;
+        database_names.push(format!("'{}'", database.new_name));
+        if database.password_user {
+            accounts.push(format!(
+                "'{}'",
+                names::database_password_user(&database.new_name)
+            ));
+        }
+    }
+    if !database_names.is_empty() {
+        let existing = runner.mysql_scalar(&format!(
+            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ({})",
+            database_names.join(",")
+        ))?;
+        if existing.trim() != "0" {
+            return Err("target MariaDB database name already exists".to_string());
+        }
+    }
+    let existing = runner.mysql_scalar(&format!(
+        "SELECT COUNT(*) FROM mysql.user WHERE Host='localhost' AND User IN ({})",
+        accounts.join(",")
+    ))?;
+    if existing.trim() != "0" {
+        return Err("target MariaDB account name already exists".to_string());
+    }
+    Ok(manifest)
+}
+
+fn create_rename_backup(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    job_id: i64,
+) -> Result<PathBuf, String> {
+    let owner = root_owner();
+    let state = Dir::open(&config.state_dir)?;
+    let parent = state.ensure_child("rename-backups", 0o700, owner)?;
+    let base = format!("{job_id}-{}-{}", manifest.user_id, now());
+    let mut name = base.clone();
+    let mut attempt = 0;
+    while parent.child(&name).is_ok() {
+        attempt += 1;
+        if attempt > 100 {
+            return Err("could not allocate a rename backup directory".to_string());
+        }
+        name = format!("{base}-{attempt}");
+    }
+    parent.ensure_child(&name, 0o700, owner)?;
+    let backup_dir = config.state_dir.join("rename-backups").join(&name);
+    let directory = Dir::open(&backup_dir)?;
+    directory.write("manifest.json", manifest.to_json().as_bytes(), 0o600, owner)?;
+    let snapshot = backup_dir.join("state.db");
+    store
+        .snapshot_to(&snapshot)
+        .map_err(|error| format!("state snapshot: {error}"))?;
+    fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("{}: {error}", snapshot.display()))?;
+    let old_keys = names::authorized_keys_file(&config.authorized_keys_dir, &manifest.old_username);
+    copy_private_file(&old_keys, &backup_dir.join("authorized_keys"))?;
+    copy_private_file(
+        &secrets::SecretKey::path(&config.state_dir),
+        &backup_dir.join("secrets.key"),
+    )?;
+    runner.exec(
+        "cp",
+        &[
+            "-a".into(),
+            manifest.old_root.clone(),
+            backup_dir.join("home").display().to_string(),
+        ],
+    )?;
+    for database in &manifest.databases {
+        let path = backup_dir.join(format!("db-{}.sql", database.id));
+        runner.dump_database(&database.old_name, &path)?;
+    }
+    Ok(backup_dir)
+}
+
+fn copy_private_file(source: &Path, destination: &Path) -> Result<(), String> {
+    match fs::copy(source, destination) {
+        Ok(_) => {
+            fs::set_permissions(destination, fs::Permissions::from_mode(0o600))
+                .map_err(|error| format!("{}: {error}", destination.display()))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", source.display())),
+    }
+}
+
+fn stop_old_file_services(runner: &mut Runner, username: &str) -> Result<(), String> {
+    runner.exec(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::files_socket_unit(username),
+        ],
+    )?;
+    runner.exec_ok(
+        "systemctl",
+        &["stop".into(), names::files_proxy_service(username)],
+    );
+    runner.exec(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::dufs_service(username),
+        ],
+    )?;
+    Ok(())
+}
+
+fn rename_os_account(runner: &mut Runner, manifest: &RenameManifest) -> Result<(), String> {
+    runner.exec(
+        "groupmod",
+        &[
+            "-n".into(),
+            manifest.new_username.clone(),
+            manifest.old_username.clone(),
+        ],
+    )?;
+    runner.exec(
+        "usermod",
+        &[
+            "-l".into(),
+            manifest.new_username.clone(),
+            "-d".into(),
+            manifest.new_root.clone(),
+            manifest.old_username.clone(),
+        ],
+    )?;
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if old_home.exists() {
+        fs::rename(&old_home, &new_home).map_err(|error| {
+            format!(
+                "rename {} -> {}: {error}",
+                old_home.display(),
+                new_home.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn prepare_databases(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+) -> Result<Vec<(i64, String, Option<secrets::SealedSecret>)>, String> {
+    let key = if manifest
+        .databases
+        .iter()
+        .any(|database| database.password_user)
+    {
+        Some(secrets::SecretKey::load(&config.state_dir).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    runner.sql(&plan::database_account_sql(&manifest.new_username))?;
+    let mut renames = Vec::new();
+    for database in &manifest.databases {
+        runner.sql(&plan::database_create_empty_sql(
+            &database.new_name,
+            &config.db_charset,
+            &config.db_collation,
+        ))?;
+        let dump = backup_dir.join(format!("db-{}.sql", database.id));
+        runner.sql_file(Some(&database.new_name), &dump)?;
+        runner.sql(&plan::database_grant_sql(
+            &manifest.new_username,
+            &database.new_name,
+        ))?;
+        let sealed = if database.password_user {
+            let secret = store
+                .database_secret(database.id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("database {} secret is missing", database.id))?;
+            let key = key.as_ref().ok_or("database secret key is missing")?;
+            let password = key
+                .open(&database.old_name, &secret.sealed)
+                .map_err(|error| format!("database {}: {error}", database.id))?;
+            let sealed = key
+                .seal(&database.new_name, &password)
+                .map_err(|error| error.to_string())?;
+            runner.sql_secret(
+                &plan::database_password_upsert_sql(&database.new_name, &password),
+                &password,
+            )?;
+            Some(sealed)
+        } else {
+            None
+        };
+        renames.push((database.id, database.new_name.clone(), sealed));
+    }
+    Ok(renames)
+}
+
+fn rename_steps(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+) -> Result<(), String> {
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    stop_old_file_services(runner, &manifest.old_username)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "services_stopped",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    rename_os_account(runner, manifest)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "os_renamed",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    let renames = prepare_databases(config, store, runner, manifest, backup_dir)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "databases_ready",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    store
+        .commit_rename(
+            job.id,
+            manifest.user_id,
+            &manifest.old_username,
+            &manifest.new_username,
+            &manifest.new_root,
+            &renames,
+            now(),
+        )
+        .map_err(|error| error.to_string())?;
+    cleanup_committed_rename(config, store, runner, manifest, backup_dir, job.id)
+}
+
+fn cleanup_committed_rename(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+    job_id: i64,
+) -> Result<(), String> {
+    let new_user = store
+        .user_by_login(&manifest.new_username)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("renamed user {} is missing", manifest.new_username))?;
+    remove_authorized_keys(config, &manifest.old_username)?;
+    write_authorized_keys(config, runner, store, &new_user)?;
+    remove_all_pools(config, runner, &manifest.old_username)?;
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_tree(&manifest.old_username)?;
+    for database in &manifest.databases {
+        runner.sql(&plan::database_password_drop_sql(&database.old_name))?;
+        runner.sql(&plan::database_drop_sql(&database.old_name))?;
+    }
+    runner.sql(&plan::database_account_drop_sql(&manifest.old_username))?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(&manifest.new_username),
+        ],
+    )?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(&manifest.new_username),
+        ],
+    )?;
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    update_rename_job(
+        store,
+        job_id,
+        "completed",
+        "completed",
+        &backup_dir_text,
+        "",
+        Some(now()),
+    )
+}
+
+fn rollback_rename(
+    _config: &config::Config,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+) -> Result<(), String> {
+    for database in &manifest.databases {
+        runner.sql(&plan::database_password_drop_sql(&database.new_name))?;
+        runner.sql(&plan::database_drop_sql(&database.new_name))?;
+    }
+    runner.sql(&plan::database_account_drop_sql(&manifest.new_username))?;
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if runner.is_mock() {
+        runner.exec(
+            "usermod",
+            &[
+                "-l".into(),
+                manifest.old_username.clone(),
+                "-d".into(),
+                manifest.old_root.clone(),
+                manifest.new_username.clone(),
+            ],
+        )?;
+        runner.exec(
+            "groupmod",
+            &[
+                "-n".into(),
+                manifest.old_username.clone(),
+                manifest.new_username.clone(),
+            ],
+        )?;
+    } else {
+        let new_passwd =
+            runner.output("getent", &["passwd".into(), manifest.new_username.clone()])?;
+        let old_passwd =
+            runner.output("getent", &["passwd".into(), manifest.old_username.clone()])?;
+        if new_passwd.is_some() && old_passwd.is_none() {
+            runner.exec(
+                "usermod",
+                &[
+                    "-l".into(),
+                    manifest.old_username.clone(),
+                    "-d".into(),
+                    manifest.old_root.clone(),
+                    manifest.new_username.clone(),
+                ],
+            )?;
+        }
+        let new_group =
+            runner.output("getent", &["group".into(), manifest.new_username.clone()])?;
+        let old_group =
+            runner.output("getent", &["group".into(), manifest.old_username.clone()])?;
+        if new_group.is_some() && old_group.is_none() {
+            runner.exec(
+                "groupmod",
+                &[
+                    "-n".into(),
+                    manifest.old_username.clone(),
+                    manifest.new_username.clone(),
+                ],
+            )?;
+        }
+    }
+    if new_home.exists() && !old_home.exists() {
+        fs::rename(&new_home, &old_home).map_err(|error| {
+            format!(
+                "rollback {} -> {}: {error}",
+                new_home.display(),
+                old_home.display()
+            )
+        })?;
+    }
+    disable_files(runner, &manifest.new_username);
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(&manifest.old_username),
+        ],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(&manifest.old_username),
+        ],
+    );
+    Ok(())
+}
+
 /// Recreate volatile per-user runtime state after boot (before php-fpm/nginx).
 fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> Result<(), String> {
     let web_gid = if runner.is_mock() {
@@ -297,7 +1230,7 @@ fn reconcile(
     runner: &mut Runner,
 ) -> Result<(), String> {
     let mut verified = verified::Verified::open(&config.verified_db)?;
-    let mut routing_changed = false;
+    let mut routing_changed = process_renames(config, store, runner)?;
     loop {
         let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
         if ids.is_empty() {

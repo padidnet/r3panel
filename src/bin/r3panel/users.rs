@@ -12,7 +12,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
-user start <id> | user stop <id> | user delete <id> --yes | user display-name <username> <display>";
+user start <id> | user stop <id> | user delete <id> --yes | user rename <id> <new-username> --confirm | user rename-status <id> | user display-name <username> <display>";
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
@@ -33,6 +33,8 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             transition(&config, &mut store, args, control::UserAction::Delete)
         }
+        Some("rename") => rename(&config, &mut store, args),
+        Some("rename-status") => rename_status(&store, args),
         Some("display-name") => display_name(&mut store, args),
         _ => Err(USAGE.into()),
     }
@@ -155,6 +157,50 @@ fn transition(
         super::print_json(json!({ "id": user.id, "state": user.state }));
     } else {
         println!("user {} state={}", user.id, user.state);
+    }
+    Ok(())
+}
+
+fn rename(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    if !args.iter().any(|arg| arg == "--confirm") {
+        return Err("user rename requires --confirm".into());
+    }
+    let id = parse_id(args.get(1).ok_or("user rename needs an id")?)?;
+    let new_username = required(args, 2, "new username")?;
+    let job = control::request_rename(store, config, id, new_username, None, super::now()?)?;
+    if super::json_flag(args) {
+        super::print_json(present::rename_job(&job));
+    } else {
+        println!(
+            "rename job {} user={} {} -> {} status={}",
+            job.id, job.user_id, job.old_username, job.new_username, job.status
+        );
+    }
+    Ok(())
+}
+
+fn rename_status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = parse_id(args.get(1).ok_or("user rename-status needs an id")?)?;
+    let job = store
+        .latest_rename_job(id)?
+        .ok_or_else(|| format!("user {id} has no rename job"))?;
+    if super::json_flag(args) {
+        super::print_json(present::rename_job(&job));
+    } else {
+        println!(
+            "rename job {} user={} {} -> {} status={} stage={} error={}",
+            job.id,
+            job.user_id,
+            job.old_username,
+            job.new_username,
+            job.status,
+            job.stage,
+            job.error
+        );
     }
     Ok(())
 }

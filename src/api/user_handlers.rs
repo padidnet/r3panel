@@ -195,6 +195,56 @@ impl App {
         Ok(super::Response::json(200, present::user(&user)))
     }
 
+    pub(super) fn request_user_rename(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let auth = self.authenticate(request)?;
+        self.require_root(&auth)?;
+        require_csrf(&auth, request)?;
+        let id = super::parse_user_id(id)?;
+        let body = object(request)?;
+        only(&body, &["new_username", "confirm"])?;
+        let new_username = field_str(&body, "new_username")?;
+        let confirm = body
+            .get("confirm")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if !confirm {
+            return Err(ApiError::bad("rename requires `confirm: true`"));
+        }
+        let job = control::request_rename(
+            &mut self.store,
+            &self.config,
+            id,
+            new_username,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(202, present::rename_job(&job)))
+    }
+
+    pub(super) fn get_user_rename(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let auth = self.authenticate(request)?;
+        self.require_root(&auth)?;
+        let id = super::parse_user_id(id)?;
+        if self.store.user(id).map_err(super::map_store)?.is_none() {
+            return Err(ApiError::not_found());
+        }
+        let job = self
+            .store
+            .latest_rename_job(id)
+            .map_err(super::map_store)?
+            .ok_or_else(ApiError::not_found)?;
+        Ok(super::Response::json(200, present::rename_job(&job)))
+    }
+
     pub(super) fn user_action(
         &mut self,
         request: &super::Request,

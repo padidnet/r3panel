@@ -8,7 +8,7 @@
       "name": "MIT OR Apache-2.0"
     }
   },
-  "x-r3panel-schema-version": 12,
+  "x-r3panel-schema-version": 13,
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -1536,6 +1536,88 @@
           }
         }
       }
+    },
+    "/v1/users/{user_id}/rename": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "get": {
+        "operationId": "getUserRename",
+        "summary": "Get the latest admin rename maintenance job for a user",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameJob"
+                }
+              }
+            }
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "requestUserRename",
+        "summary": "Queue an explicit admin-only rename maintenance job for a stopped user",
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestRename"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameJob"
+                }
+              }
+            }
+          },
+          "BadRequest": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "Unauthorized": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "Forbidden": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "NotFound": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "Conflict": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "UnsupportedMedia": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2422,6 +2504,94 @@
             ]
           },
           "created_at": {
+            "type": "integer"
+          },
+          "completed_at": {
+            "type": "integer",
+            "nullable": true
+          }
+        }
+      },
+      "RequestRename": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "new_username",
+          "confirm"
+        ],
+        "properties": {
+          "new_username": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{2,31}$"
+          },
+          "confirm": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        }
+      },
+      "RenameJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "old_username",
+          "new_username",
+          "status",
+          "stage",
+          "backup_dir",
+          "error",
+          "created_at",
+          "updated_at",
+          "completed_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "old_username": {
+            "type": "string"
+          },
+          "new_username": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "backed_up",
+              "services_stopped",
+              "os_renamed",
+              "databases_ready",
+              "state_committed",
+              "completed",
+              "rolled_back"
+            ]
+          },
+          "backup_dir": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "updated_at": {
             "type": "integer"
           },
           "completed_at": {

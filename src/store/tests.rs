@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 12);
-    assert_eq!(store.migrate().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.migrate().unwrap(), 13);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 12);
+    assert_eq!(store.migrate().unwrap(), 13);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 12);
+    assert_eq!(store.migrate().unwrap(), 13);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -501,4 +501,75 @@ fn database_password_secret_lifecycle_and_backup_metadata() {
     let key = SecretKey::load_or_create(&dir).unwrap();
     let sealed = key.seal("shop_shopdb", "secret-value").unwrap();
     assert_eq!(key.open("shop_shopdb", &sealed).unwrap(), "secret-value");
+}
+
+#[test]
+fn rename_job_commits_username_databases_and_secret_aad_atomically() {
+    use crate::secrets::{SealedSecret, SecretKey};
+
+    let mut store = open("rename-commit");
+    let user = add(&mut store, "shop", 30_000);
+    store
+        .set_state(user.id, hosting::State::Stopped, 2)
+        .unwrap();
+    let first = SealedSecret {
+        nonce: "1".repeat(24),
+        ciphertext: "2".repeat(64),
+    };
+    let database = store
+        .add_user_database_with_secret(user.id, "shop_shopdb", Some(&first), 3)
+        .unwrap();
+    let job = store.add_rename_job(user.id, "shop", "store", 4).unwrap();
+    assert!(store.active_rename_for_user(user.id).unwrap().is_some());
+    assert!(matches!(
+        store.add_rename_job(user.id, "shop", "store2", 5),
+        Err(StoreError::RenamePending(_))
+    ));
+    let dir = temp_db("rename-key").parent().unwrap().to_path_buf();
+    let key = SecretKey::load_or_create(&dir).unwrap();
+    let resealed = key.seal("store_shopdb", "secret-password").unwrap();
+    store
+        .commit_rename(
+            job.id,
+            user.id,
+            "shop",
+            "store",
+            "/home/store",
+            &[(
+                database.id,
+                "store_shopdb".to_string(),
+                Some(resealed.clone()),
+            )],
+            6,
+        )
+        .unwrap();
+    let renamed = store.user(user.id).unwrap().unwrap();
+    assert_eq!(renamed.username, "store");
+    assert_eq!(renamed.root, "/home/store");
+    let database = store.user_database(database.id).unwrap().unwrap();
+    assert_eq!(database.name, "store_shopdb");
+    assert_eq!(
+        store.database_secret(database.id).unwrap().unwrap().sealed,
+        resealed
+    );
+    let job = store.rename_job(job.id).unwrap().unwrap();
+    assert_eq!(job.stage, "state_committed");
+    assert_eq!(job.status, "running");
+    assert_eq!(
+        key.open("store_shopdb", &resealed).unwrap(),
+        "secret-password"
+    );
+}
+
+#[test]
+fn snapshot_copies_state_to_a_new_file() {
+    let mut store = open("snapshot");
+    add(&mut store, "shop", 30_000);
+    let snapshot = temp_db("snapshot-target");
+    store.snapshot_to(&snapshot).unwrap();
+    let copy = Store::open(&snapshot).unwrap();
+    assert_eq!(copy.schema_version().unwrap(), 13);
+    assert_eq!(copy.users().unwrap().len(), 1);
+    // VACUUM INTO refuses to overwrite an existing file.
+    assert!(store.snapshot_to(&snapshot).is_err());
 }

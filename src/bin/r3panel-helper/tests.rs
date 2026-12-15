@@ -840,3 +840,161 @@ fn password_database_user_is_converged_rotated_disabled_and_redacted() {
         .iter()
         .any(|line| line.contains("DROP USER IF EXISTS 'shop'@'localhost'")));
 }
+
+fn started_stopped_user_with_password_database(
+    fixture: &mut Fixture,
+    name: &str,
+) -> (store::User, store::UserDatabase) {
+    let user = add(fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let key = secrets::SecretKey::load_or_create(&fixture.config.state_dir).unwrap();
+    let sealed = key.seal("shop_shopdb", "d".repeat(64).as_str()).unwrap();
+    let database = fixture
+        .store
+        .add_user_database_with_secret(user.id, "shop_shopdb", Some(&sealed), 10)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    fixture
+        .store
+        .set_state(user.id, hosting::State::Stopped, 11)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let _ = name;
+    let user = fixture.store.user(user.id).unwrap().unwrap();
+    let database = fixture.store.user_database(database.id).unwrap().unwrap();
+    (user, database)
+}
+
+#[test]
+fn admin_rename_moves_home_databases_secrets_and_keeps_backup() {
+    let mut fixture = fixture("rename");
+    let (user, database) = started_stopped_user_with_password_database(&mut fixture, "rename");
+    let old_home = names::home(&fixture.config.user_root, &user.username);
+    let new_home = names::home(&fixture.config.user_root, "store");
+    assert!(old_home.is_dir());
+    let job = fixture
+        .store
+        .add_rename_job(user.id, "shop", "store", 20)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let job = fixture.store.rename_job(job.id).unwrap().unwrap();
+    assert_eq!(job.status, "completed");
+    assert_eq!(job.stage, "completed");
+    assert!(!job.backup_dir.is_empty());
+    let backup = PathBuf::from(&job.backup_dir);
+    assert!(backup.join("manifest.json").is_file());
+    assert!(backup.join("state.db").is_file());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(backup.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["old_username"], json!("shop"));
+    assert_eq!(manifest["new_username"], json!("store"));
+
+    let renamed = fixture.store.user(user.id).unwrap().unwrap();
+    assert_eq!(renamed.username, "store");
+    assert_eq!(renamed.root, new_home.to_string_lossy().into_owned());
+    assert!(!old_home.exists());
+    assert!(new_home.is_dir());
+    let database = fixture.store.user_database(database.id).unwrap().unwrap();
+    assert_eq!(database.name, "store_shopdb");
+    assert!(database.password_user);
+    let key = secrets::SecretKey::load(&fixture.config.state_dir).unwrap();
+    let secret = fixture.store.database_secret(database.id).unwrap().unwrap();
+    assert_eq!(
+        key.open("store_shopdb", &secret.sealed).unwrap(),
+        "d".repeat(64)
+    );
+    assert!(key.open("shop_shopdb", &secret.sealed).is_err());
+
+    assert!(names::authorized_keys_file(&fixture.config.authorized_keys_dir, "store").exists());
+    assert!(!names::authorized_keys_file(&fixture.config.authorized_keys_dir, "shop").exists());
+    assert!(runner.log.iter().any(|line| {
+        line.contains("groupmod -n store shop") || line.contains("usermod -l store -d")
+    }));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("CREATE DATABASE `store_shopdb`")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("DROP DATABASE IF EXISTS `shop_shopdb`")));
+    assert!(runner.log.iter().any(|line| {
+        line.contains("IDENTIFIED BY '<redacted>'") && !line.contains(&"d".repeat(64))
+    }));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-dufs@store.service")));
+}
+
+#[test]
+fn failed_rename_rolls_back_os_home_databases_and_services() {
+    let mut fixture = fixture("rename-rollback");
+    let (user, database) = started_stopped_user_with_password_database(&mut fixture, "rollback");
+    let old_home = names::home(&fixture.config.user_root, &user.username);
+    let new_home = names::home(&fixture.config.user_root, "store");
+    let job = fixture
+        .store
+        .add_rename_job(user.id, "shop", "store", 20)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.fail_on = Some("CREATE DATABASE `store_shopdb`".to_string());
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let job = fixture.store.rename_job(job.id).unwrap().unwrap();
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.stage, "rolled_back");
+    assert!(
+        job.error.contains("rename failed and rolled back"),
+        "{}",
+        job.error
+    );
+    let restored = fixture.store.user(user.id).unwrap().unwrap();
+    assert_eq!(restored.username, "shop");
+    assert_eq!(restored.root, old_home.to_string_lossy().into_owned());
+    assert!(old_home.is_dir());
+    assert!(!new_home.exists());
+    let database = fixture.store.user_database(database.id).unwrap().unwrap();
+    assert_eq!(database.name, "shop_shopdb");
+    let key = secrets::SecretKey::load(&fixture.config.state_dir).unwrap();
+    assert_eq!(
+        key.open("shop_shopdb", &database_secret(&fixture, database.id))
+            .unwrap(),
+        "d".repeat(64)
+    );
+    assert!(
+        runner
+            .log
+            .iter()
+            .any(|line| line.contains("groupmod -n shop store")
+                || line.contains("usermod -l shop -d"))
+    );
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("DROP DATABASE IF EXISTS `store_shopdb`")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-dufs@shop.service")));
+}
+
+fn database_secret(fixture: &Fixture, database_id: i64) -> secrets::SealedSecret {
+    fixture
+        .store
+        .database_secret(database_id)
+        .unwrap()
+        .unwrap()
+        .sealed
+}

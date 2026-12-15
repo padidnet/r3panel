@@ -71,6 +71,7 @@ src/config.rs	field	domain_reverify_grace_hours	1
 src/config.rs	field	domain_verify_interval	1
 src/config.rs	field	id_base	1
 src/config.rs	field	mysql_bin	1
+src/config.rs	field	mysqldump_bin	1
 src/config.rs	field	nginx_bin	1
 src/config.rs	field	nginx_map	1
 src/config.rs	field	nginx_service	1
@@ -116,6 +117,7 @@ src/control.rs	fn	list_database_backups	1
 src/control.rs	fn	remove_cron_job	1
 src/control.rs	fn	remove_database_backup	1
 src/control.rs	fn	remove_user_key	1
+src/control.rs	fn	request_rename	1
 src/control.rs	fn	reveal_database_password	1
 src/control.rs	fn	rotate_database_password	1
 src/control.rs	fn	set_database_password_user	1
@@ -141,6 +143,8 @@ src/control.rs	variant	ControlError::MissingKey	1
 src/control.rs	variant	ControlError::MissingSecret	1
 src/control.rs	variant	ControlError::MissingUser	1
 src/control.rs	variant	ControlError::Quota	1
+src/control.rs	variant	ControlError::RenameConflict	1
+src/control.rs	variant	ControlError::RenameInvalid	1
 src/control.rs	variant	ControlError::Secret	1
 src/control.rs	variant	ControlError::Store	1
 src/control.rs	variant	UserAction::Delete	1
@@ -343,6 +347,7 @@ src/present.rs	fn	cron_job	1
 src/present.rs	fn	database_backup	1
 src/present.rs	fn	database_credentials	1
 src/present.rs	fn	domain	1
+src/present.rs	fn	rename_job	1
 src/present.rs	fn	user	1
 src/present.rs	fn	user_database	1
 src/present.rs	fn	user_key	1

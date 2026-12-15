@@ -399,8 +399,27 @@ r3panel user password alice
 The first root user is the API bootstrap and is also a hosting user with its
 own home directory and uid. A normal user can manage only its own account
 resources (domains, databases, keys, cron); root can manage every user.
-`r3panel user start|stop|delete` changes the lifecycle; usernames are immutable, and `r3panel user display-name <username> <label>` sets the optional display label; `stop` disables
-PHP/web and cron while SFTP, Dufs and databases remain available.
+`r3panel user start|stop|delete` changes the lifecycle; usernames are immutable
+for users, and `r3panel user display-name <username> <label>` sets the optional
+display label; `stop` disables PHP/web and cron while SFTP, Dufs and databases
+remain available.
+
+An operator can run an explicit rename maintenance operation only for a
+stopped user:
+`POST /v1/users/<id>/rename` as root with
+`{"new_username":"store","confirm":true}` (CLI:
+`r3panel user rename <id> store --confirm`, status:
+`r3panel user rename-status <id>`). The helper snapshots `state.db`,
+`secrets.key`, the home tree, authorized keys and per-database dumps under
+root-only `<state_dir>/rename-backups/<job>-<user>-<timestamp>/`, renames the
+OS group/user and `/home/<username>`, recreates `<new>_<suffix>` databases and
+accounts, re-seals password secrets for the new database-name AAD, commits the
+new username/home/database names, switches Dufs/files units and sshd keys, and
+drops old resources. A failure before the commit rolls external changes back;
+cleanup after commit is retried. Normal users cannot request renames, and
+mutations are rejected while a rename job is active. Configure
+`mysqldump_bin` (default `mysqldump`) for database backups/dumps used by the
+helper.
 
 Expose the API from a **dedicated panel host** that terminates TLS. Do not add
 this location to a site block:
@@ -517,8 +536,9 @@ from v8 or older recreates the schema empty; bootstrap the root user again and
 recreate hosting users/data. Schema v10 added per-domain PHP versions and cron job timeout/memory/log fields.
 Schema v11 made the immutable username the OS account/home/DB prefix key
 (`/home/<username>`, `<username>_<suffix>` databases, PHP version list from
-`php_versions`). Schema v12 adds optional per-database password users with
-encrypted secret storage/rotation and database backup metadata. Upgrading older
+`php_versions`). Schema v12 added optional per-database password users with
+encrypted secret storage/rotation and database backup metadata. Schema v13 adds
+admin-only rename maintenance jobs with backups and rollback. Upgrading older
 RC data requires recreating/migrating accounts.
 
 ## 10. Adminer

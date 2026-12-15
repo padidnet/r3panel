@@ -125,8 +125,16 @@ Users and panel users share one rule:
 
 Renaming a username would move a home, chown files, rewrite grants and SSH
 configuration, so it is not self-service; an explicit admin maintenance
-operation with backup/rollback is a later phase. `user display-name <username>
-<label>` only edits the display label.
+operation with backup/rollback: root queues it only for a stopped user
+(`POST /v1/users/{user_id}/rename` with `confirm:true`, or `r3panel user rename
+<id> <new> --confirm`). The root helper snapshots state.db, secrets.key, the
+home tree, authorized_keys and SQL dumps under root-only
+`<state_dir>/rename-backups/`, then migrates the OS account/group, `/home`
+path, PHP pools, sshd keys, Dufs/files units, MariaDB databases/grants and
+re-encrypted secret AAD atomically. A failure before the state commit rolls the
+external changes back; a cleanup failure after commit is retried. Normal users
+cannot request renames, and mutations are rejected while a job is active.
+`user display-name <username> <label>` only edits the display label.
 
 ## Deletion
 
@@ -365,7 +373,11 @@ a ChaCha20-Poly1305 ciphertext + nonce bound to the database name in SQLite,
 and keeps the 256-bit key in `<state_dir>/secrets.key` (mode `0600`). Rotation
 increments the secret version and converges MariaDB with `ALTER USER`; secrets
 are never logged or included in database listings. The provisioning account is
-`root@localhost` over the socket and is used only by `r3panel-helper`.
+`root@localhost` over the socket and is used only by `r3panel-helper`. Rename
+maintenance uses `<mysqldump_bin>` (default `mysqldump`) to snapshot every
+database to the job backup directory before creating `<new>_<suffix>`
+databases, importing the dump, re-granting accounts, re-sealing secrets with the
+new database-name AAD and dropping the old databases after the state commit.
 
 ## Defaults and user options
 

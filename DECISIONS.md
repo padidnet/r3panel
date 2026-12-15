@@ -360,6 +360,21 @@ namespace expectation), one MariaDB account per database (unix_socket identity
 is the uid), storing passwords. Phase 2 adds optional per-database password
 users on top of this baseline.
 
+## ADR-047 — Admin-only rename maintenance with backup and rollback
+
+Usernames are immutable for users, but operators sometimes need an explicit
+account rename. Root (API + CLI `--confirm`) can queue a rename only while the
+user is stopped and no rename/mutation is active. The helper creates a root-only
+backup directory containing `state.db`, `secrets.key`, home copy, authorized
+keys and per-database SQL dumps; renames group/user/home, recreates and imports
+the prefixed databases and password accounts, re-seals secrets with the new AAD,
+commits the username/home/database names in one SQLite transaction, then drops
+old resources and enables the new Dufs/files units. Failures before commit
+roll external changes back; cleanup failures after commit are retried.
+Rejected: self-service rename, live rename without stopping processes,
+leaving database names under the old prefix, and allowing mutations during the
+maintenance window.
+
 ## ADR-046 — Optional per-database password users and metadata
 
 Each database may opt into one MariaDB password account named

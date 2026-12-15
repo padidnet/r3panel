@@ -171,6 +171,8 @@ impl App {
             ("POST", ["v1", "users"]) => self.create_user(request),
             ("GET", ["v1", "users", id]) => self.get_user(request, id),
             ("PATCH", ["v1", "users", id]) => self.update_user(request, id),
+            ("POST", ["v1", "users", id, "rename"]) => self.request_user_rename(request, id),
+            ("GET", ["v1", "users", id, "rename"]) => self.get_user_rename(request, id),
             ("POST", ["v1", "users", id, "actions"]) => self.user_action(request, id),
             ("GET", ["v1", "users", id, "keys"]) => self.list_user_keys(request, id),
             ("POST", ["v1", "users", id, "keys"]) => self.add_user_key(request, id),
@@ -587,6 +589,8 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Accounts(error) => ApiError::internal(error),
         control::ControlError::Io(error) => ApiError::internal(error),
         control::ControlError::Secret(error) => ApiError::internal(error),
+        control::ControlError::RenameConflict(message) => ApiError::new(409, "conflict", message),
+        control::ControlError::RenameInvalid(message) => ApiError::bad(message),
         control::ControlError::MissingSecret(_) => ApiError::internal("database secret is missing"),
         control::ControlError::DatabasePasswordDisabled(_) => {
             ApiError::new(409, "conflict", "database password user is not enabled")
@@ -616,6 +620,12 @@ fn map_store(error: store::StoreError) -> ApiError {
         }
         store::StoreError::DuplicateKey(_) => {
             ApiError::new(409, "conflict", "key is already installed")
+        }
+        store::StoreError::RenamePending(_) => {
+            ApiError::new(409, "conflict", "rename is already pending for this user")
+        }
+        store::StoreError::RenameConflict => {
+            ApiError::new(409, "conflict", "rename conflicts with current state")
         }
         store::StoreError::NotFound(_) => ApiError::not_found(),
         other => ApiError::internal(other),

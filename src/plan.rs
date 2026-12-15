@@ -47,6 +47,17 @@ pub fn database_password_drop_sql(database_name: &str) -> String {
     format!("DROP USER IF EXISTS '{account}'@'localhost';\n")
 }
 
+/// SQL that creates an empty database without grants.
+pub fn database_create_empty_sql(name: &str, charset: &str, collation: &str) -> String {
+    format!("CREATE DATABASE `{name}` CHARACTER SET {charset} COLLATE {collation};\n")
+}
+
+/// SQL that grants one database to an existing user account.
+pub fn database_grant_sql(username: &str, name: &str) -> String {
+    let user = names::database_user(username);
+    format!("GRANT ALL PRIVILEGES ON `{name}`.* TO '{user}'@'localhost';\n")
+}
+
 /// SQL that drops one database.
 pub fn database_drop_sql(name: &str) -> String {
     format!("DROP DATABASE IF EXISTS `{name}`;\n")

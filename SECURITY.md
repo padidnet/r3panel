@@ -179,6 +179,11 @@ that user's database. That is the isolation boundary.
     bound to the database name; the key is `<state_dir>/secrets.key` (`0600`).
     Plaintext never appears in logs, audit rows, list responses or helper
     command logs; only authorized `reveal`/`rotate` responses return it.
+22. Username renames are explicit root-only maintenance for stopped users,
+    require `confirm:true`/`--confirm`, reject concurrent mutations, snapshot
+    state/home/keys/dumps in a root-only `0700` backup directory, and roll back
+    external OS/home/database changes if the atomic state commit does not
+    happen. Backup directories contain `secrets.key` and are never user-readable.
 14. Every generated file is validated before a reload, with the previous one kept.
 15. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
     the session cookie is `__Host-` and mutations require the CSRF token.

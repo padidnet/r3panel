@@ -28,7 +28,8 @@ const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
 const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
 const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
 const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
+const SCHEMA_VERSION: i64 = 13;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +155,33 @@ pub struct DatabaseBackup {
     pub completed_at: Option<i64>,
 }
 
+/// One admin-only rename maintenance job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// User being renamed.
+    pub user_id: i64,
+    /// Username before the rename.
+    pub old_username: String,
+    /// Requested new username.
+    pub new_username: String,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Progress marker used by the root helper for resume/rollback.
+    pub stage: String,
+    /// Root-only backup directory created by the helper.
+    pub backup_dir: String,
+    /// Failure detail when the job failed/rolled back.
+    pub error: String,
+    /// When the admin requested the rename.
+    pub created_at: i64,
+    /// When the job was last updated.
+    pub updated_at: i64,
+    /// When the job finished or rolled back.
+    pub completed_at: Option<i64>,
+}
+
 /// One user SSH public key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserKey {
@@ -217,6 +245,10 @@ pub enum StoreError {
     InvalidRoot,
     /// The database was written by a newer binary.
     NewerSchema(i64),
+    /// A rename maintenance job is already pending or running for this user.
+    RenamePending(i64),
+    /// A rename maintenance job conflicts with current state.
+    RenameConflict,
 }
 
 impl fmt::Display for StoreError {
@@ -238,6 +270,10 @@ impl fmt::Display for StoreError {
             Self::NewerSchema(v) => {
                 write!(f, "store: database schema {v} is newer than this binary")
             }
+            Self::RenamePending(id) => {
+                write!(f, "store: user {id} already has an active rename job")
+            }
+            Self::RenameConflict => write!(f, "store: rename state conflicts with current state"),
         }
     }
 }
@@ -278,6 +314,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V10)?;
             self.conn.execute_batch(SCHEMA_V11)?;
             self.conn.execute_batch(SCHEMA_V12)?;
+            self.conn.execute_batch(SCHEMA_V13)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -322,6 +359,10 @@ impl Store {
         }
         if version == 11 {
             self.conn.execute_batch(SCHEMA_V12)?;
+            version = 12;
+        }
+        if version == 12 {
+            self.conn.execute_batch(SCHEMA_V13)?;
         }
         self.schema_version()
     }
@@ -659,6 +700,16 @@ impl Store {
         Ok(databases)
     }
 
+    /// Whether any database row (active or deleting) uses this name.
+    pub fn database_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM databases WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     /// Look up one database row.
     pub fn user_database(&self, id: i64) -> Result<Option<UserDatabase>, StoreError> {
         Ok(self
@@ -964,6 +1015,200 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Whether a user has an active (pending/running) rename job.
+    pub fn active_rename_for_user(&self, user_id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs
+                  WHERE user_id = ?1 AND status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                params![user_id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// Request an admin-only rename maintenance job for a stopped user.
+    pub fn add_rename_job(
+        &mut self,
+        user_id: i64,
+        old_username: &str,
+        new_username: &str,
+        now: i64,
+    ) -> Result<RenameJob, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO rename_jobs (user_id, old_username, new_username, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![user_id, old_username, new_username, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::RenamePending(user_id));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.rename_job(id)?
+            .ok_or_else(|| StoreError::RenameConflict)
+    }
+
+    /// Look up one rename job.
+    pub fn rename_job(&self, id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs WHERE id = ?1",
+                params![id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// Latest rename job for a user, if any.
+    pub fn latest_rename_job(&self, user_id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs WHERE user_id = ?1
+                  ORDER BY id DESC LIMIT 1",
+                params![user_id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// All pending or running rename jobs, oldest first.
+    pub fn active_rename_jobs(&self) -> Result<Vec<RenameJob>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, old_username, new_username, status, stage,
+                    backup_dir, error, created_at, updated_at, completed_at
+               FROM rename_jobs
+              WHERE status IN ('pending', 'running')
+              ORDER BY id",
+        )?;
+        let rows = statement.query_map([], row_to_rename_job)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
+    /// Update the helper-managed progress fields of a rename job.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_rename_job(
+        &mut self,
+        id: i64,
+        status: &str,
+        stage: &str,
+        backup_dir: &str,
+        error: &str,
+        updated_at: i64,
+        completed_at: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE rename_jobs
+                SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
+                    updated_at = ?5, completed_at = ?6
+              WHERE id = ?7",
+            params![
+                status,
+                stage,
+                backup_dir,
+                error,
+                updated_at,
+                completed_at,
+                id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::RenameConflict);
+        }
+        Ok(())
+    }
+
+    /// Atomically switch the user, database names and secret AAD to the new
+    /// username; the helper marks cleanup progress separately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_rename(
+        &mut self,
+        job_id: i64,
+        user_id: i64,
+        old_username: &str,
+        new_username: &str,
+        new_root: &str,
+        database_renames: &[(i64, String, Option<secrets::SealedSecret>)],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE users SET username = ?1, root = ?2, updated_at = ?3
+              WHERE id = ?4 AND username = ?5 AND state = 'stopped'",
+            params![new_username, new_root, now, user_id, old_username],
+        );
+        match updated {
+            Ok(1) => {}
+            Ok(_) => return Err(StoreError::RenameConflict),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateUsername(new_username.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        for (database_id, new_name, sealed) in database_renames {
+            let changed = tx.execute(
+                "UPDATE databases SET name = ?1 WHERE id = ?2 AND user_id = ?3",
+                params![new_name, database_id, user_id],
+            )?;
+            if changed != 1 {
+                return Err(StoreError::RenameConflict);
+            }
+            if let Some(sealed) = sealed {
+                let changed = tx.execute(
+                    "UPDATE database_secrets SET ciphertext = ?1, nonce = ?2
+                      WHERE database_id = ?3",
+                    params![sealed.ciphertext, sealed.nonce, database_id],
+                )?;
+                if changed != 1 {
+                    return Err(StoreError::RenameConflict);
+                }
+            }
+        }
+        let changed = tx.execute(
+            "UPDATE rename_jobs
+                SET status = 'running', stage = 'state_committed', updated_at = ?1
+              WHERE id = ?2 AND user_id = ?3 AND status IN ('pending', 'running')",
+            params![now, job_id, user_id],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::RenameConflict);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Write a consistent SQLite snapshot of panel state to `path`.
+    pub fn snapshot_to(&self, path: &Path) -> Result<(), StoreError> {
+        let escaped = path
+            .to_str()
+            .ok_or(StoreError::InvalidRoot)?
+            .replace('\'', "\'\'");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        Ok(())
+    }
+
     /// All SSH keys for a user, ordered by id.
     pub fn user_keys(&self, user_id: i64) -> Result<Vec<UserKey>, StoreError> {
         let mut statement = self.conn.prepare(
@@ -1190,6 +1435,22 @@ fn row_to_database(row: &Row<'_>) -> rusqlite::Result<UserDatabase> {
         password_user: row.get::<_, i64>(5)? != 0,
         password_version: row.get::<_, i64>(6)? as u32,
         password_rotated_at: row.get(7)?,
+    })
+}
+
+fn row_to_rename_job(row: &Row<'_>) -> rusqlite::Result<RenameJob> {
+    Ok(RenameJob {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        old_username: row.get(2)?,
+        new_username: row.get(3)?,
+        status: row.get(4)?,
+        stage: row.get(5)?,
+        backup_dir: row.get(6)?,
+        error: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        completed_at: row.get(10)?,
     })
 }
 

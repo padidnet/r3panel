@@ -43,6 +43,8 @@ r3panel user stop 30000
 r3panel user delete 30000 --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
+r3panel user stop 30000
+r3panel user rename 30000 store --confirm   # admin maintenance, backup + rollback
 r3panel key add 30000 laptop 'ssh-ed25519 AAAA... user@host'
 r3panel key list 30000
 r3panel domain add 30000 shop.example.com --web-path public_html
@@ -128,9 +130,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or hosting packages, no plugin system, no multi-server orchestration,
-no Git-based deployment in v1, no public file CRUD API. Schema v12 adds
-optional per-database password users with encrypted secrets/rotation and
-database backup metadata; schema v11 made the immutable username the
+no Git-based deployment in v1, no public file CRUD API. Schema v13 adds an
+explicit admin-only username rename maintenance job with backup and rollback;
+schema v12 added optional per-database password users with encrypted
+secrets/rotation and database backup metadata; schema v11 made the immutable username the
 OS/path/database identity (`/home/<username>`, `<username>_<suffix>` databases,
 configurable `php_versions`); schema v10 added per-domain PHP versions and cron
 job limits/logs, and v9 was the earlier breaking hosting-user model change. CI includes a real integration job running

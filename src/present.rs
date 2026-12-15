@@ -79,6 +79,23 @@ pub fn database_backup(backup: &store::DatabaseBackup) -> Value {
     })
 }
 
+/// One admin-only rename maintenance job.
+pub fn rename_job(job: &store::RenameJob) -> Value {
+    json!({
+        "id": job.id,
+        "user_id": job.user_id,
+        "old_username": job.old_username,
+        "new_username": job.new_username,
+        "status": job.status,
+        "stage": job.stage,
+        "backup_dir": job.backup_dir,
+        "error": job.error,
+        "created_at": job.created_at,
+        "updated_at": job.updated_at,
+        "completed_at": job.completed_at,
+    })
+}
+
 /// One user SSH public key.
 pub fn user_key(key: &store::UserKey) -> Value {
     json!({
