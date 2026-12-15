@@ -117,9 +117,11 @@ echo "  files: $files_count, directories: $dirs_count"
 [ -n "$groups" ] && echo "  groups: $groups"
 [ -n "$packages" ] && echo "  recorded packages: $packages"
 
-if ! ask "Proceed with r3panel uninstall?" n; then
-    echo "cancelled"
-    exit 0
+if [ "$ASSUME_YES" -ne 1 ]; then
+    if ! ask "Proceed with r3panel uninstall?" n; then
+        echo "cancelled"
+        exit 0
+    fi
 fi
 
 # Optional prompts for destructive extras (defaults are safe).

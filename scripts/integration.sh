@@ -41,7 +41,7 @@ log "install r3panel with root install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
 export MYSQL_BIN MYSQLDUMP_BIN
-sh -x "$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug"
+"$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug"
 CONFIG=/etc/r3panel/r3panel.conf
 test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
@@ -298,5 +298,23 @@ sed -i -e "s/'shop'/'store'/g" -e "s/shop_shopdb/store_shopdb/g" "$RENAMED_WEB/i
 wait_for "renamed site serves PHP against renamed database" bash -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
+
+log "uninstall manifest wizard removes installed assets and optional data"
+"$REPO/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log
+test ! -e /usr/local/bin/r3panel
+test ! -e /usr/local/libexec/r3panel-helper
+test ! -e /etc/r3panel/r3panel.conf
+test ! -e /etc/r3panel/install-manifest
+test ! -e /etc/systemd/system/r3panel.service
+test ! -e /etc/nginx/conf.d/r3panel.conf
+test ! -e /usr/bin/dufs
+test ! -e /usr/share/r3panel/adminer.php
+test ! -e /home/store
+test ! -e /var/lib/r3panel/state.db
+! id r3panel >/dev/null 2>&1
+! id store >/dev/null 2>&1
+! systemctl is-active --quiet r3panel.service
+test -L /etc/nginx/sites-enabled/default
+nginx -t
 
 log "integration checks passed"
