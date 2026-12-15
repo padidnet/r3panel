@@ -978,4 +978,4 @@ echo "r3panel installed."
 echo "  panel HTTPS : https://$(hostname -f 2>/dev/null || hostname):8443/"
 echo "  config      : $CONFIG_PATH"
 echo "  manifest    : $MANIFEST (use ./uninstall.sh to remove)"
-echo "  next        : read -rsp 'root password: ' PW && printf '%s\n' "$PW" | r3panel user add siteadmin --role root"
+echo '  next        : read -rsp "root password: " PW && printf "%s\n" "$PW" | r3panel user add siteadmin --role root'
