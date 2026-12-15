@@ -31,7 +31,8 @@ const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
 const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
 const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
 const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
+const SCHEMA_VERSION: i64 = 15;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +185,32 @@ pub struct RenameJob {
     pub updated_at: i64,
     /// When the job finished or rolled back.
     pub completed_at: Option<i64>,
+}
+
+/// Incremental cursor for the nginx bandwidth access log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BandwidthCursor {
+    /// Log path stored with the cursor.
+    pub path: String,
+    /// File device id.
+    pub dev: i64,
+    /// File inode.
+    pub inode: i64,
+    /// Byte offset of the next unprocessed line.
+    pub offset: i64,
+}
+
+/// One user's monthly bandwidth usage plus policy state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BandwidthRecord {
+    /// User id.
+    pub user_id: i64,
+    /// Bytes attributed in the requested UTC month.
+    pub bytes: u64,
+    /// When the HTTP-only over-limit marker was set, if any.
+    pub limited_at: Option<i64>,
+    /// Month in which the warning audit edge was last recorded.
+    pub warned_period: Option<String>,
 }
 
 /// One immutable audit record.
@@ -345,6 +372,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V12)?;
             self.conn.execute_batch(SCHEMA_V13)?;
             self.conn.execute_batch(SCHEMA_V14)?;
+            self.conn.execute_batch(SCHEMA_V15)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -397,6 +425,10 @@ impl Store {
         }
         if version == 13 {
             self.conn.execute_batch(SCHEMA_V14)?;
+            version = 14;
+        }
+        if version == 14 {
+            self.conn.execute_batch(SCHEMA_V15)?;
         }
         self.schema_version()
     }
@@ -1473,6 +1505,150 @@ impl Store {
         self.conn
             .execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
         Ok(())
+    }
+
+    /// Read the incremental nginx bandwidth log cursor.
+    pub fn bandwidth_cursor(&self) -> Result<Option<BandwidthCursor>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, dev, inode, offset FROM bandwidth_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok(BandwidthCursor {
+                        path: row.get(0)?,
+                        dev: row.get(1)?,
+                        inode: row.get(2)?,
+                        offset: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Atomically add parsed bandwidth bytes and advance the log cursor.
+    pub fn apply_bandwidth_tally(
+        &mut self,
+        cursor: &BandwidthCursor,
+        usage: &[(i64, String, u64)],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for (user_id, period, bytes) in usage {
+            if *bytes == 0 {
+                continue;
+            }
+            let bytes = (*bytes).min(i64::MAX as u64) as i64;
+            tx.execute(
+                "INSERT INTO bandwidth_usage (user_id, period, bytes, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(user_id, period) DO UPDATE SET
+                     bytes = bandwidth_usage.bytes + excluded.bytes,
+                     updated_at = excluded.updated_at",
+                params![user_id, period, bytes, now],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO bandwidth_state (id, path, dev, inode, offset, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 path = excluded.path,
+                 dev = excluded.dev,
+                 inode = excluded.inode,
+                 offset = excluded.offset,
+                 updated_at = excluded.updated_at",
+            params![cursor.path, cursor.dev, cursor.inode, cursor.offset, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Read one user's usage and state for a UTC month.
+    pub fn bandwidth_record(
+        &self,
+        user_id: i64,
+        period: &str,
+    ) -> Result<Option<BandwidthRecord>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT u.id, COALESCE(b.bytes, 0), s.limited_at, s.warned_period
+                   FROM users u
+                   LEFT JOIN bandwidth_usage b
+                          ON b.user_id = u.id AND b.period = ?2
+                   LEFT JOIN bandwidth_user_state s ON s.user_id = u.id
+                  WHERE u.id = ?1",
+                params![user_id, period],
+                |row| {
+                    Ok(BandwidthRecord {
+                        user_id: row.get(0)?,
+                        bytes: row.get::<_, i64>(1)? as u64,
+                        limited_at: row.get(2)?,
+                        warned_period: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Read usage and state for every user for a UTC month.
+    pub fn bandwidth_records(&self, period: &str) -> Result<Vec<BandwidthRecord>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT u.id, COALESCE(b.bytes, 0), s.limited_at, s.warned_period
+               FROM users u
+               LEFT JOIN bandwidth_usage b
+                      ON b.user_id = u.id AND b.period = ?1
+               LEFT JOIN bandwidth_user_state s ON s.user_id = u.id
+              ORDER BY u.id",
+        )?;
+        let rows = statement.query_map(params![period], |row| {
+            Ok(BandwidthRecord {
+                user_id: row.get(0)?,
+                bytes: row.get::<_, i64>(1)? as u64,
+                limited_at: row.get(2)?,
+                warned_period: row.get(3)?,
+            })
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    /// Replace one user's warning/over-limit state (deletes an empty row).
+    pub fn set_bandwidth_state(
+        &mut self,
+        user_id: i64,
+        limited_at: Option<i64>,
+        warned_period: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if limited_at.is_none() && warned_period.is_none() {
+            self.conn.execute(
+                "DELETE FROM bandwidth_user_state WHERE user_id = ?1",
+                params![user_id],
+            )?;
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO bandwidth_user_state (user_id, limited_at, warned_period)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 limited_at = excluded.limited_at,
+                 warned_period = excluded.warned_period",
+            params![user_id, limited_at, warned_period],
+        )?;
+        Ok(())
+    }
+
+    /// Sum usage and count currently limited users for one UTC month.
+    pub fn bandwidth_summary(&self, period: &str) -> Result<(u64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT SUM(bytes) FROM bandwidth_usage WHERE period = ?1), 0),
+                    (SELECT COUNT(*) FROM bandwidth_user_state WHERE limited_at IS NOT NULL)",
+            params![period],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
+        )?)
     }
 
     /// Latest audit entries, newest first.

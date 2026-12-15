@@ -87,6 +87,9 @@ dns_txt_bin     = dig
 domain_verify_interval = 300
 domain_reverify_days = 30
 domain_reverify_grace_hours = 24
+nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
+bandwidth_policy = notify
+bandwidth_warn_percent = 80
 ```
 
 You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
@@ -142,17 +145,20 @@ The installer writes:
 
 - `/etc/nginx/conf.d/r3panel.conf`: includes the generated map and static site
   block, plus the dedicated panel HTTPS server on `:8443` with API, Adminer and
-  files routes.
+  files routes. Both site and panel servers write the JSON
+  `/var/log/nginx/r3panel-bandwidth.log` using `log_format r3panel_bandwidth`.
 - `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
-  `files.conf`, and the initial `generated/tenants.map`.
+  `files.conf`, and the initial `generated/tenants.map` (which maps
+  `$r3panel_bw_limit` to each user's over-limit marker).
 - systemd units in `/etc/systemd/system/`: `r3panel.service`,
   `r3panel-helper.service`, `r3panel-helper-boot.service`,
   `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
   `r3panel-files@.service` and `r3panel-files@.socket`.
 
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
-at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir
-and each running user's `ready` file without reprovisioning databases/pools. The
+at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir,
+each running user's `ready` file and any stored bandwidth over-limit marker
+without reprovisioning databases/pools. The
 path unit and timer trigger `r3panel-helper.service` (`reconcile`); it is not
 enabled directly. Its sandbox allows writes to `/var/spool/cron/crontabs`
 (per-user crontabs) in addition to `/etc`, `/home`, `/run` and the panel state
@@ -509,6 +515,7 @@ Endpoints:
 | `GET`/`PATCH`/`DELETE` | `/v1/packages/<package-id>` | root; inspect/update/delete an unused package |
 | `POST` | `/v1/users/<id>/package` | root; assign `{package_id}` or clear with `null` |
 | `GET`/`PATCH` | `/v1/users/<id>/limits` | root or self read; root sets/clears overrides (`clear:true` clears all) |
+| `GET` | `/v1/users/<id>/bandwidth` | root or self; current-month `{period,used_bytes,limit_mb,limit_bytes,unlimited,percent,limited,warned}` |
 | `POST` | `/v1/auth/login` | body `{username,password}`; sets the `__Host-` cookie |
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
@@ -572,7 +579,7 @@ absolute limit, at most five per user. Passwords are argon2id; session tokens
 are stored hashed. The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v14).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v15).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -584,8 +591,9 @@ password users with encrypted secret storage/rotation and database backup
 metadata. Schema v13 adds admin-only rename maintenance jobs with backups and
 rollback. Schema v14 adds flat hosting packages, a nullable `users.package_id`
 and nullable `user_overrides`; effective quota/inode/PHP values stay on the
-user row for helper compatibility. Upgrading older RC data requires
-recreating/migrating accounts.
+user row for helper compatibility. Schema v15 adds monthly bandwidth usage,
+per-user warning/limit state and the helper's nginx log cursor. Upgrading older
+RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -809,20 +817,48 @@ same conflict.
 
 ```sh
 r3panel package list
-r3panel package add starter --quota-mb 2048 --quota-inodes 100000     --bandwidth-mb 50000 --max-domains 2 --max-databases 2     --max-ssh-keys 2 --max-cron-jobs 2 --default-php 8.2
+r3panel package add starter --quota-mb 2048 --quota-inodes 100000 \
+    --bandwidth-mb 50000 --max-domains 2 --max-databases 2 \
+    --max-ssh-keys 2 --max-cron-jobs 2 --default-php 8.2
 r3panel package update starter --quota-mb 3072
 r3panel user add blog --package starter
 r3panel user package blog none
 r3panel user overrides blog
-r3panel user override blog --quota-mb 4096 --php 8.3
+r3panel user override blog --quota-mb 4096 --bandwidth-mb 5000 --php 8.3
 r3panel user override blog --clear-quota-mb
 r3panel user override blog --clear          # drop all overrides
 r3panel package remove starter              # only when no user references it
 ```
 
-`bandwidth_mb` is recorded and surfaced as policy metadata but is not yet
-enforced: there is no traffic collector or automatic warn/stop/suspend action.
-Do not present it as an enforced quota until that policy is implemented.
+`bandwidth_mb` is a monthly MiB transfer allowance (`0` unlimited), not a
+Mbps speed cap. The helper tallies the nginx JSON access log
+(`nginx_bandwidth_log`, default `/var/log/nginx/r3panel-bandwidth.log`) into
+SQLite per UTC calendar month. It counts hosted-domain HTTP/HTTPS responses by
+hostname (including wildcard bindings) and `/files/<username>/` WebDAV/file
+requests; panel API, Adminer, SFTP, SSH and database traffic are not counted.
+The cursor advances only over complete lines; truncation or rotation resets it
+to byte zero, and one helper run reads at most 32 MiB of backlog. The hourly
+helper timer drives accounting, so enforcement is periodic rather than
+instantaneous.
+
+`bandwidth_policy` chooses `none`, `notify` (default) or `http_limit`.
+`notify` records a once-per-period `bandwidth.warning` audit event when usage
+reaches `bandwidth_warn_percent` (default 80; `0` disables warnings), and
+exposes usage through `GET /v1/users/<id>/bandwidth` and
+`r3panel user bandwidth <user>`. There is no mail sender; warning is an audited
+state and API/CLI/TUI visibility. `http_limit` also sets
+`bandwidth.limit` when effective usage is at or over the limit and writes
+`<run_dir>/<username>/bandwidth-limited`; nginx returns 503 for hosted site
+locations while leaving panel/API, SFTP, databases and `/files/` available.
+Raising the limit, clearing/changing an override, switching policy or entering a
+new UTC month clears the marker on the next helper run with a
+`bandwidth.cleared` audit event. `none` does not count new log lines, advances the
+cursor, and clears stale flags/markers. Limit `0` is unlimited and never gates.
+
+The helper is the only process reading the root-owned nginx log, and the panel
+only reads SQLite. Standard nginx log rotation may discard a short tail between
+the last helper tick and rotation; keep log retention/rotation aligned with the
+hourly helper timer or disable rotation of this file if exact billing matters.
 
 ## 16. Terminal UI and system reads
 
@@ -842,6 +878,7 @@ starts, `x` stops and `p` opens the package picker.
 The same read models are available non-interactively:
 
 ```sh
+r3panel user bandwidth shop --json
 r3panel status --json
 r3panel audit 50 --json
 r3panel metrics --json          # Prometheus text without --json

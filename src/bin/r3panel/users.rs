@@ -11,7 +11,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 use r3panel::packages::UserOverrides;
-use r3panel::{auth, config, control, hosting, present, store};
+use r3panel::{auth, config, control, hosting, present, store, system};
 use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
 use serde_json::json;
 
@@ -19,7 +19,7 @@ const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
-user display-name <username> <label> | \
+user display-name <username> <label> | user bandwidth <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
 user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
@@ -50,6 +50,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("rename") => rename(&config, &mut store, args),
         Some("rename-status") => rename_status(&store, args),
         Some("display-name") => display_name(&mut store, args),
+        Some("bandwidth") => bandwidth(&store, args),
         Some("package") => user_package(&config, &mut store, args),
         Some("overrides") => user_overrides(&store, args),
         Some("override") => user_override(&config, &mut store, args),
@@ -326,6 +327,30 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
         super::print_json(present::user(&user));
     } else {
         println!("user {} display_name={}", user.username, user.display_name);
+    }
+    Ok(())
+}
+
+fn bandwidth(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    let view = system::user_bandwidth(store, id, super::now()?)?;
+    if super::json_flag(args) {
+        super::print_json(present::bandwidth(&view));
+    } else {
+        let percent = view
+            .percent
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "unlimited".to_string());
+        println!(
+            "user {id} period {} used_bytes={} used_mib={:.2} limit_mb={} percent={} limited={} warned={}",
+            view.period,
+            view.used_bytes,
+            view.used_bytes as f64 / (1024.0 * 1024.0),
+            view.limit_mb,
+            percent,
+            view.limited,
+            view.warned
+        );
     }
     Ok(())
 }

@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::accounts::ThrottleCounters;
-use crate::{config, queue, secrets, store};
+use crate::{bandwidth, config, packages, queue, secrets, store};
 
 /// Login throttle window in seconds.
 pub const LOGIN_WINDOW: i64 = 15 * 60;
@@ -79,6 +79,33 @@ pub struct Status {
     pub active_rename_jobs: usize,
     /// Whether the state secret key exists with safe permissions.
     pub secrets_key_ready: bool,
+    /// Current UTC month for bandwidth accounting.
+    pub bandwidth_period: String,
+    /// Total bytes attributed this month across all users.
+    pub bandwidth_used_bytes: u64,
+    /// Users currently gated by the HTTP-only bandwidth limit.
+    pub bandwidth_limited_users: i64,
+}
+
+/// Current-month bandwidth usage and effective limit for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserBandwidthView {
+    /// UTC calendar month (`YYYY-MM`).
+    pub period: String,
+    /// Bytes attributed in the period.
+    pub used_bytes: u64,
+    /// Effective package/override monthly allowance in MiB (`0` unlimited).
+    pub limit_mb: u64,
+    /// Effective allowance converted to bytes (`0` unlimited).
+    pub limit_bytes: u64,
+    /// Whether no limit applies.
+    pub unlimited: bool,
+    /// Usage percentage of the limit, or `None` when unlimited.
+    pub percent: Option<u64>,
+    /// Whether the HTTP-only over-limit marker is active.
+    pub limited: bool,
+    /// Whether the warning threshold has been recorded this period.
+    pub warned: bool,
 }
 
 /// Queue and active maintenance jobs.
@@ -99,6 +126,8 @@ pub enum SystemError {
     Accounts(crate::accounts::AccountError),
     /// Queue/state I/O failed.
     Io(std::io::Error),
+    /// The requested user does not exist.
+    MissingUser(i64),
 }
 
 impl fmt::Display for SystemError {
@@ -107,6 +136,7 @@ impl fmt::Display for SystemError {
             Self::Store(error) => write!(f, "{error}"),
             Self::Accounts(error) => write!(f, "{error}"),
             Self::Io(error) => write!(f, "{error}"),
+            Self::MissingUser(id) => write!(f, "user {id} does not exist"),
         }
     }
 }
@@ -145,6 +175,9 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
     let domains = store.domains()?;
     let (databases_active, databases_deleting) = store.database_counts()?;
     let packages = store.packages()?.len();
+    let bandwidth_period = bandwidth::current_period(now());
+    let (bandwidth_used_bytes, bandwidth_limited_users) =
+        store.bandwidth_summary(&bandwidth_period)?;
     Ok(Status {
         version: env!("CARGO_PKG_VERSION").to_string(),
         schema_version: store.schema_version()?,
@@ -179,6 +212,9 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
         queue_pending: queue::pending(&config.run_dir)?,
         active_rename_jobs: store.active_rename_jobs()?.len(),
         secrets_key_ready: secrets::key_file_is_secure(&config.state_dir),
+        bandwidth_period,
+        bandwidth_used_bytes,
+        bandwidth_limited_users,
     })
 }
 
@@ -191,6 +227,60 @@ pub fn throttle_snapshot(store: &store::Store, now: i64) -> Result<ThrottleSnaps
         users_limit: LOGIN_ATTEMPTS,
         ips: store.ip_throttle_metrics(cutoff, LOGIN_IP_ATTEMPTS)?,
         ips_limit: LOGIN_IP_ATTEMPTS,
+    })
+}
+
+/// Read current-month bandwidth usage and effective limit for one user.
+pub fn user_bandwidth(
+    store: &store::Store,
+    user_id: i64,
+    now: i64,
+) -> Result<UserBandwidthView, SystemError> {
+    let user = store
+        .user(user_id)?
+        .ok_or(SystemError::MissingUser(user_id))?;
+    let package = match user.package_id {
+        Some(id) => store.package_by_id(id)?,
+        None => None,
+    };
+    let overrides = store.user_overrides(user.id)?;
+    let effective = packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    );
+    let period = bandwidth::current_period(now);
+    let record = store
+        .bandwidth_record(user.id, &period)?
+        .unwrap_or(store::BandwidthRecord {
+            user_id: user.id,
+            bytes: 0,
+            limited_at: None,
+            warned_period: None,
+        });
+    let limit_mb = effective.bandwidth_mb;
+    let limit_bytes = bandwidth::limit_bytes(limit_mb);
+    let unlimited = limit_mb == 0;
+    let percent = if limit_bytes == 0 {
+        None
+    } else {
+        Some((u128::from(record.bytes) * 100 / u128::from(limit_bytes)) as u64)
+    };
+    let warned = record.warned_period.as_deref() == Some(period.as_str());
+    let limited = record
+        .limited_at
+        .is_some_and(|timestamp| bandwidth::current_period(timestamp) == period);
+    Ok(UserBandwidthView {
+        period,
+        used_bytes: record.bytes,
+        limit_mb,
+        limit_bytes,
+        unlimited,
+        percent,
+        limited,
+        warned,
     })
 }
 

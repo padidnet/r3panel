@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 14);
-    assert_eq!(store.migrate().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
+    assert_eq!(store.migrate().unwrap(), 15);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 14);
+    assert_eq!(store.migrate().unwrap(), 15);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 14);
+    assert_eq!(store.migrate().unwrap(), 15);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -637,7 +637,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 14);
+    assert_eq!(store.migrate().unwrap(), 15);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -655,13 +655,103 @@ fn v13_database_migrates_to_v14_with_packages() {
 }
 
 #[test]
+fn v14_database_migrates_to_v15_with_bandwidth_tables() {
+    let path = temp_db("migrate-v14");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 15);
+    let user = add(&mut store, "shop", 30_000);
+    let cursor = BandwidthCursor {
+        path: "/tmp/bandwidth.log".to_string(),
+        dev: 1,
+        inode: 2,
+        offset: 10,
+    };
+    store
+        .apply_bandwidth_tally(&cursor, &[(user.id, "2026-12".to_string(), 4096)], 3)
+        .unwrap();
+    assert_eq!(
+        store
+            .bandwidth_record(user.id, "2026-12")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        4096
+    );
+}
+
+#[test]
+fn bandwidth_usage_cursor_and_state_roundtrip() {
+    let mut store = open("bandwidth");
+    let user = add(&mut store, "shop", 30_000);
+    let cursor = BandwidthCursor {
+        path: "/var/log/nginx/r3panel-bandwidth.log".to_string(),
+        dev: 4,
+        inode: 9,
+        offset: 100,
+    };
+    store
+        .apply_bandwidth_tally(&cursor, &[(user.id, "2026-12".to_string(), 1_500)], 10)
+        .unwrap();
+    let next = BandwidthCursor {
+        offset: 220,
+        ..cursor.clone()
+    };
+    store
+        .apply_bandwidth_tally(
+            &next,
+            &[
+                (user.id, "2026-12".to_string(), 500),
+                (user.id, "2027-01".to_string(), 250),
+            ],
+            11,
+        )
+        .unwrap();
+    assert_eq!(store.bandwidth_cursor().unwrap(), Some(next));
+    let december = store.bandwidth_record(user.id, "2026-12").unwrap().unwrap();
+    assert_eq!(december.bytes, 2_000);
+    assert_eq!(december.limited_at, None);
+    assert_eq!(
+        store
+            .bandwidth_record(user.id, "2027-01")
+            .unwrap()
+            .unwrap()
+            .bytes,
+        250
+    );
+    assert_eq!(store.bandwidth_records("2026-12").unwrap().len(), 1);
+    store
+        .set_bandwidth_state(user.id, Some(12), Some("2026-12"))
+        .unwrap();
+    let state = store.bandwidth_record(user.id, "2026-12").unwrap().unwrap();
+    assert_eq!(state.limited_at, Some(12));
+    assert_eq!(state.warned_period.as_deref(), Some("2026-12"));
+    assert_eq!(store.bandwidth_summary("2026-12").unwrap(), (2_000, 1));
+    store.set_bandwidth_state(user.id, None, None).unwrap();
+    assert_eq!(store.bandwidth_summary("2026-12").unwrap(), (2_000, 0));
+    let state = store.bandwidth_record(user.id, "2026-12").unwrap().unwrap();
+    assert_eq!(state.limited_at, None);
+    assert_eq!(state.warned_period, None);
+    store.remove(user.id).unwrap();
+    assert_eq!(store.bandwidth_records("2026-12").unwrap().len(), 0);
+    assert_eq!(store.bandwidth_summary("2026-12").unwrap(), (0, 0));
+}
+
+#[test]
 fn snapshot_copies_state_to_a_new_file() {
     let mut store = open("snapshot");
     add(&mut store, "shop", 30_000);
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 14);
+    assert_eq!(copy.schema_version().unwrap(), 15);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

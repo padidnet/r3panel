@@ -56,6 +56,7 @@ without a test is a finding, not a note.
 | I25 | Dufs runs as user uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` user dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_user_is_provisioned_and_marked_running`, `stopped_user_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_drops_databases_and_removes_keys`; unit syntax check |
 | I26 | Package limits and overrides are validated; effective values are materialized; assigned packages cannot be deleted; CLI/API/TUI share enforcement | `packages.rs`; `control.rs`; `store.rs`; `api/package_handlers.rs`; `tui/mod.rs` | `packages::tests`; `store::tests::packages_and_user_overrides_roundtrip_with_delete_guard`; `api::tests::packages_limits_and_overrides_are_root_managed`; `tui::tests::load_and_effects_use_shared_service_layer` |
 | I27 | Read-only system/audit/jobs endpoints are root-only and TUI mutations are audited through `control` | `system.rs`; `api/system_handlers.rs`; `tui/mod.rs`; `tui/model.rs` | `api::tests::system_status_audit_and_jobs_are_root_only`; `tui::model::tests`; `tui::ui::tests` |
+| I28 | Bandwidth accounting reads root-owned nginx logs only in the helper; usage/limit state is per-user scoped and the over-limit marker is separate from lifecycle state | `bandwidth.rs`; helper `bandwidth.rs`/`tally`; `store.rs` v15 tables; `system.rs`; `api/bandwidth_handlers.rs`; `map.rs`/`locations.conf` marker check | `bandwidth::tests`; `store::tests::bandwidth_usage_cursor_and_state_roundtrip`; helper `bandwidth_tally_accounts_logs_and_enforces_http_limit`, `bandwidth_notify_warns_without_gating_and_new_month_clears`; `api::tests::bandwidth_usage_is_reported_and_self_scoped` |
 
 ## Trust boundaries
 
@@ -65,6 +66,7 @@ without a test is a finding, not a note.
 | nginx → panel API | HTTP JSON, cookie, CSRF header | `http.rs` bounds, `auth.rs`, `api.rs` assignment check | panel uid |
 | panel → SQLite | CLI and API commands | parsers, `users`/`domains` validators, SQL constraints | none |
 | panel → queue | file name/content | `queue::request_id`, owner-only dir, size cap | helper (root) |
+| nginx log → helper | JSON log lines | `bandwidth.rs` bounds/malformed-skip, regular-file/no-symlink log path, per-line attribution, bounded read per run, transactional usage+cursor | helper (root) |
 | panel → TLS/nginx config | none | panel has no access | — |
 | helper → OS | SQLite rows, queue names | `render_checked`, derived targets, fixed argv | root |
 | user → files/DB | user application | uid, permissions, `open_basedir`, DB grants | user |

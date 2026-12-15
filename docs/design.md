@@ -35,7 +35,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | Component | Responsibility | Privilege |
 |---|---|---|
 | **r3panel** | state, operator API, orchestration | unprivileged, `AF_UNIX` only, no network |
-| **r3panel-helper** | the only privileged entry point: users, trees, pool files, map reload, grants, quotas, purges | root, `libexec`, started only by systemd |
+| **r3panel-helper** | the only privileged entry point: users, trees, pool files, map reload, grants, quotas, bandwidth tally, purges | root, `libexec`, started only by systemd |
 | **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
 | **php-fpm** | user PHP execution | root master, per-pool uid drop |
 | **MariaDB** | user databases | unix socket |
@@ -164,8 +164,16 @@ and clearing a package keeps overrides/current effective values rather than
 silently resetting quota. Packages assigned to users cannot be deleted.
 Domain/database/key/cron creation enforces the effective count limits in the
 shared control service, so CLI, API and TUI behave identically. `bandwidth_mb`
-is stored and validated but is currently metadata only: there is no traffic
-collector or automatic suspension policy yet.
+is a monthly MiB transfer allowance (`0` unlimited). The helper tallies the
+JSON nginx bandwidth log per UTC calendar month, attributing hosted domain
+HTTP/HTTPS traffic and `/files/<username>/` WebDAV requests to users. Helper
+audits record warnings at `bandwidth_warn_percent` (default 80%) and limit
+transitions. With `bandwidth_policy = http_limit`, an over-limit user gets a
+separate runtime marker that makes hosted HTTP/HTTPS return 503; the user
+lifecycle, SFTP, databases, files service, panel API and login remain
+available. Raising the limit, clearing an override or entering a new month
+clears the marker on the next helper run. There is no network-level speed
+shaping and no outbound email notifier.
 
 ## Users and roles
 
@@ -946,11 +954,12 @@ repeatable. Effective quota/inode/PHP values are written to the user row because
 the helper and existing APIs already consume those columns; package and
 override rows remain the policy source. Count limits are enforced in
 `control`, not separately in each front end. `0` means unlimited, matching the
-existing quota convention. `bandwidth_mb` is recorded now but deliberately not
-enforced until a traffic collector and explicit warn/stop/suspend policy are
-designed. Rejected: nested package inheritance (complex policy with no current
-need), limits enforced only in the web/API layer (CLI/TUI divergence), and
-copying package values without recording the package/override source.
+existing quota convention. `bandwidth_mb` is a monthly nginx-attributed transfer
+allowance; the helper owns log parsing and the optional HTTP-only marker, not
+the unprivileged panel. Rejected: nested package inheritance (complex policy
+with no current need), limits enforced only in the web/API layer (CLI/TUI
+divergence), and copying package values without recording the package/override
+source.
 
 ## ADR-053 — One service layer, local TUI, generated API docs
 
@@ -964,3 +973,41 @@ OpenAPI remains generated from the route table. Rejected: a TUI that shells out
 to the CLI (fragile parsing and root re-exec complexity), HTTP-only UI coupling
 (requires nginx/TLS for local recovery), and UI-specific database queries that
 would drift from CLI/API behavior.
+
+## ADR-054 — Bandwidth is monthly nginx transfer with an optional HTTP-only gate
+
+`bandwidth_mb` means monthly MiB transfer, not Mbps. The helper incrementally
+reads a root-owned JSON nginx access log (`log_format r3panel_bandwidth`,
+`$msec/$host/$request_uri/$bytes_sent`), stores usage by `(user_id, UTC YYYY-MM)`
+in SQLite, and keeps a file device/inode/offset cursor so each complete line is
+counted once. Hosted-domain requests map by hostname (including leftmost
+wildcards); `/files/<username>/` routes attribute WebDAV/file-manager traffic;
+panel API and Adminer traffic are not counted, and SFTP/SSH/database traffic is
+outside nginx accounting. The cursor resets on inode change or truncation;
+partial trailing lines wait for the next run. One helper run processes at most
+32 MiB of log backlog.
+
+`bandwidth_policy` is `none`, `notify` (default), or `http_limit`.
+`notify` records a once-per-period warning audit at `bandwidth_warn_percent`
+and exposes usage through `GET /v1/users/<id>/bandwidth`.
+`http_limit` additionally writes `/run/r3panel/<username>/bandwidth-limited`
+when effective usage is at or over the limit; nginx maps `$r3panel_bw_limit`
+and returns 503 for hosted site locations while leaving readiness, panel,
+SFTP, database and file routes untouched. The marker is separate from the user
+lifecycle state and is recreated by boot/converge from SQLite. Limit increases,
+override changes, policy changes and a new UTC month clear it on the next
+helper run. Rejected: kernel/tc speed shaping (different feature), counting
+unattributable host traffic, putting log parsing or root-owned log access in
+the panel, full account suspension as the default, and treating "warn" as an
+email feature when the product has no mail sender.
+
+## ADR-055 — Schema v15 bandwidth accounting tables
+
+`bandwidth_usage(user_id, period, bytes, updated_at)` stores monthly totals,
+`bandwidth_user_state(user_id, limited_at, warned_period)` stores warning and
+gate edges, and `bandwidth_state(id=1, path, dev, inode, offset, updated_at)`
+stores the single log cursor. Usage and cursor advance in one SQLite
+transaction; per-user rows cascade with user deletion. Rejected: a flat file
+usage ledger (tamperable, no transactional cursor), storing only byte totals
+without warning/limit edges (audit spam or repeated markers), and real-time
+per-request counters (no nginx Lua/module dependency).

@@ -153,6 +153,15 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
         section("Work queue"),
         line("queue pending", format!("{:?}", status.queue_pending)),
         line("rename jobs", status.active_rename_jobs.to_string()),
+        line(
+            "bandwidth",
+            format!(
+                "period {} / {} bytes / {} limited",
+                status.bandwidth_period,
+                status.bandwidth_used_bytes,
+                status.bandwidth_limited_users
+            ),
+        ),
     ];
     let paragraph = Paragraph::new(lines)
         .block(panel("Overview"))
@@ -191,6 +200,11 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
                 state.data.package_name(user.package_id),
                 format!("{} / {}", user.quota_mb, user.quota_inodes),
                 user.php.clone(),
+                state
+                    .data
+                    .bandwidth_for(user.id)
+                    .map(bandwidth_label)
+                    .unwrap_or_else(|| "-".to_string()),
             ]
         })
         .collect();
@@ -221,6 +235,29 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
                 field("unix user", crate::names::unix_user(&user.username)),
                 field("created_at", user.created_at.to_string()),
             ]
+            .into_iter()
+            .chain(
+                state
+                    .data
+                    .bandwidth_for(user.id)
+                    .into_iter()
+                    .flat_map(|view| {
+                        vec![
+                            field("bw period", view.period.clone()),
+                            field("bw used_bytes", view.used_bytes.to_string()),
+                            field("bw limit_mb", view.limit_mb.to_string()),
+                            field(
+                                "bw percent",
+                                view.percent
+                                    .map(|percent| format!("{percent}%"))
+                                    .unwrap_or_else(|| "unlimited".to_string()),
+                            ),
+                            field("bw limited", if view.limited { "yes" } else { "no" }),
+                            field("bw warned", if view.warned { "yes" } else { "no" }),
+                        ]
+                    }),
+            )
+            .collect::<Vec<_>>()
         })
         .unwrap_or_default();
     render_list(
@@ -236,6 +273,7 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
             "Package",
             "Quota/Inodes",
             "PHP",
+            "Bandwidth",
         ],
         &[
             Constraint::Length(6),
@@ -246,12 +284,22 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
             Constraint::Length(10),
             Constraint::Length(14),
             Constraint::Length(4),
+            Constraint::Length(12),
         ],
         rows,
         state.selected(),
         "User details",
         detail,
     );
+}
+
+fn bandwidth_label(view: &crate::system::UserBandwidthView) -> String {
+    let used = view.used_bytes as f64 / (1024.0 * 1024.0);
+    if view.unlimited {
+        format!("{used:.1}/unlim")
+    } else {
+        format!("{used:.1}/{}", view.limit_mb)
+    }
 }
 
 fn render_packages(frame: &mut Frame, area: Rect, state: &TuiState) {
@@ -862,7 +910,7 @@ mod tests {
         Data {
             status: Status {
                 version: "0.2.0".to_string(),
-                schema_version: 14,
+                schema_version: 15,
                 state_dir: "/var/lib/r3panel".to_string(),
                 user_root: "/home".to_string(),
                 run_dir: "/run/r3panel".to_string(),
@@ -878,6 +926,9 @@ mod tests {
                 queue_pending: vec![30_000],
                 active_rename_jobs: 1,
                 secrets_key_ready: true,
+                bandwidth_period: "2026-12".to_string(),
+                bandwidth_used_bytes: 1_572_864,
+                bandwidth_limited_users: 1,
                 ..Status::default()
             },
             users: vec![
@@ -983,6 +1034,34 @@ mod tests {
                 action: "user.create".to_string(),
                 detail: "alice".to_string(),
             }],
+            bandwidth: vec![
+                super::super::model::BandwidthRow {
+                    user_id: 30_000,
+                    view: crate::system::UserBandwidthView {
+                        period: "2026-12".to_string(),
+                        used_bytes: 512 * 1024,
+                        limit_mb: 1,
+                        limit_bytes: 1024 * 1024,
+                        unlimited: false,
+                        percent: Some(50),
+                        limited: false,
+                        warned: true,
+                    },
+                },
+                super::super::model::BandwidthRow {
+                    user_id: 30_001,
+                    view: crate::system::UserBandwidthView {
+                        period: "2026-12".to_string(),
+                        used_bytes: 0,
+                        limit_mb: 0,
+                        limit_bytes: 0,
+                        unlimited: true,
+                        percent: None,
+                        limited: false,
+                        warned: false,
+                    },
+                },
+            ],
             jobs: crate::system::Jobs {
                 queue_pending: vec![30_000],
                 active_rename_jobs: vec![store::RenameJob {
@@ -1022,10 +1101,11 @@ mod tests {
         let state = TuiState::new(sample_data());
         let screen = draw(&state);
         assert!(screen.contains("r3panel 0.2.0"));
-        assert!(screen.contains("schema v14"));
+        assert!(screen.contains("schema v15"));
         assert!(screen.contains("1:Dashboard"));
         assert!(screen.contains("9:Jobs"));
         assert!(screen.contains("2 total / 1 running / 1 stopped"));
+        assert!(screen.contains("2026-12"));
         assert!(screen.contains("queue pending"));
         assert!(screen.contains("[30000]"));
     }
@@ -1039,6 +1119,7 @@ mod tests {
         assert!(screen.contains("alice"));
         assert!(screen.contains("starter"));
         assert!(screen.contains("/home/alice"));
+        assert!(screen.contains("0.5/1"));
         assert!(screen.contains("s start"));
 
         state.modal = Some(Modal::PackagePicker {

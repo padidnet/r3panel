@@ -397,6 +397,7 @@ map $host $r3panel_known { default 0; }
 map $host $r3panel_root { default "/nonexistent"; }
 map $host $r3panel_socket { default ""; }
 map $host $r3panel_ready { default ""; }
+map $host $r3panel_bw_limit { default ""; }
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/site.conf 0644 root:root <<'__R3PANEL_EOF__'
 # Static r3panel site block.
@@ -407,14 +408,18 @@ write_file /etc/nginx/r3panel/site.conf 0644 root:root <<'__R3PANEL_EOF__'
 #   include /etc/nginx/r3panel/generated/*.map;
 #   include /etc/nginx/r3panel/site.conf;
 #
-# The map is the only generated data. Readiness is a per-user file, so
-# stopping a user never rewrites nginx configuration. The location blocks are
-# shared with the TLS server in r3panel-locations.conf.
+# The map is the only generated data. Readiness and the bandwidth over-limit
+# marker are per-user files, so neither state changes rewrite the map. The
+# location blocks are shared with the TLS server in r3panel-locations.conf.
+
+log_format r3panel_bandwidth escape=json
+    '{"ts":$msec,"host":"$host","uri":"$request_uri","status":$status,"bytes":$bytes_sent}';
 
 server {
     listen 80 default_server;
     server_name _;
 
+    access_log /var/log/nginx/r3panel-bandwidth.log r3panel_bandwidth;
     root $r3panel_root;
     index index.php index.html;
     client_max_body_size 64m;
@@ -432,6 +437,7 @@ write_file /etc/nginx/r3panel/locations.conf 0644 root:root <<'__R3PANEL_EOF__'
 location / {
     if ($r3panel_known = 0) { return 421; }
     if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
     try_files $uri $uri/ =404;
     error_page 404 = /index.php?$query_string;
 }
@@ -439,6 +445,7 @@ location / {
 location ~ \.php$ {
     if ($r3panel_known = 0) { return 421; }
     if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
     try_files $uri =404;
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
@@ -562,6 +569,7 @@ include /etc/nginx/r3panel/site.conf;
 server {
     listen 8443 ssl default_server;
     server_name _;
+    access_log /var/log/nginx/r3panel-bandwidth.log r3panel_bandwidth;
     ssl_certificate /etc/r3panel/tls/panel.crt;
     ssl_certificate_key /etc/r3panel/tls/panel.key;
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -939,6 +947,9 @@ dns_txt_bin     = $DNS_TXT_BIN
 domain_verify_interval = 300
 domain_reverify_days = 30
 domain_reverify_grace_hours = 24
+nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
+bandwidth_policy = notify
+bandwidth_warn_percent = 80
 __R3PANEL_CONF__
 
 # Keep the generated sshd include near the top of the main sshd_config.

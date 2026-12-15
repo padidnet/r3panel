@@ -86,6 +86,15 @@ pub struct KeyRow {
     pub key: store::UserKey,
 }
 
+/// Current-month bandwidth row for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BandwidthRow {
+    /// User id.
+    pub user_id: i64,
+    /// Usage and effective limit.
+    pub view: system::UserBandwidthView,
+}
+
 /// A cron job row joined with its owning username.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronRow {
@@ -116,6 +125,8 @@ pub struct Data {
     pub audit: Vec<store::AuditEntry>,
     /// Queue and active rename jobs.
     pub jobs: system::Jobs,
+    /// Current-month bandwidth usage per user.
+    pub bandwidth: Vec<BandwidthRow>,
 }
 
 impl Data {
@@ -128,6 +139,14 @@ impl Data {
                 .map(|package| package.name.clone())
         })
         .unwrap_or_else(|| "none".to_string())
+    }
+
+    /// Current-month bandwidth row for one user.
+    pub fn bandwidth_for(&self, user_id: i64) -> Option<&system::UserBandwidthView> {
+        self.bandwidth
+            .iter()
+            .find(|row| row.user_id == user_id)
+            .map(|row| &row.view)
     }
 
     /// Resolve a user id to its username.
@@ -151,7 +170,13 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
     let mut databases = Vec::new();
     let mut keys = Vec::new();
     let mut cron = Vec::new();
+    let mut bandwidth = Vec::new();
+    let now = system::now();
     for user in &users {
+        bandwidth.push(BandwidthRow {
+            user_id: user.id,
+            view: system::user_bandwidth(store, user.id, now)?,
+        });
         for database in store.user_databases(user.id)? {
             databases.push(DatabaseRow {
                 username: user.username.clone(),
@@ -181,6 +206,7 @@ pub fn load(store: &store::Store, config: &config::Config) -> Result<Data, syste
         cron,
         audit,
         jobs,
+        bandwidth,
     })
 }
 

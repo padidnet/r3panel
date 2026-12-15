@@ -1942,6 +1942,107 @@ fn packages_limits_and_overrides_are_root_managed() {
 }
 
 #[test]
+fn bandwidth_usage_is_reported_and_self_scoped() {
+    let mut fixture = fixture("bandwidth");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, _) = login(app, "alice", "correct horse battery");
+    let (bob_cookie, _) = login(app, "bob", "correct horse battery");
+
+    let created = app.handle(authed(
+        "POST",
+        "/v1/packages",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"name":"small","default_php":"8.2","bandwidth_mb":1}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let package_id = value(&created)["id"].as_i64().unwrap();
+    let assigned = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/package", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(&json!({ "package_id": package_id }).to_string()),
+    ));
+    assert_eq!(assigned.status, 200, "{}", assigned.body);
+
+    let now = now();
+    let period = crate::bandwidth::current_period(now);
+    let cursor = store::BandwidthCursor {
+        path: "/var/log/nginx/r3panel-bandwidth.log".to_string(),
+        dev: 1,
+        inode: 2,
+        offset: 123,
+    };
+    app.store
+        .apply_bandwidth_tally(&cursor, &[(alice.id, period.clone(), 512 * 1024)], now)
+        .unwrap();
+
+    let response = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/bandwidth", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = value(&response);
+    assert_eq!(body["period"], json!(period));
+    assert_eq!(body["used_bytes"], json!(512 * 1024));
+    assert_eq!(body["limit_mb"], json!(1));
+    assert_eq!(body["limit_bytes"], json!(1024 * 1024));
+    assert_eq!(body["unlimited"], json!(false));
+    assert_eq!(body["percent"], json!(50));
+    assert_eq!(body["limited"], json!(false));
+    assert_eq!(body["warned"], json!(false));
+    assert_eq!(
+        app.handle(authed(
+            "GET",
+            &format!("/v1/users/{}/bandwidth", alice.id),
+            &bob_cookie,
+            "",
+            None,
+        ))
+        .status,
+        403
+    );
+    let bob_view = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/bandwidth", bob.id),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(bob_view.status, 200);
+    let bob_value = value(&bob_view);
+    assert_eq!(bob_value["unlimited"], json!(true));
+    assert_eq!(bob_value["limit_mb"], json!(0));
+    assert_eq!(bob_value["percent"], Value::Null);
+
+    app.store
+        .set_bandwidth_state(alice.id, Some(now), Some(&period))
+        .unwrap();
+    let limited = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/bandwidth", alice.id),
+        &root_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(value(&limited)["limited"], json!(true));
+    assert_eq!(value(&limited)["warned"], json!(true));
+    let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
+    let status_value = value(&status);
+    assert_eq!(status_value["bandwidth_period"], json!(period));
+    assert_eq!(status_value["bandwidth_used_bytes"], json!(512 * 1024));
+    assert_eq!(status_value["bandwidth_limited_users"], json!(1));
+}
+
+#[test]
 #[allow(clippy::cognitive_complexity)]
 fn system_status_audit_and_jobs_are_root_only() {
     let mut fixture = fixture("system");
@@ -1960,7 +2061,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(14));
+    assert_eq!(status_value["schema_version"], json!(15));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2047,7 +2148,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(14));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(15));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -2068,6 +2169,7 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/users",
         "/v1/users/{user_id}/package",
         "/v1/users/{user_id}/limits",
+        "/v1/users/{user_id}/bandwidth",
         "/v1/users/{user_id}",
         "/v1/users/{user_id}/actions",
         "/v1/users/{user_id}/rename",

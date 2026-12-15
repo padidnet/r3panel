@@ -98,6 +98,23 @@ pub fn status(status: &crate::system::Status) -> Value {
         "queue_pending": status.queue_pending,
         "active_rename_jobs": status.active_rename_jobs,
         "secrets_key_ready": status.secrets_key_ready,
+        "bandwidth_period": status.bandwidth_period,
+        "bandwidth_used_bytes": status.bandwidth_used_bytes,
+        "bandwidth_limited_users": status.bandwidth_limited_users,
+    })
+}
+
+/// One user's current-month bandwidth usage and limit.
+pub fn bandwidth(view: &crate::system::UserBandwidthView) -> Value {
+    json!({
+        "period": view.period,
+        "used_bytes": view.used_bytes,
+        "limit_mb": view.limit_mb,
+        "limit_bytes": view.limit_bytes,
+        "unlimited": view.unlimited,
+        "percent": view.percent,
+        "limited": view.limited,
+        "warned": view.warned,
     })
 }
 

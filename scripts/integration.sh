@@ -42,6 +42,12 @@ wait_for() {
     return 1
 }
 
+run_helper() {
+    wait_for "queue drained before helper" sh -c '! ls /run/r3panel/queue/*.req >/dev/null 2>&1'
+    wait_for "helper idle before bandwidth reconcile" sh -c '! systemctl is-active --quiet r3panel-helper.service'
+    systemctl start r3panel-helper.service
+}
+
 log "install r3panel with root scripts/install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
@@ -348,8 +354,32 @@ if r3panel --config "$CONFIG" domain add store third.test --json >/tmp/domain-th
 fi
 grep -q 'package limit reached' /tmp/domain-third.err
 
+log "monthly bandwidth accounting and HTTP-only limit gate"
+sed -i -e 's/^bandwidth_policy.*/bandwidth_policy = http_limit/' "$CONFIG"
+dd if=/dev/zero of=/home/store/sites/shop/bandwidth.bin bs=1024 count=2049 2>/dev/null
+chown store:store /home/store/sites/shop/bandwidth.bin
+chmod 0644 /home/store/sites/shop/bandwidth.bin
+r3panel --config "$CONFIG" package update starter --bandwidth-mb 1 --json >/tmp/bw-package.json
+jq -e '.bandwidth_mb == 1' /tmp/bw-package.json >/dev/null
+curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/bandwidth.bin -o /dev/null
+run_helper
+api GET "/v1/users/$SHOP_ID/bandwidth" >/tmp/bw-api.json
+jq -e '.limit_mb == 1 and .used_bytes >= 2097152 and .limited == true and .unlimited == false' /tmp/bw-api.json >/dev/null
+r3panel --config "$CONFIG" user bandwidth store --json >/tmp/bw-cli.json
+jq -e '.limited == true and .used_bytes >= 2097152' /tmp/bw-cli.json >/dev/null
+test -f /run/r3panel/store/bandwidth-limited
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
+r3panel --config "$CONFIG" package update starter --bandwidth-mb 100 --json >/tmp/bw-package-raised.json
+run_helper
+test ! -e /run/r3panel/store/bandwidth-limited
+wait_for "site works after bandwidth limit raise" sh -c '
+  body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
+  test "$body" = "db-ok"'
+api GET "/v1/users/$SHOP_ID/bandwidth" >/tmp/bw-api-raised.json
+jq -e '.limit_mb == 100 and .limited == false' /tmp/bw-api-raised.json >/dev/null
+
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 14 and .users_total >= 2 and .packages == 1 and .domains_total >= 1' /tmp/status.json >/dev/null
+jq -e '.schema_version == 15 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length > 0 and length <= 5 and any(.[]; .action == "package.create")' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" metrics --json >/tmp/metrics.json
@@ -358,7 +388,7 @@ r3panel --config "$CONFIG" metrics | grep -q 'r3panel_login_throttle_window_seco
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 14 and .packages == 1' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 15 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 api GET /v1/jobs >/tmp/jobs-api.json

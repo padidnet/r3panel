@@ -21,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+#[path = "bandwidth.rs"]
+mod bandwidth_tally;
 mod safe_fs;
 mod verified;
 
@@ -1297,6 +1299,7 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
     } else {
         Some(runner.group_gid(names::WEB_GROUP)?)
     };
+    let now = now();
     for user in store.users().map_err(|error| error.to_string())? {
         if user.state != "running" {
             continue;
@@ -1305,6 +1308,7 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
         ensure_run_dir(config, &user, web_gid)?;
         let home = Dir::open(&names::home(&config.user_root, &user.username))?;
         ensure_web_dirs(config, store, &user, &home, web_gid)?;
+        bandwidth_tally::sync_marker_for_user(config, store, &user, now)?;
         write_ready(config, &user)?;
         // /run is volatile: recreate per-job cron wrappers and the crontab.
         write_crontab(config, runner, store, &user)?;
@@ -1353,6 +1357,7 @@ fn reconcile(
     if routing_changed || map_changed {
         reload_nginx(config, runner)?;
     }
+    bandwidth_tally::sync(config, store, now())?;
     purge(config, store, runner)
 }
 
@@ -1371,6 +1376,7 @@ fn converge(
         }
         "stopping" | "stopped" => {
             remove_ready(config, user)?;
+            bandwidth_tally::remove_marker(config, &user.username)?;
             remove_all_pools(config, runner, &user.username)?;
             let web_gid = if runner.is_mock() {
                 None
@@ -1450,6 +1456,8 @@ fn provision(
     sync_databases(config, store, runner, user)?;
     sync_pools(config, store, runner, user)?;
     write_authorized_keys(config, runner, store, user)?;
+    let now = now();
+    bandwidth_tally::sync_marker_for_user(config, store, user, now)?;
     write_ready(config, user)?;
     write_crontab(config, runner, store, user)?;
     runner.exec(
@@ -1468,7 +1476,6 @@ fn provision(
             names::files_socket_unit(&user.username),
         ],
     )?;
-    let now = now();
     audit(store, Some(user.id), "helper.provision", "", now)?;
     store
         .set_state(user.id, hosting::State::Running, now)

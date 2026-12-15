@@ -25,6 +25,7 @@ fn fixture(name: &str) -> Fixture {
         authorized_keys_dir: root.join("keys"),
         sshd_config: root.join("nginx/sshd.conf"),
         verified_db: root.join("verified/verified.db"),
+        nginx_bandwidth_log: root.join("nginx/bandwidth.log"),
         quota_backend: "none".to_string(),
         ..config::Config::default()
     };
@@ -1040,4 +1041,246 @@ fn existing_account_keeps_synced_password_on_reprovision() {
         .log
         .iter()
         .any(|line| line.contains("usermod --password *")));
+}
+
+fn bandwidth_package(fixture: &mut Fixture, bandwidth_mb: u64) -> r3panel::packages::Package {
+    let fields = r3panel::packages::PackageFields {
+        name: "small".to_string(),
+        quota_mb: 0,
+        quota_inodes: 0,
+        bandwidth_mb,
+        max_domains: 0,
+        max_databases: 0,
+        max_ssh_keys: 0,
+        max_cron_jobs: 0,
+        default_php: "8.2".to_string(),
+    };
+    fixture.store.add_package(&fields, 1).unwrap()
+}
+
+fn bandwidth_setup(fixture: &mut Fixture, policy: &str, bandwidth_mb: u64) -> store::User {
+    let user = add(fixture, hosting::State::Running);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
+        .unwrap();
+    let package = bandwidth_package(fixture, bandwidth_mb);
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            Some(package.id),
+            0,
+            0,
+            "8.2",
+            &r3panel::packages::UserOverrides::default(),
+            2,
+        )
+        .unwrap();
+    fixture.config.bandwidth_policy = policy.to_string();
+    user
+}
+
+fn log_line(timestamp: i64, host: &str, uri: &str, bytes: u64) -> String {
+    format!(r#"{{"ts":{timestamp},"host":"{host}","uri":"{uri}","status":200,"bytes":{bytes}}}"#)
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn bandwidth_tally_accounts_logs_and_enforces_http_limit() {
+    use std::io::Write as _;
+
+    let mut fixture = fixture("bandwidth-http");
+    let user = bandwidth_setup(&mut fixture, "http_limit", 1);
+    let now = 1_767_225_600i64;
+    let period = r3panel::bandwidth::current_period(now);
+    let log = fixture.config.nginx_bandwidth_log.clone();
+    fs::write(
+        &log,
+        format!(
+            "{}\n{}\n",
+            log_line(now, "shop.example.com", "/", 600 * 1024),
+            log_line(now, "panel.example.com", "/files/shop/a", 500 * 1024),
+        ),
+    )
+    .unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    let record = fixture
+        .store
+        .bandwidth_record(user.id, &period)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.bytes, 1_100 * 1024);
+    assert!(record.limited_at.is_some());
+    assert_eq!(record.warned_period.as_deref(), Some(period.as_str()));
+    assert!(names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    fs::remove_file(names::bandwidth_limited(
+        &fixture.config.run_dir,
+        &user.username,
+    ))
+    .unwrap();
+    bandwidth_tally::sync_marker_for_user(&fixture.config, &fixture.store, &user, now).unwrap();
+    assert!(names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    let actions = audit_actions(&fixture);
+    assert!(actions
+        .iter()
+        .any(|(action, actor)| action == "bandwidth.warning" && actor.is_none()));
+    assert!(actions
+        .iter()
+        .any(|(action, actor)| action == "bandwidth.limit" && actor.is_none()));
+    let cursor = fixture.store.bandwidth_cursor().unwrap().unwrap();
+    assert_eq!(cursor.offset as u64, fs::metadata(&log).unwrap().len());
+    let audits_before = audit_actions(&fixture).len();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .bandwidth_record(user.id, &period)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        1_100 * 1024
+    );
+    assert_eq!(audit_actions(&fixture).len(), audits_before);
+
+    // A trailing partial line stays unprocessed until its newline arrives.
+    let extra = log_line(now, "shop.example.com", "/partial", 10 * 1024);
+    let split = extra.len() / 2;
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(&extra.as_bytes()[..split]).unwrap();
+    file.flush().unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .bandwidth_record(user.id, &period)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        1_100 * 1024
+    );
+    file.write_all(extra.as_bytes()[split..].as_ref()).unwrap();
+    file.write_all(b"\n").unwrap();
+    file.flush().unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .bandwidth_record(user.id, &period)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        1_110 * 1024
+    );
+
+    // Replacing/truncating the log resets the cursor and counts the new file.
+    fs::write(
+        &log,
+        format!("{}\n", log_line(now, "shop.example.com", "/new", 5 * 1024)),
+    )
+    .unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .bandwidth_record(user.id, &period)
+            .unwrap()
+            .unwrap()
+            .bytes,
+        1_115 * 1024
+    );
+
+    // Raising the effective limit clears the stored flag and nginx marker.
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            0,
+            0,
+            "8.2",
+            &r3panel::packages::UserOverrides {
+                bandwidth_mb: Some(2),
+                ..r3panel::packages::UserOverrides::default()
+            },
+            now,
+        )
+        .unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert!(fixture
+        .store
+        .bandwidth_record(user.id, &period)
+        .unwrap()
+        .unwrap()
+        .limited_at
+        .is_none());
+    assert!(!names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, actor)| action == "bandwidth.cleared" && actor.is_none()));
+}
+
+#[test]
+fn bandwidth_notify_warns_without_gating_and_new_month_clears() {
+    let mut fixture = fixture("bandwidth-notify");
+    let user = bandwidth_setup(&mut fixture, "notify", 1);
+    let now = 1_767_225_600i64;
+    let period = r3panel::bandwidth::current_period(now);
+    let log = fixture.config.nginx_bandwidth_log.clone();
+    fs::write(
+        &log,
+        format!("{}\n", log_line(now, "shop.example.com", "/", 1_100 * 1024)),
+    )
+    .unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    let record = fixture
+        .store
+        .bandwidth_record(user.id, &period)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.bytes, 1_100 * 1024);
+    assert!(record.limited_at.is_none());
+    assert_eq!(record.warned_period.as_deref(), Some(period.as_str()));
+    assert!(!names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "bandwidth.warning"));
+    assert!(!audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "bandwidth.limit"));
+
+    fixture.config.bandwidth_policy = "http_limit".to_string();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert!(fixture
+        .store
+        .bandwidth_record(user.id, &period)
+        .unwrap()
+        .unwrap()
+        .limited_at
+        .is_some());
+    assert!(names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+
+    let next_month = now + 32 * 86_400;
+    bandwidth_tally::sync_marker_for_user(&fixture.config, &fixture.store, &user, next_month)
+        .unwrap();
+    assert!(!names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, next_month).unwrap();
+    assert!(fixture
+        .store
+        .bandwidth_record(user.id, &period)
+        .unwrap()
+        .unwrap()
+        .limited_at
+        .is_none());
+    assert!(!names::bandwidth_limited(&fixture.config.run_dir, &user.username).exists());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "bandwidth.cleared"));
 }

@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// Namespace prefix shared by every service object.
 pub const NAMESPACE: &str = "r3panel";
 
+/// Over-limit marker file in a user's runtime directory.
+pub const BANDWIDTH_LIMITED_FILE: &str = "bandwidth-limited";
+
 /// Group that may connect to user FastCGI/file sockets.
 pub const WEB_GROUP: &str = "r3panel-web";
 
@@ -25,6 +28,11 @@ pub fn run_dir(run: &Path, username: &str) -> PathBuf {
 /// User readiness marker: `<run>/<username>/ready`.
 pub fn ready(run: &Path, username: &str) -> PathBuf {
     run_dir(run, username).join("ready")
+}
+
+/// Per-user HTTP-only over-limit marker.
+pub fn bandwidth_limited(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join(BANDWIDTH_LIMITED_FILE)
 }
 
 /// Default FastCGI socket: `<run>/<username>/web.sock`.
@@ -117,6 +125,10 @@ mod tests {
         assert_eq!(
             files_socket(Path::new("/run/r3panel"), "shop"),
             PathBuf::from("/run/r3panel/shop/files.sock")
+        );
+        assert_eq!(
+            bandwidth_limited(Path::new("/run/r3panel"), "shop"),
+            PathBuf::from("/run/r3panel/shop/bandwidth-limited")
         );
         assert_eq!(
             files_backend_socket(Path::new("/run/r3panel"), "shop"),

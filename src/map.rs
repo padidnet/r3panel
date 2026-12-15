@@ -49,6 +49,15 @@ pub fn render(rows: &[(String, String, String, String)], config: &Config) -> Str
         );
     }
     out.push_str("}\n");
+    out.push_str("map $host $r3panel_bw_limit { hostnames;\n    default \"\";\n");
+    for (host, username, _, _) in &rows {
+        let _ = writeln!(
+            out,
+            "    {host} {};",
+            names::bandwidth_limited(&config.run_dir, username).display()
+        );
+    }
+    out.push_str("}\n");
     out
 }
 
@@ -175,6 +184,7 @@ mod tests {
         assert!(rendered.contains("a.example.com unix:/srv/run/shop/web.sock;"));
         assert!(rendered.contains("b.example.com unix:/srv/run/blog/web-8.5.sock;"));
         assert!(rendered.contains("a.example.com /srv/run/shop/ready;"));
+        assert!(rendered.contains("a.example.com /srv/run/shop/bandwidth-limited;"));
         assert!(!rendered.contains("listen "));
         assert!(!rendered.contains("proxy_pass"));
         let a = rendered.find("a.example.com").unwrap();

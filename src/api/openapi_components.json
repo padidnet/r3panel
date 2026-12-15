@@ -1376,7 +1376,10 @@
         "cron_jobs",
         "queue_pending",
         "active_rename_jobs",
-        "secrets_key_ready"
+        "secrets_key_ready",
+        "bandwidth_period",
+        "bandwidth_used_bytes",
+        "bandwidth_limited_users"
       ],
       "properties": {
         "version": {
@@ -1453,6 +1456,18 @@
         },
         "secrets_key_ready": {
           "type": "boolean"
+        },
+        "bandwidth_period": {
+          "type": "string",
+          "description": "UTC calendar month YYYY-MM"
+        },
+        "bandwidth_used_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_limited_users": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -1507,6 +1522,49 @@
           "items": {
             "$ref": "#/components/schemas/RenameJob"
           }
+        }
+      }
+    },
+    "BandwidthUsage": {
+      "type": "object",
+      "required": [
+        "period",
+        "used_bytes",
+        "limit_mb",
+        "limit_bytes",
+        "unlimited",
+        "percent",
+        "limited",
+        "warned"
+      ],
+      "properties": {
+        "period": {
+          "type": "string"
+        },
+        "used_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unlimited": {
+          "type": "boolean"
+        },
+        "percent": {
+          "type": "integer",
+          "nullable": true
+        },
+        "limited": {
+          "type": "boolean"
+        },
+        "warned": {
+          "type": "boolean"
         }
       }
     }

@@ -77,6 +77,12 @@ pub struct Config {
     pub domain_reverify_days: i64,
     /// Grace hours before a failed re-validation removes the host.
     pub domain_reverify_grace_hours: i64,
+    /// nginx JSON access log used for monthly bandwidth accounting.
+    pub nginx_bandwidth_log: PathBuf,
+    /// Bandwidth over-limit policy: `none`, `notify` or `http_limit`.
+    pub bandwidth_policy: String,
+    /// Warning percentage of the monthly allowance (`0` disables warnings).
+    pub bandwidth_warn_percent: u32,
 }
 
 impl Default for Config {
@@ -119,6 +125,9 @@ impl Default for Config {
             domain_verify_interval: 300,
             domain_reverify_days: 30,
             domain_reverify_grace_hours: 24,
+            nginx_bandwidth_log: PathBuf::from("/var/log/nginx/r3panel-bandwidth.log"),
+            bandwidth_policy: "notify".to_string(),
+            bandwidth_warn_percent: 80,
         }
     }
 }
@@ -310,6 +319,33 @@ impl Config {
                         });
                     }
                 }
+                "nginx_bandwidth_log" => {
+                    config.nginx_bandwidth_log = absolute(key, value)?;
+                }
+                "bandwidth_policy" => {
+                    config.bandwidth_policy = word(key, value)?;
+                    if !["none", "notify", "http_limit"].contains(&config.bandwidth_policy.as_str())
+                    {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "bandwidth_policy must be none, notify or http_limit"
+                                .to_string(),
+                        });
+                    }
+                }
+                "bandwidth_warn_percent" => {
+                    config.bandwidth_warn_percent =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "bandwidth_warn_percent must be an integer".to_string(),
+                        })?;
+                    if config.bandwidth_warn_percent > 100 {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "bandwidth_warn_percent must be between 0 and 100".to_string(),
+                        });
+                    }
+                }
                 "quota_backend" => {
                     config.quota_backend = word(key, value)?;
                     if !["auto", "xfs", "ext4", "none"].contains(&config.quota_backend.as_str()) {
@@ -453,6 +489,26 @@ mod tests {
         );
         assert!(Config::parse("php_extension_dir = /usr/lib/php/relative\n").is_ok());
         assert!(Config::parse("php_extension_dir = relative\n").is_err());
+    }
+
+    #[test]
+    fn bandwidth_settings_are_validated() {
+        let config = Config::default();
+        assert_eq!(
+            config.nginx_bandwidth_log,
+            PathBuf::from("/var/log/nginx/r3panel-bandwidth.log")
+        );
+        assert_eq!(config.bandwidth_policy, "notify");
+        assert_eq!(config.bandwidth_warn_percent, 80);
+        let parsed = Config::parse(
+            "nginx_bandwidth_log = /tmp/bw.log\nbandwidth_policy = http_limit\nbandwidth_warn_percent = 0\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.bandwidth_policy, "http_limit");
+        assert_eq!(parsed.bandwidth_warn_percent, 0);
+        assert!(Config::parse("nginx_bandwidth_log = relative.log\n").is_err());
+        assert!(Config::parse("bandwidth_policy = suspend\n").is_err());
+        assert!(Config::parse("bandwidth_warn_percent = 101\n").is_err());
     }
 
     #[test]

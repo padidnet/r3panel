@@ -20,6 +20,7 @@ use crate::present;
 use crate::{control, domains, hosting, store, token};
 
 mod adminer;
+mod bandwidth_handlers;
 mod files;
 mod metrics;
 mod openapi;
@@ -187,6 +188,7 @@ impl App {
             routes::Handler::UserAction => self.user_action(request, params[0]),
             routes::Handler::SetUserPackage => self.set_user_package(request, params[0]),
             routes::Handler::GetUserLimits => self.get_user_limits(request, params[0]),
+            routes::Handler::GetUserBandwidth => self.get_user_bandwidth(request, params[0]),
             routes::Handler::UpdateUserLimits => self.update_user_limits(request, params[0]),
             routes::Handler::ListUserKeys => self.list_user_keys(request, params[0]),
             routes::Handler::AddUserKey => self.add_user_key(request, params[0]),

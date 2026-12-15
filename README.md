@@ -63,6 +63,7 @@ r3panel database rotate shop 1
 r3panel database password shop 1
 r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
+r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
 r3panel metrics                    # Prometheus text; --json for counters
@@ -150,9 +151,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or package hierarchies, no plugin system, no multi-server
 orchestration, no Git-based deployment in v1, no public file CRUD API. Schema
-v14 adds flat hosting packages with per-user overrides while keeping effective
-quota/inode/PHP values on the user row for helper compatibility; bandwidth is
-recorded as package metadata until a traffic collector exists. Schema v13 adds
+v15 adds monthly nginx-attributed bandwidth accounting, the helper log cursor
+and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
+packages with per-user overrides while keeping effective quota/inode/PHP values
+on the user row for helper compatibility. Schema v13 adds
 an explicit admin-only username rename maintenance job with backup and rollback;
 schema v12 added optional per-database password users with encrypted
 secrets/rotation and database backup metadata; schema v11 made the immutable
