@@ -28,7 +28,7 @@ fn make(store: &mut Store, name: &str, role: &str) -> User {
             "$argon2id$dummy",
             1,
             30_000,
-            Path::new("/srv/r3panel"),
+            Path::new("/home"),
         )
         .unwrap()
 }
@@ -58,7 +58,7 @@ fn users_are_created_and_looked_up() {
             "x",
             2,
             30_000,
-            Path::new("/srv/r3panel")
+            Path::new("/home")
         ),
         Err(crate::store::StoreError::DuplicateUsername(_))
     ));

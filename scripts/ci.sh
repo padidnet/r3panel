@@ -15,6 +15,9 @@ cargo fmt --check
 echo "== test"
 cargo test --all --locked
 
+echo "== fuzz check"
+cargo check --manifest-path fuzz/Cargo.toml
+
 echo "== clippy"
 cargo clippy --all-targets -- \
     -D warnings \

@@ -9,7 +9,7 @@ fuzz_target!(|data: &[u8]| {
     };
     if let Ok(config) = Config::parse(text) {
         assert!(config.state_dir.is_absolute());
-        assert!(config.tenant_root.is_absolute());
+        assert!(config.user_root.is_absolute());
         assert!(config.run_dir.is_absolute());
         assert!(config.nginx_map.is_absolute());
     }
