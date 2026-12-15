@@ -633,6 +633,7 @@ write_file /etc/systemd/system/r3panel-helper.service 0644 root:root <<'__R3PANE
 [Unit]
 Description=r3panel privileged reconciler
 Documentation=https://github.com/padidnet/r3panel
+StartLimitIntervalSec=0
 After=network.target mariadb.service
 Wants=mariadb.service
 
