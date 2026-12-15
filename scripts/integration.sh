@@ -37,73 +37,19 @@ wait_for() {
     return 1
 }
 
-log "host setup"
-groupadd -f --system r3panel-web
-id r3panel >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent \
-    --shell /usr/sbin/nologin --gid r3panel-web r3panel
-usermod -aG r3panel-web www-data
-install -d -m 0750 /var/lib/r3panel
-chown r3panel:r3panel-web /var/lib/r3panel
-install -d -m 0751 /etc/r3panel
-install -d -m 0711 /etc/r3panel/authorized_keys
-install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated /usr/share/r3panel
-install -d -m 0700 /var/lib/r3panel-verified
-rm -f /etc/nginx/sites-enabled/default
-
-log "install binaries and deployment assets"
-install -d -m 0755 /usr/local/libexec
-install -m 0755 "$REPO/target/debug/r3panel" /usr/local/bin/r3panel
-install -m 0755 "$REPO/target/debug/r3panel-helper" /usr/local/libexec/r3panel-helper
-install -m 0644 "$REPO/deploy/systemd/r3panel.service" "$REPO"/deploy/systemd/r3panel-*.service \
-    "$REPO"/deploy/systemd/r3panel-*.timer "$REPO"/deploy/systemd/r3panel-*.path \
-    "$REPO"/deploy/systemd/r3panel-*.socket /etc/systemd/system/
-install -m 0644 "$REPO/deploy/systemd/r3panel-files.env" /etc/r3panel/files.env
-install -m 0644 "$REPO/deploy/tmpfiles/r3panel.conf" /etc/tmpfiles.d/r3panel.conf
-install -m 0644 "$REPO/deploy/nginx/empty.map" /etc/nginx/r3panel/generated/tenants.map
-install -m 0644 "$REPO/deploy/nginx/r3panel-site.conf" /etc/nginx/r3panel/site.conf
-install -m 0644 "$REPO/deploy/nginx/r3panel-locations.conf" /etc/nginx/r3panel/locations.conf
-install -m 0644 "$REPO/deploy/nginx/r3panel-api.conf" /etc/nginx/r3panel/api.conf
-install -m 0644 "$REPO/deploy/nginx/r3panel-adminer.conf" /etc/nginx/r3panel/adminer.conf
-install -m 0644 "$REPO/deploy/nginx/r3panel-files.conf" /etc/nginx/r3panel/files.conf
-install -m 0644 "$REPO/deploy/adminer/index.php" /usr/share/r3panel/index.php
-"$REPO/deploy/adminer/fetch.sh" /usr/share/r3panel/adminer.php
-"$REPO/deploy/dufs/fetch.sh" /usr/bin/dufs
-
+log "install r3panel with root install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
 export MYSQL_BIN MYSQLDUMP_BIN
-cat > "$CONFIG" <<CONF
-state_dir       = /var/lib/r3panel
-user_root       = /home
-run_dir         = /run/r3panel
-nginx_map       = /etc/nginx/r3panel/generated/tenants.map
-id_base         = 30000
-php_pool_dir    = /etc/php/{version}/fpm/pool.d
-php_fpm_bin     = /usr/sbin/php-fpm{version}
-php_fpm_service = php{version}-fpm
-php_cli_bin     = /usr/bin/php{version}
-nginx_bin       = /usr/sbin/nginx
-nginx_service   = nginx
-authorized_keys_dir = /etc/r3panel/authorized_keys
-sshd_config     = /etc/ssh/r3panel-test.conf
-sshd_bin        = /usr/sbin/sshd
-sshd_service    = ssh
-mysql_bin       = $MYSQL_BIN
-mysqldump_bin   = $MYSQLDUMP_BIN
-crontab_bin     = /usr/bin/crontab
-cron_timeout_bin = /usr/bin/timeout
-db_charset      = utf8mb4
-db_collation    = utf8mb4_unicode_ci
-retention_days  = 1
-quota_backend   = none
-verified_db     = /var/lib/r3panel-verified/verified.db
-dns_txt_bin     = /usr/local/bin/r3panel-test-dig
-domain_verify_interval = 0
-domain_reverify_days = 30
-domain_reverify_grace_hours = 24
-CONF
-chown root:r3panel-web "$CONFIG"
-chmod 0640 "$CONFIG"
+"$REPO/install.sh" --no-packages --bin-dir "$REPO/target/debug"
+CONFIG=/etc/r3panel/r3panel.conf
+test -x /usr/bin/dufs
+test -f /usr/share/r3panel/index.php
+test -f /usr/share/r3panel/adminer.php
+test -f /usr/share/r3panel/dufs-assets/strata/index.html
+test -f /etc/r3panel/tls/panel.key
+test "$(stat -c %a /etc/r3panel/tls/panel.key)" = "600"
+grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
 
 # Test-only DNS TXT responder: answers from the panel's domains table.
 cat > /usr/local/bin/r3panel-test-dig <<'DIG'
@@ -121,51 +67,17 @@ except Exception:
 DIG
 chmod 0755 /usr/local/bin/r3panel-test-dig
 
-# Include generated sshd Match include at the top and validate.
-install -m 0644 /dev/null /etc/ssh/r3panel-test.conf
-if ! grep -q '^Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config; then
-    sed -i '1i Include /etc/ssh/r3panel-test.conf' /etc/ssh/sshd_config
-fi
-
-install -d -m 0700 /etc/nginx/r3panel-test-tls
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=panel.test \
-    -keyout /etc/nginx/r3panel-test-tls/key.pem -out /etc/nginx/r3panel-test-tls/cert.pem >/dev/null 2>&1
-chmod 0600 /etc/nginx/r3panel-test-tls/key.pem
-cat > /etc/nginx/conf.d/r3panel.conf <<'NGINX'
-include /etc/nginx/r3panel/generated/*.map;
-include /etc/nginx/r3panel/site.conf;
-server {
-    listen 127.0.0.1:8443 ssl;
-    server_name panel.test;
-    ssl_certificate /etc/nginx/r3panel-test-tls/cert.pem;
-    ssl_certificate_key /etc/nginx/r3panel-test-tls/key.pem;
-    client_max_body_size 64m;
-    location /v1/ {
-        include /etc/nginx/r3panel/api.conf;
-    }
-    include /etc/nginx/r3panel/adminer.conf;
-    include /etc/nginx/r3panel/files.conf;
-}
-NGINX
-
-systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
-# First-run init must be run as the unprivileged panel user so state.db is
-# owned by it (the helper runs as root and can still access the database).
-runuser -u r3panel -- r3panel --config "$CONFIG" init
-
-log "enable/start base services"
-systemctl daemon-reload
-systemctl enable --now cron mariadb
-systemctl enable --now php8.2-fpm
-systemctl enable --now ssh
+# Tune the installed config for the disposable test host.
+sed -i \
+    -e 's/^retention_days.*/retention_days = 1/' \
+    -e 's/^quota_backend.*/quota_backend = none/' \
+    -e 's/^domain_verify_interval.*/domain_verify_interval = 0/' \
+    -e 's|^dns_txt_bin.*|dns_txt_bin = /usr/local/bin/r3panel-test-dig|' \
+    "$CONFIG"
+systemctl restart r3panel.service
+systemctl enable --now r3panel-queue.path r3panel-helper.timer
 sshd -t
-systemctl enable r3panel-helper-boot.service
-systemctl enable --now r3panel.service
-systemctl enable --now r3panel-queue.path
-systemctl enable --now r3panel-helper.timer
 nginx -t
-systemctl enable nginx
-systemctl restart nginx
 
 wait_active() { systemctl is-active --quiet "$1"; }
 

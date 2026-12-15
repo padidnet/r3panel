@@ -107,8 +107,7 @@ Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
 wrapper that pins the login to `<username>`.
 
 The nginx map generator and the static site block
-([`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf)) are in
-place: a stopped user is a clean 503 via the readiness file. The web UI is
+is embedded by `install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file. The web UI is
 the next milestone. See [DESIGN.md](DESIGN.md).
 
 ## Build

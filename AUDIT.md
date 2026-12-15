@@ -1,7 +1,7 @@
 # Audit guide
 
 **Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
-deployment assets under `deploy/`.
+deployment assets embedded in `install.sh`.
 **Last reviewed:** 2026-12-14 (`v0.1.0-rc.51`).
 
 This document exists so an auditor can verify the security claims without
@@ -29,14 +29,14 @@ without a test is a finding, not a note.
 
 | ID | Invariant | Enforced in | Test / evidence |
 |---|---|---|---|
-| I1 | Unknown host, user, state or session fails closed | `config.rs` `Config::parse`; `users.rs` `State::parse`; `r3panel-helper` `converge`; `deploy/nginx/r3panel-site.conf` (421/503) | `config::tests::unknown_keys_fail_closed`, `users::tests::state_round_trip`; rehearsal: unknown host → 421 |
+| I1 | Unknown host, user, state or session fails closed | `config.rs` `Config::parse`; `users.rs` `State::parse`; `r3panel-helper` `converge`; `install.sh` / `/etc/nginx/r3panel/site.conf` (421/503) | `config::tests::unknown_keys_fail_closed`, `users::tests::state_round_trip`; rehearsal: unknown host → 421 |
 | I2 | No caller-supplied absolute path; roots derive from the id | `files.rs` `validate_relative`; `names.rs`; `store.rs` `add_user`; helper `derived_root` | `files::tests::rejects_traversal`; `names::tests`; `tampered_user_root_is_rejected_without_touching_it` |
 | I3 | No shell; every process launch is fixed argv | `r3panel-helper` `Runner::exec`, `output`, `sql` | grep for `sh -c`/`Command::new`; only `/bin/sh` executes the user cron wrapper by design |
-| I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; `deploy/nginx` | grep `map::` outside helper is empty; `map::write` only called from the helper; `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_creates_panel_paths_and_database_but_not_the_map`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode`, `doctor_fix_does_not_create_the_operator_user_root` |
+| I4 | The panel writes data, never logic | `r3panel.rs` (no nginx writes); `r3panel-helper` `sync_map`; the embedded nginx config in `install.sh` | grep `map::` outside helper is empty; `map::write` only called from the helper; `init_sets_safe_directory_modes`, `init_normalizes_existing_directory_modes`, `init_normalizes_database_mode`, `doctor_fix_creates_panel_paths_and_database_but_not_the_map`, `doctor_fix_repairs_directory_modes`, `doctor_fix_repairs_database_mode`, `doctor_fix_does_not_create_the_operator_user_root` |
 | I5 | Installer validates every argument | `users.rs`; `domains.rs`; `r3panel-helper` `ensure_*`, `converge` | `users::tests`, `domains::tests` (wildcard, IDN, traversal), fuzz targets `domains`, `queue_name` |
 | I6 | One database account per user, scoped grant | `plan.rs` `database_sql` | `plan::tests::sql_uses_the_uid_account_and_scoped_grant`; never `ON *.*` |
 | I7 | Usernames never become paths/units/databases | `names.rs` takes `i64`; no `User.username` use in generators | `names::tests`; grep for `username` in `names.rs`/`plan.rs` |
-| I8 | Only root writes routing policy | `r3panel-helper` `sync_map`; root-owned map dir; `deploy/README.md` | rehearsal: panel write → `Permission denied`; map `root:root 0644` |
+| I8 | Only root writes routing policy | `r3panel-helper` `sync_map`; root-owned map dir; `docs/deployment.md` | rehearsal: panel write → `Permission denied`; map `root:root 0644` |
 | I9 | Routing targets derive from the id, never stored | `map.rs` `render_checked`; `plan.rs` | `map::tests::checked_render_rejects_tampered_rows`; helper test asserts derived root/socket |
 | I10 | No secrets in panel state, logs or errors | `migrations/0001.sql` (no token columns); error messages | schema review; grep for `token` in `src/` |
 | I11 | Generated files validated before reload, last good kept | `r3panel-helper` `validate_and_reload_fpm`, `reload_nginx`; `map::write` rename | helper tests; rehearsal nginx `-t` |
@@ -51,7 +51,7 @@ without a test is a finding, not a note.
 | I20 | Throttle counters are aggregate-only; JSON is root-only | `api/metrics.rs` JSON auth/root check and public Prometheus gauges; `accounts.rs` aggregate queries | `api::tests::metrics_are_root_only_and_count_active_throttles`, `accounts::tests::throttle_metrics_count_only_active_keys`, `http::tests::writes_prometheus_content_type` |
 | I21 | State changes are audited; helper actor is NULL | `accounts.rs` `audit`; API handlers; helper `audit` calls | helper tests `starting_user_is_provisioned_and_marked_running`, `deleting_moves_the_tree_and_marks_deleted`, `stopping_removes_the_pool_ready_and_crontab`, `purge_removes_expired_rows_and_trash`; API audit paths |
 | I22 | SSH public keys are plain validated lines and live only in root-owned `AuthorizedKeysFile` | `keys.rs`; helper `write_authorized_keys`; `plan.rs` `sshd_config`; helper `sync_sshd` | `keys::tests`, `provision_syncs_keys_databases_and_crontab`, `authorized_keys_symlink_is_rejected`, `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir` |
-| I23 | SFTP is public-key only, chrooted to root-owned parent, starts in user tree, no forwarding/TTY | `plan.rs` `sshd_config`; `deploy/sshd` include instructions; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
+| I23 | SFTP is public-key only, chrooted to root-owned parent, starts in user tree, no forwarding/TTY | `plan.rs` `sshd_config`; sshd include installed by `install.sh`; helper `ensure_user` unlock `*` | `sshd_config_uses_root_keys_parent_chroot_and_user_start_dir`; rehearsal `sftp` put/pwd in `/39999` |
 | I24 | File authorization checks cookie or Basic panel credentials, throttle, and user assignment; credentials never reach Dufs | `api.rs` `attempt_password`/`authorize_request_user`; `api/files.rs`; `api/adminer.rs`; `nginx/r3panel-files.conf` | `api::tests::files_authorize_accepts_cookie_and_basic_with_user_scope`, `api::tests::basic_auth_shares_login_throttling`, nginx auth_request rehearsal |
 | I25 | Dufs runs as user uid, public `files.sock` is root:`r3panel-web` `0660`, backend socket is in `0700` user dir; stopped keeps file access, delete removes it | helper `ensure_run_dir`, `provision`, `disable_files`, `delete`; systemd unit templates | helper tests `starting_user_is_provisioned_and_marked_running`, `stopped_user_keeps_file_services_and_authorized_keys`, `delete_stops_file_services_drops_databases_and_removes_keys`; unit syntax check |
 
@@ -59,7 +59,7 @@ without a test is a finding, not a note.
 
 | Boundary | Untrusted input | Validation | Privilege on the other side |
 |---|---|---|---|
-| internet → nginx | HTTP request | `deploy/nginx/r3panel-site.conf`, map lookup, readiness file | nginx worker `r3panel-web` |
+| internet → nginx | HTTP request | `install.sh` / `/etc/nginx/r3panel/site.conf`, map lookup, readiness file | nginx worker `r3panel-web` |
 | nginx → panel API | HTTP JSON, cookie, CSRF header | `http.rs` bounds, `auth.rs`, `api.rs` assignment check | panel uid |
 | panel → SQLite | CLI and API commands | parsers, `users`/`domains` validators, SQL constraints | none |
 | panel → queue | file name/content | `queue::request_id`, owner-only dir, size cap | helper (root) |
@@ -87,7 +87,7 @@ Everything here runs as root and deserves line-by-line review:
 | `sync_map`/`map::write` | routing policy | host grammar, derived targets, only root-verified rows, atomic rename |
 | `verified.rs` | DNS proof store | root-only directory, exact user+token match |
 | `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
-| `deploy/systemd/*`, `deploy/tmpfiles/*` | unit definitions | static, reviewed |
+| embedded units/tmpfiles in `install.sh` | unit definitions | static, reviewed |
 
 The panel itself must never appear in this table. If a change moves panel code
 into a privileged path, that is a finding.
@@ -119,8 +119,8 @@ user trees, and nginx/kernel vulnerabilities.
 
 ```sh
 ./scripts/ci.sh                                   # fmt, tests, architecture, public-api, clippy, deps
-systemd-analyze verify deploy/systemd/*           # unit syntax
-nginx -t -c /path/to/rehearsal/nginx.conf         # with deploy/nginx includes
+systemd-analyze verify /etc/systemd/system/r3panel-*.service # unit syntax
+nginx -t                                        # with install.sh configs
 cd fuzz && cargo +nightly fuzz run domains -- -max_total_time=60
 ```
 

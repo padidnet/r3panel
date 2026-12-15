@@ -271,7 +271,7 @@ that user's database. That is the isolation boundary.
 4. `r3panel-helper` — the entire privileged surface, in one file.
 5. nginx map generation and the static `site.conf` (milestone 3).
 6. `auth.rs`, `accounts.rs`, `http.rs`, `api.rs`, `control.rs` and the single authorization check.
-7. `keys.rs`, `api/files.rs`, `api/keys.rs`, helper `write_authorized_keys`/`sync_sshd`, `deploy/nginx/r3panel-files.conf`, `deploy/systemd/r3panel-*.service`/`.socket`.
+7. `keys.rs`, `api/files.rs`, `api/keys.rs`, helper `write_authorized_keys`/`sync_sshd`, embedded nginx files config and systemd units in `install.sh`.
 
 ## Reporting
 

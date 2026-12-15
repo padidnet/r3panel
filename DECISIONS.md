@@ -414,7 +414,7 @@ database CRUD endpoints.
 ## ADR-046 — Adminer is fetched and verified, not vendored
 
 The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
-third-party code, so it is not tracked in this repository. `deploy/adminer/`
+third-party code, so it is not tracked in this repository. `install.sh` embedded Adminer wrapper
 contains only the 61-line r3panel wrapper and a root-only `fetch.sh` that
 downloads the pinned upstream release URL, verifies its SHA-256, and installs
 it root-owned `/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
@@ -425,7 +425,7 @@ breaks per-user uid/unix_socket authentication).
 
 ## ADR-047 — Dufs is fetched and verified, not vendored
 
-Like Adminer, Dufs is an external root-owned dependency. `deploy/dufs/fetch.sh`
+Like Adminer, Dufs is an external root-owned dependency. `install.sh` pinned Dufs download
 pins Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release
 tarball, verifies both tarball and extracted binary SHA-256, and installs it
 root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network

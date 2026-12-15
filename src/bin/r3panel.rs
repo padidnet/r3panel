@@ -158,7 +158,7 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     ));
     if !config.user_root.is_dir() {
         return Err(format!(
-            "user home root {} must exist (see deploy/README.md)",
+            "user home root {} must exist (see docs/deployment.md)",
             config.user_root.display()
         )
         .into());
@@ -434,7 +434,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                 }
                 ("queue", "missing") => println!("queue         {} missing{suffix}", check.path),
                 ("nginx_map", "missing") => println!(
-                    "nginx map     {} missing (warning; install deploy/nginx/empty.map)",
+                    "nginx map     {} missing (warning; reinstall with install.sh)",
                     check.path
                 ),
                 (_, "ok") if check.created => {
@@ -457,7 +457,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
                         .unwrap_or_else(|| "?".to_string())
                 ),
                 ("user_root", "missing") => println!(
-                    "tenant root   {} missing (create it; see deploy/README.md)",
+                    "tenant root   {} missing (create it; see docs/deployment.md)",
                     check.path
                 ),
                 _ => println!("{label:<13} {} missing{suffix}", check.path),

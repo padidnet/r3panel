@@ -4,56 +4,55 @@ r3panel expects a Linux 5.6+ host (`openat2` for the helper's no-follow path
 operations), systemd, nginx, php-fpm, MariaDB, the standard `cron` daemon and
 filesystem project quotas. Debian 12/13 are the reference platforms.
 
-## 1. Host prerequisites
+## 1. Install with install.sh
+
+`install.sh` is a POSIX root installer that replaces the old `deploy/`
+directory. It embeds the systemd units, nginx configuration, tmpfiles rules,
+`files.env`, `r3panel.conf` template and Adminer wrapper, so a release archive
+only needs the `r3panel` and `r3panel-helper` binaries:
 
 ```sh
-groupadd --system r3panel-web
-useradd --system --no-create-home --home-dir /nonexistent \
-    --shell /usr/sbin/nologin --gid r3panel-web r3panel
-usermod -aG r3panel-web www-data        # the nginx worker
-install -d -m 0750 /var/lib/r3panel
-install -d -m 0751 /etc/r3panel
-install -d -m 0711 /etc/r3panel/authorized_keys
-install -d -m 0755 /etc/nginx/r3panel /etc/nginx/r3panel/generated
-install -d -m 0755 /home
-chown r3panel:r3panel-web /var/lib/r3panel
-install -m 0644 deploy/nginx/empty.map /etc/nginx/r3panel/generated/tenants.map
-install -m 0644 deploy/tmpfiles/r3panel.conf /etc/tmpfiles.d/r3panel.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
+sudo ./install.sh
 ```
 
-`/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
-also creates them for a first run. `init` normalizes the modes of existing
-state, runtime, queue and user-root directories as well; the user root must
-still exist, and a wrong mode is only repaired if `r3panel` owns it. The
-runtime root is `0751` so a user can traverse to its runtime sockets, while
-each per-user runtime directory is `0510`: owner-traversable, group-traversable
-for nginx, and not writable by the user. `/etc/r3panel` is `0751` and
-`/etc/r3panel/authorized_keys` is `0711` (root-owned, traverse-only) so sshd can
-read the exact root-owned authorized-keys file without letting users list the
-directory; `r3panel.conf` remains `0640` root:`r3panel-web`.
+It installs the required apt packages on Debian/Ubuntu (nginx, MariaDB, cron,
+OpenSSH, curl/wget/tar/unzip/openssl, dig and default PHP FPM/CLI/MySQL
+packages), creates the `r3panel` system user and `r3panel-web` group, installs
+both binaries, embeds all configuration/units, and downloads the pinned
+upstream assets at install time with verified SHA-256 checksums:
 
-The cron unit invokes the wrapper through `/bin/sh` because `/run` is commonly
-mounted `noexec`.
+| Asset | Pinned version | SHA-256 |
+|---|---|---|
+| Adminer | 6.3.2 | `ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3` |
+| Dufs x86_64 tarball | 0.47.0 | `c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4` |
+| Dufs aarch64 tarball | 0.47.0 | `faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a` |
+| Dufs strata theme | 1.0.0 | `94ef40c9a38e6d0d82b4f35e9fdebf40088f208501e7290846236ea99fe3f313` |
 
-## 2. Binaries and configuration
+The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
+`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/dufs-assets/strata/`); no
+upstream assets are vendored in this repository.
 
-```sh
-install -m 0755 r3panel /usr/local/bin/r3panel
-install -m 0755 r3panel-helper /usr/local/libexec/r3panel-helper
-install -m 0644 deploy/systemd/r3panel.service deploy/systemd/r3panel-*.service \
-    deploy/systemd/r3panel-*.timer deploy/systemd/r3panel-*.path \
-    deploy/systemd/r3panel-*.socket /etc/systemd/system/
-install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
-install -d -m 0755 /usr/share/r3panel
-install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
-deploy/adminer/fetch.sh /usr/share/r3panel/adminer.php
-# Dufs is a separate static binary; see section 12.
-systemctl daemon-reload
+Options:
+
+```
+--bin-dir DIR      where r3panel and r3panel-helper live (default: script dir,
+                   then target/release, then target/debug)
+--no-packages      skip apt-get installation when the host stack is already present
+--no-theme         skip the pinned Dufs strata theme download
+--cert FILE --key FILE  install an operator TLS certificate/key instead of
+                   generating a self-signed one
 ```
 
-Create `/etc/r3panel/r3panel.conf` (mode `0640`, readable by the unprivileged
-`r3panel` service account, for example root:r3panel-web):
+The installer serves the panel HTTPS endpoint on **:8443** by default
+(`/etc/nginx/conf.d/r3panel.conf`, self-signed certificate in
+`/etc/r3panel/tls/` unless `--cert/--key` are supplied). It also installs the
+hosted-site HTTP block on `:80`, disables the stock nginx default site, creates
+the generated-map placeholder, adds `Include /etc/ssh/r3panel.conf` near the top
+of `/etc/ssh/sshd_config` after `sshd -t`, runs `r3panel init` as the `r3panel`
+user, and enables/starts the services.
+
+The installed `r3panel.conf` (mode `0640`, root:`r3panel-web`) uses detected
+paths and installed PHP versions:
 
 ```ini
 state_dir       = /var/lib/r3panel
@@ -61,15 +60,12 @@ user_root       = /home
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
 id_base         = 30000
-
 php_pool_dir    = /etc/php/{version}/fpm/pool.d
-# optional; locks extension_dir for every pool if set (for example
-# /usr/lib/php/20220829 on Debian 12)
 php_extension_dir =
 php_fpm_bin     = /usr/sbin/php-fpm{version}
 php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
-php_versions    = 8.2,8.3,8.4,8.5
+php_versions    = <detected installed versions>
 nginx_bin       = /usr/sbin/nginx
 nginx_service   = nginx
 authorized_keys_dir = /etc/r3panel/authorized_keys
@@ -77,12 +73,13 @@ sshd_config     = /etc/ssh/r3panel.conf
 sshd_bin        = /usr/sbin/sshd
 sshd_service    = ssh
 mysql_bin       = /usr/bin/mariadb
+mysqldump_bin   = /usr/bin/mariadb-dump
 crontab_bin     = /usr/bin/crontab
 cron_timeout_bin = /usr/bin/timeout
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
-quota_backend   = ext4
+quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
 dns_txt_bin     = dig
 domain_verify_interval = 300
@@ -90,54 +87,78 @@ domain_reverify_days = 30
 domain_reverify_grace_hours = 24
 ```
 
-Domain verification needs a DNS resolver client; install `bind9-dnsutils` (for
-`dig`) or point `dns_txt_bin` at an equivalent command. The verified set is
-stored in a root-only database outside the panel's state directory.
+You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
+`quota_backend`, `php_extension_dir`, `php_versions`, or a different `dig`
+binary) and reload/restart the affected services.
 
-## 3. nginx
+## 2. Uninstall with manifest and wizard
 
-Include the generated map and the static site inside `http {}`:
-
-```nginx
-include /etc/nginx/r3panel/generated/*.map;
-include /etc/nginx/r3panel/site.conf;
-```
-
-Copy `deploy/nginx/r3panel-site.conf` to `/etc/nginx/r3panel/site.conf`,
-`deploy/nginx/r3panel-locations.conf` to
-`/etc/nginx/r3panel/locations.conf`, and `deploy/nginx/empty.map` to
-`/etc/nginx/r3panel/generated/tenants.map` (all root-owned, `0644`), so nginx
-starts before the first reconcile. The site block includes the shared locations
-file. Existing installations should install `locations.conf` and replace
-`site.conf`; the previous self-contained site block keeps working until then.
-TLS is optional and operator-managed.
-
-The generated directory is root-owned. The panel cannot write routing policy;
-only `r3panel-helper` regenerates the map from validated, derived targets.
-
-## 4. Units
+`install.sh` records every path, directory, system user/group, package it newly
+installed and edit it made in root-owned `/etc/r3panel/install-manifest`
+(mode `0600`). Run:
 
 ```sh
-apt-get install -y cron          # Debian/Ubuntu reference package
-systemctl enable --now cron
-systemctl enable r3panel-helper-boot.service
-systemctl enable --now r3panel-queue.path
-systemctl enable --now r3panel-helper.timer
-systemctl enable --now r3panel.service
+sudo ./uninstall.sh
 ```
 
+The wizard stops/disables all r3panel services (including per-user Dufs/files
+instances), removes only manifest-tracked files and empty directories, restores
+the stock nginx default site, removes the sshd include, removes installer-created
+system user/group, and asks separately before:
+
+- removing panel state, encrypted secrets, rename backups and verified DNS data
+  (`--purge-data` for an explicit non-interactive choice),
+- removing hosted OS users, `/home/<username>` directories and MariaDB databases
+  (`--remove-hosting`),
+- purging packages that `install.sh` recorded as newly installed
+  (`--purge-packages`). Shared packages are **never** removed without this
+  explicit flag or a separate confirmation prompt.
+
+`--yes` skips only the initial base confirmation; the destructive optional
+prompts still default to No. No OS reinstall is required to uninstall because the
+manifest knows exactly what the installer created.
+
+## 3. Layout and security modes
+
+`/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
+also creates them for a first run. `init` normalizes the modes of existing
+state, runtime, queue and user-root directories; the user root must exist, and
+a wrong mode is only repaired if `r3panel` owns it. The runtime root is `0751`
+so a user can traverse to its runtime sockets, while each per-user runtime
+directory is `0510`: owner-traversable, group-traversable for nginx, and not
+writable by the user. `/etc/r3panel` is `0751` and
+`/etc/r3panel/authorized_keys` is `0711` (root-owned, traverse-only) so sshd can
+read the exact root-owned authorized-keys file without letting users list the
+directory; `r3panel.conf` remains `0640` root:`r3panel-web`.
+
+The cron wrapper is invoked through `/bin/sh` because `/run` is commonly
+mounted `noexec`.
+
+## 4. nginx and units
+
+The installer writes:
+
+- `/etc/nginx/conf.d/r3panel.conf`: includes the generated map and static site
+  block, plus the dedicated panel HTTPS server on `:8443` with API, Adminer and
+  files routes.
+- `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
+  `files.conf`, and the initial `generated/tenants.map`.
+- systemd units in `/etc/systemd/system/`: `r3panel.service`,
+  `r3panel-helper.service`, `r3panel-helper-boot.service`,
+  `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
+  `r3panel-files@.service` and `r3panel-files@.socket`.
+
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
-at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir and
-each running user's `ready` file without reprovisioning databases/pools. The
-path unit and timer trigger `r3panel-helper.service` (`reconcile`) afterward; it
-is not enabled directly. Its sandbox deliberately allows writes to
-`/var/spool/cron/crontabs` (per-user crontabs) in addition to `/etc`, `/srv`,
-`/run` and the panel state directories. `r3panel-dufs@<username>.service` and
+at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir
+and each running user's `ready` file without reprovisioning databases/pools. The
+path unit and timer trigger `r3panel-helper.service` (`reconcile`); it is not
+enabled directly. Its sandbox allows writes to `/var/spool/cron/crontabs`
+(per-user crontabs) in addition to `/etc`, `/home`, `/run` and the panel state
+directories. `r3panel-dufs@<username>.service` and
 `r3panel-files@<username>.socket` instances are managed by the helper. Dufs is
 always-on for every provisioned user; the proxy service
-`r3panel-files@<username>.service` is socket-activated and exits after 30 idle seconds.
-The old `r3panel-cron@` application timer units were removed in schema v9; cron
-jobs are now real per-user crontabs.
+`r3panel-files@<username>.service` is socket-activated and exits after 30 idle
+seconds. Cron jobs are real per-user crontabs.
 
 `r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
 `r3panel:r3panel-web`, is restricted to `AF_UNIX`, and has no TCP or outbound
@@ -306,7 +327,7 @@ an untested configuration.
 
 ### nginx
 
-Copy [`deploy/nginx/r3panel-site-tls.conf.example`](nginx/r3panel-site-tls.conf.example)
+Copy [the TLS section above](nginx/r3panel-site-tls.conf.example)
 to `/etc/nginx/r3panel/site-tls.conf`, edit the certificate paths, and include it
 from `http {}`:
 
@@ -376,8 +397,7 @@ the database file. It does **not** create the user root — that is an
 operator-provided mount point, and
 silently creating it could hide an unmounted filesystem — and it never creates
 or edits the nginx map or any other routing configuration. If the map is
-missing, `--fix` still exits non-zero; install `deploy/nginx/empty.map` as
-described in section 3.
+missing, `--fix` still exits non-zero; the installer writes the placeholder map automatically.
 
 Output is one JSON document per invocation; with `--json`, errors are emitted as
 `{"error": "..."}` on stderr and the exit status is non-zero. The HTTP API in
@@ -436,10 +456,11 @@ server {
 }
 ```
 
-Install `deploy/nginx/r3panel-api.conf` as `/etc/nginx/r3panel/api.conf`. The
-socket is `/run/r3panel/api.sock`, mode `0660`, owner `r3panel`, group
-`r3panel-web`. If `run_dir` is not `/run/r3panel`, adjust the path. The API has
-no TCP listener; keep it off customer hosts.
+The installer writes `/etc/nginx/r3panel/api.conf` and includes it in the
+dedicated `:8443` panel server. The socket is `/run/r3panel/api.sock`, mode
+`0660`, owner `r3panel`, group `r3panel-web`. If `run_dir` is not
+`/run/r3panel`, adjust the path. The API has no TCP listener; keep it off
+customer hosts.
 
 ```sh
 curl -c cookies -H 'Content-Type: application/json' \
@@ -545,19 +566,9 @@ RC data requires recreating/migrating accounts.
 
 Adminer is provided root-owned and served through the user's own PHP-FPM pool,
 after the panel API authorizes the panel session/Basic credentials and account
-ownership. The repo keeps only the root-owned wrapper; the pinned upstream
-Adminer 6.3.2 file is downloaded and SHA-256 verified at install time:
-
-```sh
-install -d -m 0755 /usr/share/r3panel
-install -m 0644 deploy/adminer/index.php /usr/share/r3panel/index.php
-deploy/adminer/fetch.sh /usr/share/r3panel/adminer.php
-install -m 0644 deploy/nginx/r3panel-adminer.conf /etc/nginx/r3panel/adminer.conf
-```
-
-`fetch.sh` requires `curl` or `wget` and `sha256sum`; see
-[`deploy/adminer/README.md`](adminer/README.md) for the pinned URL/checksum and
-upgrade procedure. It installs Adminer root-owned `0644`.
+ownership. `install.sh` embeds the root-owned `index.php` wrapper and downloads
+the pinned upstream Adminer 6.3.2 file, verifying SHA-256 and installing it
+root-owned `0644` at `/usr/share/r3panel/adminer.php`.
 
 Inside the dedicated panel HTTPS server block, include the API, Adminer and
 file routes:
@@ -571,7 +582,7 @@ include /etc/nginx/r3panel/files.conf;
 ```
 
 `r3panel-adminer.conf` passes `R3PANEL_DB_USER=<username>` to the wrapper
-from the numeric URL id. The wrapper pins Adminer to that account, uses
+from the username in the URL. The wrapper pins Adminer to that account, uses
 `localhost` with an empty password (MariaDB `unix_socket`), and auto-submits
 the prefilled login form for a passwordless panel-to-Adminer hand-off. The
 user sees all databases granted to their account; open
@@ -650,22 +661,10 @@ Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
 natively as the user uid/gid, so uploaded files are owned by the user and the
 kernel enforces isolation. The full user home `/home/<username>` is served.
 
-Install Dufs 0.47.0 as a root-owned binary using the pinned fetcher (see
-[`deploy/dufs/README.md`](dufs/README.md) for URLs and checksums), then:
-
-```sh
-deploy/dufs/fetch.sh /usr/bin/dufs
-install -m 0644 deploy/systemd/r3panel-dufs@.service /etc/systemd/system/
-install -m 0644 deploy/systemd/r3panel-files@.socket \
-    deploy/systemd/r3panel-files@.service /etc/systemd/system/
-install -m 0644 deploy/systemd/r3panel-files.env /etc/r3panel/files.env
-install -m 0644 deploy/nginx/r3panel-files.conf /etc/nginx/r3panel/files.conf
-systemctl daemon-reload
-nginx -t && systemctl reload nginx
-```
-
-Add the `files.conf` include to the dedicated panel HTTPS server (see section
-10), never to a hosted site block. Each provisioned user gets two runtime
+`install.sh` downloads and SHA-256-verifies Dufs 0.47.0, installs it root-owned
+at `/usr/bin/dufs`, writes the embedded Dufs/files units and `files.env`, and
+includes `files.conf` in the dedicated `:8443` panel HTTPS server. Never include
+`files.conf` in a hosted site block. Each provisioned user gets two runtime
 sockets under `/run/r3panel/<username>`:
 
 - `files.sock` is root-owned, group `r3panel-web`, mode `0660`, created by
@@ -696,13 +695,11 @@ only client-facing authorization layer.
 
 The unit denies symlink escape (`--allow-symlink` is not enabled), enables
 upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
-The optional theme [dufs-strata](https://github.com/mcking-07/dufs-strata) is
-MIT-licensed; install its built `index.html`/assets into a root-owned directory
-such as `/usr/share/r3panel/dufs-assets` and set `R3PANEL_DUFS_ASSETS` in
-`/etc/r3panel/files.env`, then restart the user Dufs instances
-(`systemctl restart 'r3panel-dufs@*.service'`). Review theme licenses before
-installing them; Dufs serves every file in the assets directory without
-authentication, so keep only theme files there.
+`install.sh` downloads the pinned Dufs strata theme (v1.0.0, SHA-256 verified)
+and installs it root-owned under `/usr/share/r3panel/dufs-assets/strata`,
+setting `R3PANEL_DUFS_ASSETS` in `/etc/r3panel/files.env` (pass `--no-theme` to
+skip). Dufs serves every file in the assets directory without authentication,
+so keep only reviewed theme files there.
 
 ## 13. Databases
 

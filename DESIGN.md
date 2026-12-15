@@ -322,7 +322,7 @@ when provisioning succeeds and removed on stop or delete. That is what makes a
 stopped user a clean **503** without touching nginx configuration. Unknown
 hosts get **421** from the `known` map.
 
-The static server block lives in [`deploy/nginx/r3panel-site.conf`](deploy/nginx/r3panel-site.conf);
+The static server block is embedded by `install.sh` and installed at `/etc/nginx/r3panel/site.conf`;
 the operator includes it and the generated map from `http {}`. Host setup also
 creates the `r3panel-web` group and adds the nginx worker user to it, so the
 worker can connect to user sockets.
@@ -334,7 +334,7 @@ renews certificates.
 Wildcard bindings need wildcard certificates, and a wildcard covers exactly one
 label. `*.example.com` does not cover the apex or `a.b.example.com`; add SANs or
 separate certificates for those. The deploy guide and
-`deploy/nginx/r3panel-site-tls.conf.example` cover issuance, renewal, key
+the TLS notes cover issuance, renewal, key
 permissions and the nginx block. TLS is a transport control, not an ownership
 proof; the TXT verification described above remains the authorization step.
 

@@ -1,0 +1,978 @@
+#!/bin/sh
+# r3panel POSIX installer.
+#
+# Installs r3panel, embedded units/configuration/Adminer wrapper, pinned
+# upstream Dufs/Adminer/theme downloads with SHA-256 verification, a self-signed
+# HTTPS panel endpoint on :8443, and records everything it creates in
+# /etc/r3panel/install-manifest for uninstall.sh.
+#
+# Usage: ./install.sh [--bin-dir DIR] [--no-packages] [--no-theme]
+#                     [--cert FILE --key FILE] [--help]
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+CONFIG_PATH=/etc/r3panel/r3panel.conf
+MANIFEST=/etc/r3panel/install-manifest
+BIN_DIR=
+NO_PACKAGES=0
+INSTALL_THEME=1
+CERT_SRC=
+KEY_SRC=
+DL_TMP=
+SSHD_BACKUP=
+
+usage() {
+    cat <<'USAGE'
+r3panel installer
+
+Options:
+  --bin-dir DIR     directory containing r3panel and r3panel-helper binaries
+  --no-packages     skip apt-get dependency installation (host stack already present)
+  --no-theme        skip the pinned Dufs strata theme download
+  --cert FILE       install an operator TLS certificate (requires --key)
+  --key FILE        install an operator TLS private key (requires --cert)
+  --help, -h        show this help
+
+Defaults: installs required apt packages, downloads pinned Adminer, Dufs and
+Dufs strata theme with verified SHA-256 checksums, writes all embedded configs
+and units, and serves the panel over HTTPS on :8443 with a self-signed
+certificate when --cert/--key are not supplied.
+USAGE
+}
+
+fail() {
+    echo "r3panel install: $*" >&2
+    exit 1
+}
+
+cleanup() {
+    if [ -n "$DL_TMP" ] && [ -d "$DL_TMP" ]; then
+        rm -rf "$DL_TMP"
+    fi
+    if [ -n "$SSHD_BACKUP" ] && [ -f "$SSHD_BACKUP" ]; then
+        rm -f "$SSHD_BACKUP"
+    fi
+}
+trap cleanup 0 1 2 3 15
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --no-packages) NO_PACKAGES=1 ;;
+        --no-theme) INSTALL_THEME=0 ;;
+        --bin-dir)
+            [ "$#" -ge 2 ] || fail "--bin-dir needs a directory"
+            BIN_DIR=$2
+            shift
+            ;;
+        --cert)
+            [ "$#" -ge 2 ] || fail "--cert needs a file"
+            CERT_SRC=$2
+            shift
+            ;;
+        --key)
+            [ "$#" -ge 2 ] || fail "--key needs a file"
+            KEY_SRC=$2
+            shift
+            ;;
+        --help|-h) usage; exit 0 ;;
+        *) usage >&2; fail "unknown option $1" ;;
+    esac
+    shift
+done
+
+[ "$(id -u)" -eq 0 ] || fail "run as root"
+
+if [ -n "$CERT_SRC" ] || [ -n "$KEY_SRC" ]; then
+    [ -n "$CERT_SRC" ] && [ -n "$KEY_SRC" ] || fail "--cert and --key must be supplied together"
+    [ -f "$CERT_SRC" ] || fail "certificate $CERT_SRC does not exist"
+    [ -f "$KEY_SRC" ] || fail "private key $KEY_SRC does not exist"
+fi
+
+# Manifest is root-owned 0600 outside panel-writable state directories, so the
+# unprivileged panel user cannot influence uninstall paths.
+ETC_EXISTED=1
+if [ ! -d /etc/r3panel ]; then
+    install -d -m 0751 /etc/r3panel
+    ETC_EXISTED=0
+fi
+if [ ! -f "$MANIFEST" ]; then
+    : > "$MANIFEST"
+    chown root:root "$MANIFEST"
+    chmod 0600 "$MANIFEST"
+fi
+
+record_line() {
+    line=$1
+    if ! grep -qxF "$line" "$MANIFEST" 2>/dev/null; then
+        printf '%s\n' "$line" >> "$MANIFEST"
+    fi
+}
+record() {
+    record_line "$1|$2"
+}
+if [ "$ETC_EXISTED" -eq 0 ]; then
+    record dir /etc/r3panel
+fi
+record version 1
+
+write_file() {
+    path=$1
+    mode=$2
+    owner=$3
+    mkdir -p "$(dirname "$path")"
+    cat > "$path"
+    chmod "$mode" "$path"
+    if [ -n "$owner" ]; then
+        chown "$owner" "$path"
+    fi
+    record file "$path"
+}
+
+ensure_dir() {
+    path=$1
+    mode=$2
+    owner=$3
+    kind=${4:-dir}
+    if [ ! -d "$path" ]; then
+        install -d -m "$mode" "$path"
+        record "$kind" "$path"
+    fi
+    if [ -n "$owner" ]; then
+        chown "$owner" "$path"
+    fi
+    chmod "$mode" "$path"
+}
+
+install_packages() {
+    [ "$NO_PACKAGES" -eq 1 ] && return 0
+    command -v apt-get >/dev/null 2>&1 || fail "apt-get is required unless --no-packages is used"
+    php_packages=${R3PANEL_PHP_PACKAGES:-"php-fpm php-cli php-mysql"}
+    packages="nginx mariadb-server cron openssh-server curl wget tar unzip openssl ca-certificates bind9-dnsutils $php_packages"
+    newly_installed=
+    for pkg in $packages; do
+        if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
+            newly_installed="$newly_installed $pkg"
+        fi
+    done
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    # shellcheck disable=SC2086
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
+    for pkg in $newly_installed; do
+        record package "$pkg"
+    done
+}
+
+install_packages
+
+for cmd in install systemctl useradd groupadd usermod getent sha256sum tar openssl; do
+    command -v "$cmd" >/dev/null 2>&1 || fail "required command $cmd is missing"
+done
+if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    fail "curl or wget is required for pinned downloads"
+fi
+if [ "$INSTALL_THEME" -eq 1 ]; then
+    command -v unzip >/dev/null 2>&1 || fail "unzip is required for the Dufs theme (or pass --no-theme)"
+fi
+
+if [ -z "$BIN_DIR" ]; then
+    for candidate in "$SCRIPT_DIR" "$SCRIPT_DIR/target/release" "$SCRIPT_DIR/target/debug"; do
+        if [ -x "$candidate/r3panel" ] && [ -x "$candidate/r3panel-helper" ]; then
+            BIN_DIR=$candidate
+            break
+        fi
+    done
+fi
+[ -n "$BIN_DIR" ] || fail "r3panel binaries not found; pass --bin-dir"
+[ -x "$BIN_DIR/r3panel" ] || fail "$BIN_DIR/r3panel is not executable"
+[ -x "$BIN_DIR/r3panel-helper" ] || fail "$BIN_DIR/r3panel-helper is not executable"
+
+# System account and shared web group.
+if ! getent group r3panel-web >/dev/null 2>&1; then
+    groupadd --system r3panel-web
+    record group r3panel-web
+fi
+if ! id r3panel >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin --gid r3panel-web r3panel
+    record user r3panel
+fi
+for webuser in www-data nginx; do
+    if id "$webuser" >/dev/null 2>&1; then
+        usermod -aG r3panel-web "$webuser"
+    fi
+done
+
+# Directories and modes.
+if [ ! -d /home ]; then
+    install -d -m 0755 /home
+    record dir /home
+fi
+if [ ! -d /etc/r3panel ]; then
+    install -d -m 0751 /etc/r3panel
+    record dir /etc/r3panel
+fi
+chmod 0751 /etc/r3panel
+ensure_dir /etc/r3panel/authorized_keys 0711 root:root dir
+ensure_dir /etc/r3panel/tls 0700 root:root dir
+ensure_dir /etc/nginx/r3panel 0755 root:root dir
+ensure_dir /etc/nginx/r3panel/generated 0755 root:root dir
+ensure_dir /usr/share/r3panel 0755 root:root dir
+ensure_dir /var/lib/r3panel 0750 r3panel:r3panel-web dir
+chown r3panel:r3panel-web /var/lib/r3panel
+record_line "data_dir|/var/lib/r3panel"
+ensure_dir /var/lib/r3panel-verified 0700 root:root dir
+chown root:root /var/lib/r3panel-verified
+record_line "data_dir|/var/lib/r3panel-verified"
+ensure_dir /run/r3panel 0751 r3panel:r3panel-web dir
+ensure_dir /run/r3panel/queue 0700 r3panel:r3panel-web dir
+if [ ! -d /usr/local/libexec ]; then
+    install -d -m 0755 /usr/local/libexec
+    record dir /usr/local/libexec
+fi
+
+# Binaries.
+install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
+record file /usr/local/bin/r3panel
+install -m 0755 "$BIN_DIR/r3panel-helper" /usr/local/libexec/r3panel-helper
+record file /usr/local/libexec/r3panel-helper
+
+# Pinned upstream downloads: Dufs, Adminer and optional Dufs strata theme.
+DL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/r3panel-install.XXXXXX")
+download() {
+    url=$1
+    dest=$2
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$dest"
+    else
+        wget -qO "$dest" "$url"
+    fi
+}
+verify_sha() {
+    expected=$1
+    file=$2
+    actual=$(sha256sum "$file" | awk '{print $1}')
+    [ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $file"
+}
+
+DUFS_VERSION=0.47.0
+case "$(uname -m)" in
+    x86_64)
+        DUFS_ASSET="dufs-v${DUFS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        DUFS_TAR_SHA=c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4
+        DUFS_BIN_SHA=25d56e3feecf14face7b3216abcfafdf327800177a74b1e47e3e4e06df1483d7
+        ;;
+    aarch64|arm64)
+        DUFS_ASSET="dufs-v${DUFS_VERSION}-aarch64-unknown-linux-musl.tar.gz"
+        DUFS_TAR_SHA=faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a
+        DUFS_BIN_SHA=c9b6d24f7c81e73813b80c38ece3d8d2d13383bf353ecbf7811582f061716f5a
+        ;;
+    *) fail "unsupported architecture $(uname -m)" ;;
+esac
+download "https://github.com/sigoden/dufs/releases/download/v${DUFS_VERSION}/${DUFS_ASSET}" "$DL_TMP/$DUFS_ASSET"
+verify_sha "$DUFS_TAR_SHA" "$DL_TMP/$DUFS_ASSET"
+mkdir "$DL_TMP/dufs"
+tar -xzf "$DL_TMP/$DUFS_ASSET" -C "$DL_TMP/dufs" dufs
+[ -f "$DL_TMP/dufs/dufs" ] && [ ! -L "$DL_TMP/dufs/dufs" ] || fail "Dufs archive did not contain a regular binary"
+verify_sha "$DUFS_BIN_SHA" "$DL_TMP/dufs/dufs"
+install -m 0755 "$DL_TMP/dufs/dufs" /usr/bin/dufs
+record file /usr/bin/dufs
+
+ADMINER_VERSION=6.3.2
+ADMINER_SHA=ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3
+download "https://github.com/vrana/adminer/releases/download/v${ADMINER_VERSION}/adminer-${ADMINER_VERSION}.php" "$DL_TMP/adminer.php"
+verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
+install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
+record file /usr/share/r3panel/adminer.php
+
+THEME_VERSION=1.0.0
+THEME_SHA=94ef40c9a38e6d0d82b4f35e9fdebf40088f208501e7290846236ea99fe3f313
+DUFS_ASSETS=
+if [ "$INSTALL_THEME" -eq 1 ]; then
+    download "https://github.com/mcking-07/dufs-strata/releases/download/v${THEME_VERSION}/dufs-strata.zip" "$DL_TMP/dufs-strata.zip"
+    verify_sha "$THEME_SHA" "$DL_TMP/dufs-strata.zip"
+    mkdir "$DL_TMP/theme"
+    unzip -q "$DL_TMP/dufs-strata.zip" -d "$DL_TMP/theme"
+    [ -f "$DL_TMP/theme/strata/index.html" ] && [ ! -L "$DL_TMP/theme/strata/index.html" ] || fail "theme archive missing regular index.html"
+    [ -f "$DL_TMP/theme/strata/config.json" ] && [ ! -L "$DL_TMP/theme/strata/config.json" ] || fail "theme archive missing regular config.json"
+    ensure_dir /usr/share/r3panel/dufs-assets 0755 root:root dir
+    ensure_dir /usr/share/r3panel/dufs-assets/strata 0755 root:root dir
+    for asset in index.html config.json; do
+        install -m 0644 "$DL_TMP/theme/strata/$asset" "/usr/share/r3panel/dufs-assets/strata/$asset"
+        record file "/usr/share/r3panel/dufs-assets/strata/$asset"
+    done
+    DUFS_ASSETS=/usr/share/r3panel/dufs-assets/strata
+fi
+write_file /usr/share/r3panel/index.php 0644 root:root <<'__R3PANEL_EOF__'
+<?php
+/**
+ * Root-owned r3panel Adminer wrapper.
+ *
+ * nginx authenticates the panel session (or Basic credentials) with
+ * auth_request and sets R3PANEL_DB_USER from the username in the URL. The
+ * user PHP-FPM pool runs as that Unix uid, so MariaDB's unix_socket
+ * authentication accepts the account with an empty password. The wrapper
+ * pins Adminer's login to that account and submits the prefilled login form
+ * automatically, giving the panel a passwordless hand-off to Adminer.
+ */
+
+$r3panel_user = $_SERVER['R3PANEL_DB_USER'] ?? getenv('R3PANEL_DB_USER');
+if (!is_string($r3panel_user) || !preg_match('/^[a-z][a-z0-9_]{1,31}$/', $r3panel_user)) {
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit("r3panel Adminer configuration error\n");
+}
+
+// Pin the login form and auth URL to the account derived from the panel URL.
+$_GET['username'] = $r3panel_user;
+if (isset($_GET['db'])) {
+    if (!is_string($_GET['db']) || !preg_match('/^[a-z0-9][a-z0-9_]{0,63}$/', $_GET['db'])) {
+        unset($_GET['db']);
+    }
+}
+
+function adminer_object()
+{
+    $user = $GLOBALS['r3panel_user'];
+    return new class ($user) extends \Adminer\Adminer {
+        private string $r3panel_user;
+
+        public function __construct(string $user)
+        {
+            $this->r3panel_user = $user;
+        }
+
+        public function credentials()
+        {
+            return ['localhost', $this->r3panel_user, ''];
+        }
+
+        public function login($login, $password)
+        {
+            return $login === $this->r3panel_user;
+        }
+
+        public function loginForm(): void
+        {
+            parent::loginForm();
+            echo \Adminer\script(
+                "var f=document.querySelector('form[method=post]');"
+                . "if(f&&!sessionStorage.getItem('r3panel_adminer_autologin')){"
+                . "sessionStorage.setItem('r3panel_adminer_autologin','1');f.submit();}"
+            );
+        }
+    };
+}
+
+require __DIR__ . '/adminer.php';
+__R3PANEL_EOF__
+
+if [ -n "$DUFS_ASSETS" ]; then
+    write_file /etc/r3panel/files.env 0644 root:root <<__R3PANEL_EOF__
+R3PANEL_DUFS_BIN=/usr/bin/dufs
+R3PANEL_TENANT_ROOT=/home
+R3PANEL_RUN_DIR=/run/r3panel
+R3PANEL_DUFS_ASSETS=$DUFS_ASSETS
+__R3PANEL_EOF__
+else
+    write_file /etc/r3panel/files.env 0644 root:root <<'__R3PANEL_EOF__'
+R3PANEL_DUFS_BIN=/usr/bin/dufs
+R3PANEL_TENANT_ROOT=/home
+R3PANEL_RUN_DIR=/run/r3panel
+R3PANEL_DUFS_ASSETS=
+__R3PANEL_EOF__
+fi
+
+
+# Embedded nginx routing/configuration.
+write_file /etc/nginx/r3panel/generated/tenants.map 0644 root:root <<'__R3PANEL_EOF__'
+# generated by r3panel-helper; do not edit
+map $host $r3panel_known { default 0; }
+map $host $r3panel_root { default "/nonexistent"; }
+map $host $r3panel_socket { default ""; }
+map $host $r3panel_ready { default ""; }
+__R3PANEL_EOF__
+write_file /etc/nginx/r3panel/site.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Static r3panel site block.
+#
+# Install as /etc/nginx/r3panel/site.conf and include it from http{}, after the
+# generated map:
+#
+#   include /etc/nginx/r3panel/generated/*.map;
+#   include /etc/nginx/r3panel/site.conf;
+#
+# The map is the only generated data. Readiness is a per-user file, so
+# stopping a user never rewrites nginx configuration. The location blocks are
+# shared with the TLS server in r3panel-locations.conf.
+
+server {
+    listen 80 default_server;
+    server_name _;
+
+    root $r3panel_root;
+    index index.php index.html;
+    client_max_body_size 64m;
+    disable_symlinks on;
+
+    include /etc/nginx/r3panel/locations.conf;
+}
+__R3PANEL_EOF__
+write_file /etc/nginx/r3panel/locations.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Shared location blocks for r3panel.
+#
+# Included by both r3panel-site.conf (HTTP) and r3panel-site-tls.conf (HTTPS).
+# Requires the generated maps and the $r3panel_* variables.
+
+location / {
+    if ($r3panel_known = 0) { return 421; }
+    if (!-f $r3panel_ready) { return 503; }
+    try_files $uri $uri/ =404;
+    error_page 404 = /index.php?$query_string;
+}
+
+location ~ \.php$ {
+    if ($r3panel_known = 0) { return 421; }
+    if (!-f $r3panel_ready) { return 503; }
+    try_files $uri =404;
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    fastcgi_param HTTP_PROXY "";
+    fastcgi_read_timeout 60s;
+    fastcgi_pass $r3panel_socket;
+}
+__R3PANEL_EOF__
+write_file /etc/nginx/r3panel/api.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Operator API location.
+#
+# Include only inside a dedicated panel server block that terminates TLS, for
+# example panel.example.com. Never include it in the hosted site block: /v1/
+# exposes panel accounts and user control, not application traffic.
+#
+#   location /v1/ {
+#       include /etc/nginx/r3panel/api.conf;
+#   }
+#
+# The unix socket is created by `r3panel serve` with mode 0660, owned by
+# r3panel:r3panel-web. Adjust the path if run_dir is not /run/r3panel.
+
+proxy_pass http://unix:/run/r3panel/api.sock;
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header Connection "";
+proxy_connect_timeout 2s;
+proxy_read_timeout 15s;
+client_max_body_size 64k;
+__R3PANEL_EOF__
+write_file /etc/nginx/r3panel/adminer.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Adminer route for the dedicated panel HTTPS server.
+#
+# Include alongside r3panel-api.conf. Never include this in the user site
+# block. auth_request validates the panel session and account ownership using
+# the panel API; PHP then runs in the user's own FPM pool, so MariaDB's
+# unix_socket authentication sees the user uid.
+
+location = /v1/adminer/authorize {
+    internal;
+    proxy_pass http://unix:/run/r3panel/api.sock;
+    proxy_http_version 1.1;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Authorization $http_authorization;
+}
+
+# Optional Adminer theme stylesheet.
+location ~ "^/adminer/[a-z][a-z0-9_]{1,31}/adminer\.css$" {
+    auth_request /v1/adminer/authorize;
+    root /usr/share/r3panel;
+    try_files /adminer.css =404;
+}
+
+location ~ "^/adminer/(?<r3panel_adminer_user>[a-z][a-z0-9_]{1,31})(/.*)?$" {
+    auth_request /v1/adminer/authorize;
+    if (!-f /run/r3panel/$r3panel_adminer_user/ready) { return 503; }
+
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME /usr/share/r3panel/index.php;
+    fastcgi_param SCRIPT_NAME /adminer/$r3panel_adminer_user/index.php;
+    fastcgi_param R3PANEL_DB_USER $r3panel_adminer_user;
+    fastcgi_param DOCUMENT_ROOT /usr/share/r3panel;
+    fastcgi_param HTTPS on;
+    fastcgi_param HTTP_PROXY "";
+    fastcgi_pass unix:/run/r3panel/$r3panel_adminer_user/web.sock;
+}
+__R3PANEL_EOF__
+write_file /etc/nginx/r3panel/files.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Dufs file manager and WebDAV route for the dedicated panel HTTPS server.
+#
+# Include alongside r3panel-api.conf and r3panel-adminer.conf. Never include
+# this in a hosted site block. auth_request accepts a panel session cookie for
+# the browser UI or HTTP Basic panel credentials for WebDAV clients, and checks
+# the account ownership before nginx connects to the user's file socket.
+
+location = /v1/files/authorize {
+    internal;
+    proxy_pass http://unix:/run/r3panel/api.sock;
+    proxy_http_version 1.1;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Authorization $http_authorization;
+}
+
+location ~ "^/files/(?<r3panel_files_user>[a-z][a-z0-9_]{1,31})(/.*)?$" {
+    auth_request /v1/files/authorize;
+    proxy_pass http://unix:/run/r3panel/$r3panel_files_user/files.sock;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Panel credentials are checked by auth_request and never forwarded to Dufs.
+    proxy_set_header Authorization "";
+    proxy_set_header Connection "";
+    proxy_request_buffering off;
+    proxy_buffering off;
+    client_max_body_size 1g;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+__R3PANEL_EOF__
+
+# Dedicated panel HTTPS endpoint on :8443 by default.
+write_file /etc/nginx/conf.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
+include /etc/nginx/r3panel/generated/*.map;
+include /etc/nginx/r3panel/site.conf;
+
+server {
+    listen 8443 ssl default_server;
+    server_name _;
+    ssl_certificate /etc/r3panel/tls/panel.crt;
+    ssl_certificate_key /etc/r3panel/tls/panel.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:r3panel_tls:10m;
+    ssl_session_timeout 1d;
+    client_max_body_size 64m;
+    location /v1/ {
+        include /etc/nginx/r3panel/api.conf;
+    }
+    include /etc/nginx/r3panel/adminer.conf;
+    include /etc/nginx/r3panel/files.conf;
+}
+__R3PANEL_EOF__
+
+write_file /etc/tmpfiles.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Runtime directories for r3panel. Install as /etc/tmpfiles.d/r3panel.conf.
+d /run/r3panel       0751 r3panel r3panel-web -
+d /run/r3panel/queue 0700 r3panel r3panel-web -
+d /var/lib/r3panel-verified 0700 root root -
+__R3PANEL_EOF__
+write_file /etc/ssh/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
+# generated by r3panel-helper; do not edit
+__R3PANEL_EOF__
+
+# Embedded systemd units.
+write_file /etc/systemd/system/r3panel.service 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel operator API
+Documentation=https://github.com/padidnet/r3panel
+After=network.target systemd-tmpfiles-setup.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=r3panel
+Group=r3panel-web
+ExecStart=/usr/local/bin/r3panel serve
+Restart=on-failure
+RestartSec=2s
+UMask=0077
+
+# The API is a JSON control plane on a unix socket. It has no TCP or outbound
+# network access; nginx is the only client and terminates HTTP/TLS.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/var/lib/r3panel /run/r3panel
+
+[Install]
+WantedBy=multi-user.target
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-helper.service 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel privileged reconciler
+Documentation=https://github.com/padidnet/r3panel
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/r3panel-helper reconcile
+
+# The helper is the only privileged code in the project. It needs /etc for
+# useradd and php-fpm pools, /home for user home trees, /run for readiness and
+# sockets, and /var/lib for panel state. It never listens on the network.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+# Tenant trees are setgid (2750) so files inherit the r3panel-web group and
+# nginx can read them; RestrictSUIDSGID would block that chmod.
+RestrictSUIDSGID=no
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/etc /home /run/r3panel /var/lib/r3panel /var/lib/r3panel-verified /var/log /var/spool/cron/crontabs
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-helper-boot.service 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel boot runtime convergence
+Documentation=https://github.com/padidnet/r3panel
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=php8.2-fpm.service php8.3-fpm.service php8.4-fpm.service php8.5-fpm.service nginx.service
+ConditionPathExists=/etc/r3panel/r3panel.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/r3panel-helper boot
+
+# Runtime directories and readiness files live under /run and are recreated
+# before php-fpm/nginx start. The state database is opened read-only in intent
+# but remains writable for SQLite WAL bookkeeping.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=no
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/home /run/r3panel /var/lib/r3panel /var/spool/cron/crontabs
+
+[Install]
+WantedBy=multi-user.target
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-helper.timer 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=Periodic r3panel reconcile and purge
+Documentation=https://github.com/padidnet/r3panel
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=r3panel-helper.service
+
+[Install]
+WantedBy=timers.target
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-queue.path 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=Watch the r3panel queue
+Documentation=https://github.com/padidnet/r3panel
+
+[Path]
+PathChanged=/run/r3panel/queue
+PathExistsGlob=/run/r3panel/queue/*.req
+Unit=r3panel-helper.service
+
+[Install]
+WantedBy=paths.target
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-dufs@.service 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel Dufs file manager for user %i
+Documentation=https://github.com/padidnet/r3panel
+After=local-fs.target
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+EnvironmentFile=/etc/r3panel/files.env
+# Dufs does not accept systemd LISTEN_FDS. It binds the user-private backend
+# socket; the public /run/r3panel/%i/files.sock is owned by the socket unit and
+# bridged by systemd-socket-proxyd so nginx can connect without group access to
+# the user home tree.
+ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o %i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o %i -g %i /run/r3panel/%i/dufs'
+ExecStart=/bin/sh -c 'if [ -n "$R3PANEL_DUFS_ASSETS" ]; then set -- --assets "$R3PANEL_DUFS_ASSETS"; else set --; fi; exec "$R3PANEL_DUFS_BIN" -b "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock" --path-prefix "/files/%i" --hidden ".*.part" --allow-upload --allow-delete --allow-search --allow-archive --allow-hash "$@" "$R3PANEL_TENANT_ROOT/%i"'
+Restart=on-failure
+RestartSec=2s
+UMask=0007
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ReadWritePaths=/home /run/r3panel
+MemoryMax=256M
+TasksMax=64
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-files@.service 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel file-access socket proxy for user %i
+Documentation=https://github.com/padidnet/r3panel
+Requires=r3panel-files@%i.socket
+After=r3panel-files@%i.socket r3panel-dufs@%i.service
+Wants=r3panel-dufs@%i.service
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+EnvironmentFile=/etc/r3panel/files.env
+ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30s "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock"'
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+MemoryMax=64M
+TasksMax=32
+__R3PANEL_EOF__
+
+write_file /etc/systemd/system/r3panel-files@.socket 0644 root:root <<'__R3PANEL_EOF__'
+[Unit]
+Description=r3panel file-access socket for user %i
+Documentation=https://github.com/padidnet/r3panel
+
+[Socket]
+ListenStream=/run/r3panel/%i/files.sock
+SocketUser=root
+SocketGroup=r3panel-web
+SocketMode=0660
+Accept=no
+# Recreate the per-user runtime directories after a reboot or tmpfs wipe.
+ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o %i -g r3panel-web /run/r3panel/%i && install -d -m 0700 -o %i -g %i /run/r3panel/%i/dufs'
+
+[Install]
+WantedBy=sockets.target
+__R3PANEL_EOF__
+
+# Disable the stock nginx default site so r3panel's site owns :80.
+DEFAULT_SITE=/etc/nginx/sites-enabled/default
+if [ -L "$DEFAULT_SITE" ]; then
+    default_target=$(readlink "$DEFAULT_SITE")
+    rm -f "$DEFAULT_SITE"
+    record_line "removed_link|$DEFAULT_SITE|$default_target"
+elif [ -f "$DEFAULT_SITE" ]; then
+    mv "$DEFAULT_SITE" /etc/nginx/r3panel/default-site.disabled
+    record_line "moved_file|$DEFAULT_SITE|/etc/nginx/r3panel/default-site.disabled"
+fi
+
+# TLS: operator-supplied certificate or self-signed default for :8443.
+if [ -n "$CERT_SRC" ]; then
+    install -m 0644 "$CERT_SRC" /etc/r3panel/tls/panel.crt
+    install -m 0600 "$KEY_SRC" /etc/r3panel/tls/panel.key
+    record file /etc/r3panel/tls/panel.crt
+    record file /etc/r3panel/tls/panel.key
+else
+    if [ ! -f /etc/r3panel/tls/panel.crt ] || [ ! -f /etc/r3panel/tls/panel.key ]; then
+        tls_cn=${R3PANEL_TLS_CN:-$(hostname -f 2>/dev/null || hostname || printf 'r3panel.local')}
+        if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+            -subj "/CN=$tls_cn" -addext "subjectAltName=DNS:$tls_cn,IP:127.0.0.1" \
+            -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >/dev/null 2>&1; then
+            rm -f /etc/r3panel/tls/panel.key /etc/r3panel/tls/panel.crt
+            openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
+                -subj "/CN=$tls_cn" \
+                -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >/dev/null 2>&1
+        fi
+        chmod 0600 /etc/r3panel/tls/panel.key
+        chmod 0644 /etc/r3panel/tls/panel.crt
+        record file /etc/r3panel/tls/panel.crt
+        record file /etc/r3panel/tls/panel.key
+    fi
+fi
+
+# PHP versions are detected from installed php-fpm configuration directories.
+PHP_VERSIONS=
+if [ -d /etc/php ]; then
+    for dir in /etc/php/*/fpm; do
+        [ -d "$dir" ] || continue
+        version=$(basename "$(dirname "$dir")")
+        case "$version" in
+            [0-9]*.[0-9]*) ;;
+            *) continue ;;
+        esac
+        if [ -z "$PHP_VERSIONS" ]; then
+            PHP_VERSIONS=$version
+        else
+            PHP_VERSIONS="$PHP_VERSIONS,$version"
+        fi
+    done
+fi
+if [ -z "$PHP_VERSIONS" ]; then
+    PHP_VERSIONS=8.2,8.3,8.4,8.5
+fi
+MYSQL_BIN=$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null || true)
+[ -n "$MYSQL_BIN" ] || fail "mariadb or mysql client not found"
+MYSQLDUMP_BIN=$(command -v mariadb-dump 2>/dev/null || command -v mysqldump 2>/dev/null || true)
+[ -n "$MYSQLDUMP_BIN" ] || fail "mariadb-dump or mysqldump not found"
+NGINX_BIN=$(command -v nginx 2>/dev/null || printf '/usr/sbin/nginx')
+SSHD_BIN=$(command -v sshd 2>/dev/null || printf '/usr/sbin/sshd')
+CRONTAB_BIN=$(command -v crontab 2>/dev/null || printf '/usr/bin/crontab')
+TIMEOUT_BIN=$(command -v timeout 2>/dev/null || printf '/usr/bin/timeout')
+DNS_TXT_BIN=${R3PANEL_DNS_TXT_BIN:-dig}
+
+write_file "$CONFIG_PATH" 0640 root:r3panel-web <<__R3PANEL_CONF__
+state_dir       = /var/lib/r3panel
+user_root       = /home
+run_dir         = /run/r3panel
+nginx_map       = /etc/nginx/r3panel/generated/tenants.map
+id_base         = 30000
+
+php_pool_dir    = /etc/php/{version}/fpm/pool.d
+php_extension_dir =
+php_fpm_bin     = /usr/sbin/php-fpm{version}
+php_fpm_service = php{version}-fpm
+php_cli_bin     = /usr/bin/php{version}
+php_versions    = $PHP_VERSIONS
+nginx_bin       = $NGINX_BIN
+nginx_service   = nginx
+authorized_keys_dir = /etc/r3panel/authorized_keys
+sshd_config     = /etc/ssh/r3panel.conf
+sshd_bin        = $SSHD_BIN
+sshd_service    = ssh
+mysql_bin       = $MYSQL_BIN
+mysqldump_bin   = $MYSQLDUMP_BIN
+crontab_bin     = $CRONTAB_BIN
+cron_timeout_bin = $TIMEOUT_BIN
+db_charset      = utf8mb4
+db_collation    = utf8mb4_unicode_ci
+retention_days  = 7
+quota_backend   = auto
+verified_db     = /var/lib/r3panel-verified/verified.db
+dns_txt_bin     = $DNS_TXT_BIN
+domain_verify_interval = 300
+domain_reverify_days = 30
+domain_reverify_grace_hours = 24
+__R3PANEL_CONF__
+
+# Keep the generated sshd include near the top of the main sshd_config.
+if [ -f /etc/ssh/sshd_config ]; then
+    if ! grep -q '^[[:space:]]*Include[[:space:]]*/etc/ssh/r3panel.conf' /etc/ssh/sshd_config; then
+        SSHD_BACKUP=$(mktemp "${TMPDIR:-/tmp}/r3panel-sshd.XXXXXX")
+        cp -p /etc/ssh/sshd_config "$SSHD_BACKUP"
+        sshd_tmp=$(mktemp "${TMPDIR:-/tmp}/r3panel-sshd-new.XXXXXX")
+        {
+            printf 'Include /etc/ssh/r3panel.conf\n'
+            cat /etc/ssh/sshd_config
+        } > "$sshd_tmp"
+        cat "$sshd_tmp" > /etc/ssh/sshd_config
+        rm -f "$sshd_tmp"
+        if ! "$SSHD_BIN" -t; then
+            cat "$SSHD_BACKUP" > /etc/ssh/sshd_config
+            rm -f "$SSHD_BACKUP"
+            SSHD_BACKUP=
+            fail "sshd -t failed after adding the r3panel include"
+        fi
+        rm -f "$SSHD_BACKUP"
+        SSHD_BACKUP=
+        record edit_sshd /etc/ssh/sshd_config
+    fi
+fi
+
+# Initialize panel state as the unprivileged panel user.
+systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
+runuser -u r3panel -- /usr/local/bin/r3panel --config "$CONFIG_PATH" init
+
+if ! "$NGINX_BIN" -t; then
+    fail "nginx -t failed"
+fi
+
+systemctl daemon-reload
+systemctl enable --now cron
+if systemctl list-unit-files mariadb.service 2>/dev/null | grep -q '^mariadb.service'; then
+    systemctl enable --now mariadb
+fi
+if systemctl list-unit-files ssh.service 2>/dev/null | grep -q '^ssh.service'; then
+    systemctl enable --now ssh
+elif systemctl list-unit-files sshd.service 2>/dev/null | grep -q '^sshd.service'; then
+    systemctl enable --now sshd
+fi
+for version in $(printf '%s' "$PHP_VERSIONS" | tr ',' ' '); do
+    service="php${version}-fpm"
+    if systemctl list-unit-files "${service}.service" 2>/dev/null | grep -q "^${service}.service"; then
+        systemctl enable --now "$service"
+    fi
+done
+systemctl enable --now nginx
+systemctl enable r3panel-helper-boot.service
+systemctl enable --now r3panel-queue.path
+systemctl enable --now r3panel-helper.timer
+systemctl enable --now r3panel.service
+
+echo "r3panel installed."
+echo "  panel HTTPS : https://$(hostname -f 2>/dev/null || hostname):8443/"
+echo "  config      : $CONFIG_PATH"
+echo "  manifest    : $MANIFEST (use ./uninstall.sh to remove)"
+echo "  next        : read -rsp 'root password: ' PW && printf '%s\n' "$PW" | r3panel user add siteadmin --role root"
