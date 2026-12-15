@@ -45,6 +45,10 @@ fail() {
     exit 1
 }
 
+stage() {
+    echo "== r3panel install: $*" >&2
+}
+
 cleanup() {
     if [ -n "$DL_TMP" ] && [ -d "$DL_TMP" ]; then
         rm -rf "$DL_TMP"
@@ -162,7 +166,9 @@ install_packages() {
     done
 }
 
+stage "checking host tools and packages"
 install_packages
+stage "installing system account and embedded assets"
 
 for cmd in install systemctl useradd groupadd usermod getent sha256sum tar openssl; do
     command -v "$cmd" >/dev/null 2>&1 || fail "required command $cmd is missing"
@@ -231,6 +237,7 @@ if [ ! -d /usr/local/libexec ]; then
 fi
 
 # Binaries.
+stage "downloading pinned upstream assets"
 install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
 record file /usr/local/bin/r3panel
 install -m 0755 "$BIN_DIR/r3panel-helper" /usr/local/libexec/r3panel-helper
@@ -818,6 +825,7 @@ ExecStartPre=+/bin/sh -c 'install -d -m 0510 -o %i -g r3panel-web /run/r3panel/%
 WantedBy=sockets.target
 __R3PANEL_EOF__
 
+stage "writing TLS certificate, configuration and sshd include"
 # Disable the stock nginx default site so r3panel's site owns :80.
 DEFAULT_SITE=/etc/nginx/sites-enabled/default
 if [ -L "$DEFAULT_SITE" ]; then
@@ -944,6 +952,7 @@ if [ -f /etc/ssh/sshd_config ]; then
     fi
 fi
 
+stage "initializing panel state"
 # Initialize panel state as the unprivileged panel user.
 systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 runuser -u r3panel -- /usr/local/bin/r3panel --config "$CONFIG_PATH" init
@@ -952,6 +961,7 @@ if ! "$NGINX_BIN" -t; then
     fail "nginx -t failed"
 fi
 
+stage "enabling services"
 systemctl daemon-reload
 systemctl enable --now cron
 if systemctl list-unit-files mariadb.service 2>/dev/null | grep -q '^mariadb.service'; then
