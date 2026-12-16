@@ -989,6 +989,41 @@ fn failed_rename_rolls_back_os_home_databases_and_services() {
         .any(|line| line.contains("enable --now r3panel-dufs@shop.service")));
 }
 
+#[test]
+fn rename_cleanup_failure_after_commit_is_retried_not_overwritten() {
+    let mut fixture = fixture("rename-cleanup-retry");
+    let (user, database) = started_stopped_user_with_password_database(&mut fixture);
+    let job = fixture
+        .store
+        .add_rename_job(user.id, "shop", "store", 20)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.fail_on = Some("enable --now r3panel-dufs@store.service".to_string());
+    assert!(reconcile(&fixture.config, &mut fixture.store, &mut runner).is_err());
+
+    let pending = fixture.store.rename_job(job.id).unwrap().unwrap();
+    assert_eq!(pending.status, "running");
+    assert_eq!(pending.stage, "state_committed");
+    assert!(!pending.backup_dir.is_empty());
+    assert!(pending.error.contains("cleanup"));
+    let renamed = fixture.store.user(user.id).unwrap().unwrap();
+    assert_eq!(renamed.username, "store");
+    let database = fixture.store.user_database(database.id).unwrap().unwrap();
+    assert_eq!(database.name, "store_shopdb");
+
+    let mut retry = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut retry).unwrap();
+    let done = fixture.store.rename_job(job.id).unwrap().unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!(done.stage, "completed");
+    assert!(done.error.is_empty());
+    assert!(retry
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-files@store.socket")));
+}
+
 fn database_secret(fixture: &Fixture, database_id: i64) -> secrets::SealedSecret {
     fixture
         .store

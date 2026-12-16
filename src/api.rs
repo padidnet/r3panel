@@ -240,7 +240,7 @@ impl App {
         only(&body, &["username", "password"])?;
         let username = field_str(&body, "username")?;
         let password = field_str(&body, "password")?;
-        let key = username.trim().to_ascii_lowercase();
+        let key = login_key(username)?;
         let ip = client_ip(request);
         let now = now();
         let user = match self.attempt_password(&key, password, &ip, now)? {
@@ -352,7 +352,15 @@ impl App {
                 .map_err(ApiError::internal)?;
             return Err(ApiError::unauthenticated_basic());
         };
-        let key = username.trim().to_ascii_lowercase();
+        let key = match login_key(&username) {
+            Ok(key) => key,
+            Err(_) => {
+                self.store
+                    .login_ip_failed(&ip, now, LOGIN_WINDOW)
+                    .map_err(ApiError::internal)?;
+                return Err(ApiError::unauthenticated_basic());
+            }
+        };
         match self
             .attempt_password(&key, &password, &ip, now)
             .map_err(|_| ApiError::unauthenticated_basic())?
@@ -461,6 +469,17 @@ impl App {
     pub fn socket_path(&self) -> std::path::PathBuf {
         self.config.run_dir.join("api.sock")
     }
+}
+
+/// Normalize and bound a login name before it becomes a throttle subject.
+fn login_key(username: &str) -> Result<String, ApiError> {
+    let key = username.trim().to_ascii_lowercase();
+    if key.is_empty() || key.len() > 128 || key.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(ApiError::bad(
+            "username must be 1-128 printable non-control characters",
+        ));
+    }
+    Ok(key)
 }
 
 fn session_cookie(token: &str) -> String {

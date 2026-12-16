@@ -175,9 +175,7 @@ fn success_description(status: u16) -> &'static str {
 
 fn error_responses(route: &Route) -> Vec<(&'static str, &'static str)> {
     match route.handler {
-        Handler::Health | Handler::Openapi | Handler::Metrics | Handler::MetricsPrometheus => {
-            Vec::new()
-        }
+        Handler::Health | Handler::Openapi | Handler::MetricsPrometheus => Vec::new(),
         Handler::Login => vec![
             ("400", "BadRequest"),
             ("401", "Unauthorized"),

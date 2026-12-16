@@ -1051,6 +1051,24 @@ fn ip_login_throttle_is_enforced() {
 }
 
 #[test]
+fn login_rejects_oversized_or_control_usernames_without_storing_throttle() {
+    let mut fixture = fixture("login-username-bound");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    let huge = "a".repeat(4096);
+    let body = json!({ "username": huge, "password": "wrong" }).to_string();
+    let response = app.handle(request("POST", "/v1/auth/login", Some(&body)));
+    assert_eq!(response.status, 400);
+    let body = serde_json::json!({ "username": "bad\nuser", "password": "wrong" }).to_string();
+    let response = app.handle(request("POST", "/v1/auth/login", Some(&body)));
+    assert_eq!(response.status, 400);
+    let snapshot = crate::system::throttle_snapshot(&app.store, now()).unwrap();
+    assert_eq!(snapshot.users.tracked, 0);
+    assert_eq!(snapshot.ips.tracked, 0);
+    login(app, "admin", "correct horse battery");
+}
+
+#[test]
 fn login_throttle_returns_429_and_is_cleared_by_success() {
     let mut fixture = fixture("throttle");
     add_user(&mut fixture.app, "admin", "correct horse battery", "root");
@@ -1412,6 +1430,25 @@ fn admin_rename_is_root_only_explicit_and_queued_as_maintenance() {
         .status,
         409
     );
+    for body in [
+        r#"{"role":"user"}"#,
+        r#"{"disabled":true}"#,
+        r#"{"display_name":"Blocked"}"#,
+        r#"{"password":"alice new correct horse battery"}"#,
+    ] {
+        assert_eq!(
+            app.handle(authed(
+                "PATCH",
+                &format!("/v1/users/{}", alice.id),
+                &root_cookie,
+                &root_csrf,
+                Some(body),
+            ))
+            .status,
+            409,
+            "mutation during active rename was accepted: {body}"
+        );
+    }
     let user = app.store.user(alice.id).unwrap().unwrap();
     assert_eq!(user.username, "alice");
     assert!(bob.id != alice.id);
@@ -2198,6 +2235,14 @@ fn openapi_is_valid_and_covers_every_route() {
             route.path
         );
     }
+    let metrics = &spec["paths"]["/v1/metrics"]["get"];
+    let metrics_security = metrics.get("security").unwrap_or(&spec["security"]);
+    assert_eq!(metrics_security, &json!([{"cookieAuth": []}]));
+    assert!(metrics["responses"].get("401").is_some());
+    assert!(metrics["responses"].get("403").is_some());
+    let prometheus = &spec["paths"]["/v1/metrics/prometheus"]["get"];
+    assert_eq!(prometheus["security"], json!([]));
+
     let mut fixture = fixture("openapi");
     let response = fixture.app.handle(request("GET", "/v1/openapi.json", None));
     assert_eq!(response.status, 200);

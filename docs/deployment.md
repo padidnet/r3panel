@@ -49,7 +49,12 @@ The installer serves the panel HTTPS endpoint on **:8443** by default
 hosted-site HTTP block on `:80`, disables the stock nginx default site, creates
 the generated-map placeholder, adds `Include /etc/ssh/r3panel.conf` near the top
 of `/etc/ssh/sshd_config` after `sshd -t`, runs `r3panel init` as the `r3panel`
-user, and enables/starts the services.
+user, and enables/starts the services. On an existing installation it first
+stops the panel units so a queued helper or timer cannot race the upgrade,
+validates `nginx -T` to confirm the active nginx layout includes
+`/etc/nginx/conf.d/r3panel.conf` (failing with a clear message on custom
+layouts), reloads nginx, and starts `r3panel-helper.service` to converge
+sshd/map/bandwidth state.
 
 The installed `r3panel.conf` (mode `0640`, root:`r3panel-web`) uses detected
 paths and installed PHP versions:
@@ -96,10 +101,14 @@ bandwidth_retention_months = 12
 You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
 `quota_backend`, `php_extension_dir`, `php_versions`, or a different `dig`
 binary) and reload/restart the affected services. Reinstalling or upgrading
-rewrites `/etc/r3panel/r3panel.conf`, nginx assets and systemd units; back up
-local settings first and re-apply any host-specific values (for example
-`quota_backend = none` on filesystems without project-quota support). Always
-back up the panel state before a major upgrade.
+merges every recognized key from the existing `/etc/r3panel/r3panel.conf` into
+the new template, drops unknown/legacy keys such as `tenant_root`, and writes a
+`0600` backup of the previous file to
+`/etc/r3panel/r3panel.conf.pre-upgrade` (recorded in the install manifest). New
+template keys get their defaults; host-specific values such as
+`quota_backend = none` are retained without manual re-application. nginx assets
+and systemd units are still replaced by the installer. Always back up the panel
+state before a major upgrade.
 
 ## 2. Uninstall with manifest and wizard
 

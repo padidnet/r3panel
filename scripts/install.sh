@@ -236,6 +236,15 @@ if [ ! -d /usr/local/libexec ]; then
     record dir /usr/local/libexec
 fi
 
+# Stop existing panel units before replacing binaries/config/state so a
+# queued helper or timer cannot race the upgrade mid-write.
+stage "stopping existing r3panel units"
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop r3panel-queue.path r3panel-helper.timer \
+        r3panel-helper.service r3panel.service r3panel-helper-boot.service \
+        >/dev/null 2>&1 || true
+fi
+
 # Binaries.
 stage "downloading pinned upstream assets"
 install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
@@ -913,7 +922,12 @@ case "$CHPASSWD_BIN" in
 esac
 DNS_TXT_BIN=${R3PANEL_DNS_TXT_BIN:-dig}
 
-write_file "$CONFIG_PATH" 0640 root:r3panel-web <<__R3PANEL_CONF__
+# Generate the current template, then merge recognized keys from an existing
+# installation so host-specific settings (for example quota_backend = none)
+# survive upgrades. Unknown legacy keys such as tenant_root are dropped.
+CONFIG_TEMPLATE="$DL_TMP/r3panel.conf.generated"
+CONFIG_MERGED="$DL_TMP/r3panel.conf.merged"
+cat > "$CONFIG_TEMPLATE" <<__R3PANEL_CONF__
 state_dir       = /var/lib/r3panel
 user_root       = /home
 run_dir         = /run/r3panel
@@ -953,6 +967,44 @@ bandwidth_warn_percent = 80
 bandwidth_retention_months = 12
 __R3PANEL_CONF__
 
+CONFIG_BACKUP=/etc/r3panel/r3panel.conf.pre-upgrade
+if [ -f "$CONFIG_PATH" ]; then
+    install -m 0600 -o root -g root "$CONFIG_PATH" "$CONFIG_BACKUP"
+    record file "$CONFIG_BACKUP"
+    awk '
+        FNR == NR {
+            line = $0
+            sub(/#.*/, "", line)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            pos = index(line, "=")
+            if (pos == 0) next
+            key = substr(line, 1, pos - 1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+            if (key != "") old[key] = line
+            next
+        }
+        {
+            original = $0
+            line = $0
+            sub(/#.*/, "", line)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            pos = index(line, "=")
+            if (pos > 0) {
+                key = substr(line, 1, pos - 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+                if (key in old) {
+                    print old[key]
+                    next
+                }
+            }
+            print original
+        }
+    ' "$CONFIG_PATH" "$CONFIG_TEMPLATE" > "$CONFIG_MERGED"
+else
+    cp "$CONFIG_TEMPLATE" "$CONFIG_MERGED"
+fi
+write_file "$CONFIG_PATH" 0640 root:r3panel-web < "$CONFIG_MERGED"
+
 # Keep the generated sshd include near the top of the main sshd_config.
 if [ -d /run ] && [ ! -d /run/sshd ]; then
     install -d -m 0755 /run/sshd
@@ -985,8 +1037,12 @@ stage "initializing panel state"
 systemd-tmpfiles --create /etc/tmpfiles.d/r3panel.conf
 runuser -u r3panel -- /usr/local/bin/r3panel --config "$CONFIG_PATH" init
 
-if ! "$NGINX_BIN" -t; then
-    fail "nginx -t failed"
+if ! nginx_dump=$("$NGINX_BIN" -T 2>&1); then
+    printf '%s\n' "$nginx_dump" >&2
+    fail "nginx -T failed"
+fi
+if ! printf '%s\n' "$nginx_dump" | grep -q '^# configuration file /etc/nginx/conf\.d/r3panel\.conf:'; then
+    fail "nginx does not include /etc/nginx/conf.d/r3panel.conf; ensure /etc/nginx/nginx.conf includes /etc/nginx/conf.d/*.conf once or adjust the custom nginx layout"
 fi
 
 stage "enabling services"
@@ -1007,10 +1063,12 @@ for version in $(printf '%s' "$PHP_VERSIONS" | tr ',' ' '); do
     fi
 done
 systemctl enable --now nginx
+systemctl reload nginx
 systemctl enable r3panel-helper-boot.service
 systemctl enable --now r3panel-queue.path
 systemctl enable --now r3panel-helper.timer
 systemctl enable --now r3panel.service
+systemctl start r3panel-helper.service
 
 echo "r3panel installed."
 echo "  panel HTTPS : https://$(hostname -f 2>/dev/null || hostname):8443/"

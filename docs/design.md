@@ -592,8 +592,12 @@ A php-fpm pool file is trusted by a root master, so it cannot be panel data.
 `r3panel-helper` is the only privileged code we write. It is installed in
 `libexec`, never setuid, and started only by systemd: a path unit for queue
 activity and a timer for purge. The queue carries user ids, not commands; the
-helper reads the desired state from SQLite and converges. Rejected: the panel as
-root, a privileged daemon with a protocol, panel-generated pools.
+helper reads the desired state from SQLite and converges. On upgrade the
+installer stops existing panel units before replacing binaries/config/state,
+merges recognized `r3panel.conf` keys and backs up the prior config, verifies
+`nginx -T` includes the conf.d drop-in, reloads nginx and starts the helper to
+converge sshd/map/bandwidth. Rejected: the panel as root, a privileged daemon
+with a protocol, panel-generated pools.
 
 ## ADR-016 — Names derive from the immutable id
 

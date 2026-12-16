@@ -1060,6 +1060,36 @@ fn config_template_parser_defaults_and_docs_match() {
 }
 
 #[test]
+fn installer_upgrade_stops_units_preserves_config_and_validates_nginx() {
+    let install = include_str!("../scripts/install.sh");
+    for needle in [
+        "systemctl stop r3panel-queue.path r3panel-helper.timer",
+        "CONFIG_BACKUP=/etc/r3panel/r3panel.conf.pre-upgrade",
+        "install -m 0600 -o root -g root \"$CONFIG_PATH\" \"$CONFIG_BACKUP\"",
+        "record file \"$CONFIG_BACKUP\"",
+        "awk '",
+        "write_file \"$CONFIG_PATH\" 0640 root:r3panel-web < \"$CONFIG_MERGED\"",
+        "nginx_dump=$(\"$NGINX_BIN\" -T 2>&1)",
+        "'^# configuration file /etc/nginx/conf\\.d/r3panel\\.conf:'",
+        "systemctl reload nginx",
+        "systemctl start r3panel-helper.service",
+    ] {
+        assert!(
+            install.contains(needle),
+            "installer upgrade safety marker missing: {needle}"
+        );
+    }
+    assert!(
+        install.contains("if (key in old) {"),
+        "installer config merge no longer overlays recognized old keys"
+    );
+    assert!(
+        install.contains("print original"),
+        "installer config merge no longer falls back to generated template keys"
+    );
+}
+
+#[test]
 fn nginx_map_and_bandwidth_log_match_rust_generators() {
     let install = include_str!("../scripts/install.sh");
     let placeholder = between(

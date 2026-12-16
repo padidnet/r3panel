@@ -578,6 +578,10 @@ pub fn set_user_disabled(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::User, ControlError> {
+    let existing = store
+        .user_by_login(username)?
+        .ok_or(ControlError::MissingUser(0))?;
+    reject_active_rename(store, existing.id)?;
     store.set_disabled(username, disabled)?;
     let user = store
         .user_by_login(username)?
@@ -602,6 +606,10 @@ pub fn set_user_role(
     now: i64,
 ) -> Result<store::User, ControlError> {
     auth::validate_role(role).map_err(ControlError::InvalidRole)?;
+    let existing = store
+        .user_by_login(username)?
+        .ok_or(ControlError::MissingUser(0))?;
+    reject_active_rename(store, existing.id)?;
     store.set_role(username, role)?;
     let user = store
         .user_by_login(username)?
@@ -623,6 +631,7 @@ pub fn update_display_name(
     let user = store
         .user_by_login(username)?
         .ok_or_else(|| ControlError::MissingUser(0))?;
+    reject_active_rename(store, user.id)?;
     store.set_display_name(username, display_name, now)?;
     audit(
         store,

@@ -3,6 +3,32 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.3.2 — 2026-12-16
+
+### Fixed
+
+- Installer upgrades now stop existing panel units before replacing
+  binaries/config/state, merge recognized `r3panel.conf` keys (dropping unknown
+  legacy keys such as `tenant_root`) while saving a `0600` backup at
+  `/etc/r3panel/r3panel.conf.pre-upgrade` recorded in the manifest, verify
+  `nginx -T` includes `/etc/nginx/conf.d/r3panel.conf` with a clear failure on
+  custom layouts, reload nginx after enabling services, and start
+  `r3panel-helper.service` to converge sshd/map/bandwidth state.
+- Active admin rename maintenance now rejects every concurrent user mutation
+  (password, role, disabled, display name) in the shared control layer, and
+  post-commit cleanup failures retain `state_committed` plus the backup path so
+  the helper can retry cleanup instead of losing job state.
+- Helper crontab removal is quiet and idempotent when a user has no crontab.
+- JSON login bounds normalized usernames to 1-128 printable non-control
+  characters before storing throttle subjects (matching Basic auth bounds).
+- OpenAPI now documents `GET /v1/metrics` as session/root-authenticated with
+  401/403 responses; `/v1/metrics/prometheus` remains public.
+
+### Documentation
+
+- Documented installer config preservation/backup, nginx layout validation and
+  post-upgrade convergence; refreshed design/audit notes and findings.
+
 ## v0.3.1 — 2026-12-16
 
 ### Fixed

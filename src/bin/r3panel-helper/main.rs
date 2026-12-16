@@ -390,7 +390,25 @@ impl Runner {
 
     fn crontab_remove(&mut self, user: &str) {
         let args = vec!["-u".to_string(), user.to_string(), "-r".to_string()];
-        self.exec_ok(&self.crontab.clone(), &args);
+        let command = format!("{} {}", self.crontab, args.join(" "));
+        self.log.push(command.clone());
+        if self.mock {
+            return;
+        }
+        match Command::new(&self.crontab).args(&args).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.contains("no crontab for") {
+                    eprintln!(
+                        "warning: {command}: exited {}: {}",
+                        output.status,
+                        stderr.trim()
+                    );
+                }
+            }
+            Err(error) => eprintln!("warning: {command}: {error}"),
+        }
     }
 }
 
@@ -583,18 +601,9 @@ fn process_renames(
         changed = true;
         match job.status.as_str() {
             "pending" => {
-                if let Err(error) = execute_rename(config, store, runner, &job) {
-                    update_rename_job(
-                        store,
-                        job.id,
-                        "running",
-                        &job.stage,
-                        &job.backup_dir,
-                        &error,
-                        None,
-                    )?;
-                    return Err(error);
-                }
+                // execute_rename records its own progress/failure state before
+                // returning an error; do not overwrite it with this stale job.
+                execute_rename(config, store, runner, &job)?;
             }
             "running" => {
                 let manifest = read_manifest(&job.backup_dir)?;
