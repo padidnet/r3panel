@@ -202,9 +202,12 @@ that user's database. That is the isolation boundary.
 18. SSH public keys are plain OpenSSH lines, validated by the panel and
     re-validated by the root helper; they are written only to the root-owned
     `AuthorizedKeysFile` directory using no-follow anchored operations.
-    User-owned `.ssh/authorized_keys` is ignored. sshd Match blocks derive
-    from usernames; SFTP allows password authentication and optional public
-    keys with forwarding and TTY disabled. Panel passwords are synced one-way
+    Tenant Match blocks override `AuthorizedKeysFile` to that directory only,
+    so user-owned `.ssh/authorized_keys` is ignored for tenants; globally the
+    default `.ssh/authorized_keys` paths remain so operator/root logins are not
+    locked out when sshd reloads. sshd Match blocks derive from usernames; SFTP
+    allows password authentication and optional public keys with forwarding
+    and TTY disabled. Panel passwords are synced one-way
     to `/etc/shadow` by the root helper via `chpasswd` stdin from a root-helper-
     consumed `0600` file under `<run_dir>/os-passwords/` (directory `0700`,
     numeric user id name); the file is deleted after success and never logged.

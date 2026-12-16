@@ -3,6 +3,24 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.3.1 — 2026-12-16
+
+### Fixed
+
+- Preserve operator/root SSH access when the helper syncs sshd: the global
+  generated include now keeps `.ssh/authorized_keys` and
+  `.ssh/authorized_keys2` alongside `/etc/r3panel/authorized_keys/%u`, while
+  every tenant `Match User` block overrides `AuthorizedKeysFile` to the
+  root-owned managed directory only. Previously the global override could lock
+  out root/operator keys stored in `/root/.ssh/authorized_keys` after the first
+  helper reload.
+
+### Documentation
+
+- Documented the SSH key-path split, and warned that reinstall/upgrade rewrites
+  `/etc/r3panel/r3panel.conf` (back up host-specific settings such as
+  `quota_backend = none` before upgrading).
+
 ## v0.3.0 — 2026-12-16
 
 ### Added

@@ -285,9 +285,11 @@ OpenSSH `internal-sftp` uses the root-owned parent `/home` as its chroot
 and a generated per-user `Match User <username>` block with
 `ForceCommand internal-sftp -d /<username>`. The user tree stays user-owned
 `2750`, so the whole tree is visible to the user and new files get user
-ownership. The generated include sets the global `AuthorizedKeysFile` to the
-root-owned `/etc/r3panel/authorized_keys/%u`; the helper validates stored keys
-again before writing them and never trusts user-owned `.ssh/authorized_keys`.
+ownership. The generated include keeps normal `.ssh/authorized_keys` paths
+globally for operator/root logins, adds the root-owned managed directory
+`/etc/r3panel/authorized_keys/%u`, and restricts each tenant Match block to
+that managed directory only. The helper validates stored keys again before
+writing them and never trusts user-owned `.ssh/authorized_keys` for tenants.
 New root-helper accounts use `*` in the shadow password field so OpenSSH permits
 public-key authentication while password/keyboard-interactive auth remains
 disabled.
@@ -808,10 +810,13 @@ OpenSSH requires `ChrootDirectory` to be root-owned, while the whole user
 tree `/home/<username>` must remain user-owned. The helper therefore keeps
 `/home` root-owned `0755`, writes one generated `Match User
 <username>` block per user with `ChrootDirectory /home` and
-`ForceCommand internal-sftp -d /<username>`, and points the global
-`AuthorizedKeysFile` at `/etc/r3panel/authorized_keys/%u` (root-owned `0644`).
+`ForceCommand internal-sftp -d /<username>`, and uses
+`/etc/r3panel/authorized_keys/%u` (root-owned `0644`) for tenant keys. The
+global `AuthorizedKeysFile` keeps `.ssh/authorized_keys` and
+`.ssh/authorized_keys2` so root/operator logins are not locked out when sshd is
+reloaded, while each tenant Match overrides it to the managed directory only.
 User keys are validated twice (panel and root helper) before no-follow
-writing; user-owned `.ssh/authorized_keys` is ignored. SFTP enables password
+writing; user-owned `.ssh/authorized_keys` is ignored for tenants. SFTP enables password
 authentication alongside optional public keys with forwarding and TTY
 disabled. New system accounts use shadow `*` so OpenSSH permits login before
 `chpasswd` installs the synced OS password (or keeps key-only when

@@ -95,7 +95,11 @@ bandwidth_retention_months = 12
 
 You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
 `quota_backend`, `php_extension_dir`, `php_versions`, or a different `dig`
-binary) and reload/restart the affected services.
+binary) and reload/restart the affected services. Reinstalling or upgrading
+rewrites `/etc/r3panel/r3panel.conf`, nginx assets and systemd units; back up
+local settings first and re-apply any host-specific values (for example
+`quota_backend = none` on filesystems without project-quota support). Always
+back up the panel state before a major upgrade.
 
 ## 2. Uninstall with manifest and wizard
 
@@ -650,29 +654,36 @@ sshd -t
 systemctl reload ssh
 ```
 
-The generated include sets the global root-owned key location:
+The generated include keeps normal operator/root key paths globally and adds
+the root-owned managed directory:
 
 ```text
-AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
+AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /etc/r3panel/authorized_keys/%u
 ```
 
-and one concrete block per user:
+and overrides the key location for each tenant Match block so tenant keys can
+only come from the root-owned managed directory:
 
 ```text
 Match User <username>
     ChrootDirectory /home
     ForceCommand internal-sftp -d /<username>
+    AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
     ...
     PasswordAuthentication yes
     PubkeyAuthentication yes
 ```
 
+This keeps root/operator logins that rely on `/root/.ssh/authorized_keys` (or
+another system account's `.ssh`) working after the helper reloads sshd, while
+tenants still cannot install SSH keys outside panel control.
+
 `/home` stays root-owned `0755` because OpenSSH requires a root-owned
 chroot. Each user's `/home/<username>` home stays user-owned `2750`; the SFTP
 login starts inside that tree, and the full home is visible to the user. The
 helper writes each user's validated public keys to
-`/etc/r3panel/authorized_keys/<username>` (root-owned `0644`); user-owned
-`.ssh/authorized_keys` is not consulted.
+`/etc/r3panel/authorized_keys/<username>` (root-owned `0644`); for tenant
+accounts user-owned `.ssh/authorized_keys` is not consulted.
 
 Password authentication is enabled alongside optional public keys by default
 (`ssh_password_auth = true` in `r3panel.conf`). When a panel password is created
