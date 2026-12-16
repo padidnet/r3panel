@@ -2304,9 +2304,6 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
     ];
     let mut probed = 0usize;
     for (template, item) in document["paths"].as_object().unwrap() {
-        if template.starts_with("/v1/auth/") {
-            continue;
-        }
         let Some(schema) = item
             .get("post")
             .or_else(|| item.get("patch"))
@@ -2378,5 +2375,341 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 17, "unexpected mutation request-body count");
+    assert_eq!(probed, 19, "unexpected mutation request-body count");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn optional_probe_accepted(
+    app: &mut App,
+    cookie: &str,
+    csrf: &str,
+    operation: &str,
+    method: &str,
+    path: &str,
+    body: &Value,
+    idempotency: &str,
+) -> Value {
+    let text = body.to_string();
+    let mut request = authed(method, path, cookie, csrf, Some(&text));
+    if operation == "createUser" {
+        request
+            .headers
+            .push(("idempotency-key".to_string(), idempotency.to_string()));
+    }
+    let response = app.handle(request);
+    assert!(
+        (200..300).contains(&response.status),
+        "{operation} {method} {path} rejected documented field probe {body}: {} {}",
+        response.status,
+        response.body
+    );
+    value(&response)
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn api_documented_optional_fields_are_accepted_from_openapi() {
+    use serde_json::Map;
+
+    let mut fixture = fixture("optional-probes");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+
+    let package = app
+        .store
+        .add_package(
+            &crate::packages::PackageFields {
+                name: "basepkg".to_string(),
+                quota_mb: 0,
+                quota_inodes: 0,
+                bandwidth_mb: 0,
+                max_domains: 0,
+                max_databases: 0,
+                max_ssh_keys: 0,
+                max_cron_jobs: 0,
+                default_php: "8.2".to_string(),
+            },
+            now(),
+        )
+        .unwrap();
+    let editable_package = app
+        .store
+        .add_package(
+            &crate::packages::PackageFields {
+                name: "optedit".to_string(),
+                quota_mb: 512,
+                quota_inodes: 1000,
+                bandwidth_mb: 1000,
+                max_domains: 1,
+                max_databases: 1,
+                max_ssh_keys: 1,
+                max_cron_jobs: 1,
+                default_php: "8.2".to_string(),
+            },
+            now(),
+        )
+        .unwrap();
+    let now = now();
+    app.store
+        .add_domain(
+            "shop.example.com",
+            alice.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
+        .unwrap();
+    let database = app
+        .store
+        .add_user_database(alice.id, "alice_probe", now)
+        .unwrap();
+    let job = app
+        .store
+        .add_cron_job(alice.id, "*/5 * * * *", "echo base", true, 60, 128, now)
+        .unwrap();
+
+    let document: Value = serde_json::from_str(super::openapi::document()).unwrap();
+    let params = [
+        ("{user_id}", alice.id.to_string()),
+        ("{package_id}", editable_package.id.to_string()),
+        ("{host}", "shop.example.com".to_string()),
+        ("{database_id}", database.id.to_string()),
+        ("{job_id}", job.id.to_string()),
+    ];
+
+    let mut operations = Vec::new();
+    let mut nullable_fields =
+        std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for (template, item) in document["paths"].as_object().unwrap() {
+        for method in ["post", "patch", "put"] {
+            let Some(operation) = item.get(method) else {
+                continue;
+            };
+            let Some(schema) = operation.pointer("/requestBody/content/application~1json/schema")
+            else {
+                continue;
+            };
+            let resolved = match schema["$ref"].as_str() {
+                Some(reference) => {
+                    let name = reference.rsplit('/').next().unwrap();
+                    &document["components"]["schemas"][name]
+                }
+                None => schema,
+            };
+            let operation_id = operation["operationId"].as_str().unwrap().to_string();
+            let required: std::collections::BTreeSet<&str> = resolved["required"]
+                .as_array()
+                .map(|values| values.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut optional = std::collections::BTreeSet::new();
+            if let Some(properties) = resolved["properties"].as_object() {
+                for (field, shape) in properties {
+                    if !required.contains(field.as_str()) {
+                        optional.insert(field.clone());
+                    }
+                    if shape["nullable"].as_bool() == Some(true) {
+                        nullable_fields
+                            .entry(operation_id.clone())
+                            .or_default()
+                            .insert(field.clone());
+                    }
+                }
+            }
+            if optional.is_empty() {
+                continue;
+            }
+            let mut path = template.clone();
+            for (placeholder, value) in &params {
+                path = path.replace(placeholder, value);
+            }
+            operations.push((operation_id, method.to_ascii_uppercase(), path, optional));
+        }
+    }
+    operations.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mut tested =
+        std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for (operation, method, path, optional) in &operations {
+        for (index, field) in optional.iter().enumerate() {
+            let mut body = Map::new();
+            let value = match (operation.as_str(), field.as_str()) {
+                ("createUser", _) => {
+                    body.insert("username".into(), json!(format!("opt{index}u")));
+                    body.insert("password".into(), json!("opt correct horse battery"));
+                    match field.as_str() {
+                        "role" => json!("user"),
+                        "php" => json!("8.3"),
+                        "quota_mb" => json!(128),
+                        "display_name" => json!("Option User"),
+                        "package_id" => json!(package.id),
+                        "quota_inodes" => json!(256),
+                        "bandwidth_mb" => json!(512),
+                        "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => {
+                            json!(2)
+                        }
+                        other => panic!("no optional probe value for createUser.{other}"),
+                    }
+                }
+                ("updateUser", _) => {
+                    body.insert("__placeholder".into(), Value::Null);
+                    body.remove("__placeholder");
+                    match field.as_str() {
+                        "password" => json!("alice new correct horse battery"),
+                        "role" => json!("user"),
+                        "disabled" => json!(false),
+                        "display_name" => json!("Alice Probe"),
+                        other => panic!("no optional probe value for updateUser.{other}"),
+                    }
+                }
+                ("userAction", _) => {
+                    body.insert("action".into(), json!("start"));
+                    match field.as_str() {
+                        "confirm" => json!(true),
+                        other => panic!("no optional probe value for userAction.{other}"),
+                    }
+                }
+                ("addUserDatabase", _) => {
+                    body.insert("name".into(), json!(format!("opt{index}db")));
+                    match field.as_str() {
+                        "password_user" => json!(true),
+                        other => panic!("no optional probe value for addUserDatabase.{other}"),
+                    }
+                }
+                ("addDatabaseBackup", _) => {
+                    body.insert("label".into(), json!(format!("opt{index}")));
+                    match field.as_str() {
+                        "size_bytes" => json!(1024),
+                        "checksum_sha256" => json!("a".repeat(64)),
+                        "status" => json!("verified"),
+                        other => panic!("no optional probe value for addDatabaseBackup.{other}"),
+                    }
+                }
+                ("addCronJob", _) => {
+                    body.insert("schedule".into(), json!("*/5 * * * *"));
+                    body.insert("command".into(), json!(format!("echo opt{index}")));
+                    match field.as_str() {
+                        "enabled" => json!(false),
+                        "timeout_seconds" => json!(120),
+                        "memory_mb" => json!(64),
+                        other => panic!("no optional probe value for addCronJob.{other}"),
+                    }
+                }
+                ("updateCronJob", _) => match field.as_str() {
+                    "schedule" => json!("*/10 * * * *"),
+                    "command" => json!("echo updated"),
+                    "enabled" => json!(false),
+                    "timeout_seconds" => json!(120),
+                    "memory_mb" => json!(64),
+                    other => panic!("no optional probe value for updateCronJob.{other}"),
+                },
+                ("createUserDomain", _) => {
+                    body.insert("host".into(), json!(format!("opt{index}.example.com")));
+                    match field.as_str() {
+                        "web_path" => json!("sites/opt"),
+                        "php" => json!("8.3"),
+                        other => panic!("no optional probe value for createUserDomain.{other}"),
+                    }
+                }
+                ("updateUserDomain", _) => match field.as_str() {
+                    "web_path" => json!("public_html"),
+                    "php" => json!("8.2"),
+                    other => panic!("no optional probe value for updateUserDomain.{other}"),
+                },
+                ("addPackage", _) => {
+                    body.insert("name".into(), json!(format!("opt{index}pkg")));
+                    body.insert("default_php".into(), json!("8.2"));
+                    match field.as_str() {
+                        "quota_mb" => json!(1024),
+                        "quota_inodes" => json!(2000),
+                        "bandwidth_mb" => json!(5000),
+                        "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => {
+                            json!(2)
+                        }
+                        other => panic!("no optional probe value for addPackage.{other}"),
+                    }
+                }
+                ("updatePackage", _) => match field.as_str() {
+                    "name" => json!("optedit2"),
+                    "quota_mb" => json!(2048),
+                    "quota_inodes" => json!(3000),
+                    "bandwidth_mb" => json!(6000),
+                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(3),
+                    "default_php" => json!("8.2"),
+                    other => panic!("no optional probe value for updatePackage.{other}"),
+                },
+                ("updateUserLimits", _) => match field.as_str() {
+                    "quota_mb" => json!(256),
+                    "quota_inodes" => json!(512),
+                    "bandwidth_mb" => json!(1024),
+                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(2),
+                    "php" => json!("8.3"),
+                    "clear" => json!(true),
+                    other => panic!("no optional probe value for updateUserLimits.{other}"),
+                },
+                (operation, field) => panic!("no optional probe handler for {operation}.{field}"),
+            };
+            body.insert(field.clone(), value);
+            let body = Value::Object(body);
+            optional_probe_accepted(
+                app,
+                &root_cookie,
+                &root_csrf,
+                operation,
+                method,
+                path,
+                &body,
+                &format!("opt-{operation}-{index}"),
+            );
+            tested
+                .entry(operation.clone())
+                .or_default()
+                .insert(field.clone());
+
+            // Nullable documented fields also accept an explicit JSON null.
+            if nullable_fields
+                .get(operation)
+                .is_some_and(|fields| fields.contains(field))
+            {
+                let mut null_body = body.as_object().unwrap().clone();
+                null_body.insert(field.clone(), Value::Null);
+                if operation == "createUser" {
+                    null_body.insert("username".into(), json!(format!("opt{index}un")));
+                }
+                optional_probe_accepted(
+                    app,
+                    &root_cookie,
+                    &root_csrf,
+                    operation,
+                    method,
+                    path,
+                    &Value::Object(null_body),
+                    &format!("opt-null-{operation}-{index}"),
+                );
+            }
+        }
+    }
+
+    // SetUserPackage has a required, nullable package_id: null clears the package.
+    optional_probe_accepted(
+        app,
+        &root_cookie,
+        &root_csrf,
+        "setUserPackage",
+        "POST",
+        &format!("/v1/users/{}/package", alice.id),
+        &json!({ "package_id": null }),
+        "opt-set-package-null",
+    );
+
+    let expected: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        operations
+            .into_iter()
+            .map(|(operation, _, _, optional)| (operation, optional))
+            .collect();
+    assert_eq!(
+        tested, expected,
+        "optional-field acceptance probes drifted from OpenAPI"
+    );
 }

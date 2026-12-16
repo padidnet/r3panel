@@ -917,6 +917,12 @@ fn extract_only_sets(source: &str) -> Vec<BTreeSet<String>> {
             break;
         };
         let bracket_start = call_start + bracket_offset;
+        if !source[call_start..bracket_start].contains("&body") {
+            // Skip the `fn only(object: ..., allowed: &[...])` definition and
+            // any non-body calls rather than pairing them with later brackets.
+            position = call_start;
+            continue;
+        }
         let Some(relative_end) = source[bracket_start..].find(']') else {
             break;
         };
@@ -945,14 +951,15 @@ fn extract_only_sets(source: &str) -> Vec<BTreeSet<String>> {
 
 #[test]
 fn api_handler_allowed_fields_match_openapi_request_body_fields() {
-    let mut actual = Vec::new();
+    let mut actual = extract_only_sets(include_str!("api.rs"));
     for source in [
         include_str!("api/user_handlers.rs"),
+        include_str!("api/users.rs"),
         include_str!("api/package_handlers.rs"),
     ] {
         actual.extend(extract_only_sets(source));
     }
-    let mut expected: Vec<BTreeSet<String>> = local_mutation_operations()
+    let mut expected: Vec<BTreeSet<String>> = all_operations()
         .into_iter()
         .filter(|operation| operation.has_body)
         .map(|operation| {
@@ -969,7 +976,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 17);
+    assert_eq!(expected.len(), 19);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {
@@ -1022,7 +1029,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 35, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 36, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template

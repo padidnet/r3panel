@@ -165,6 +165,24 @@ pub fn account_line(
     Some((user_id, period_for_timestamp(entry.timestamp), entry.bytes))
 }
 
+/// Oldest UTC month retained by `bandwidth_retention_months`.
+///
+/// `0` disables pruning (returns `None`); otherwise the current month and
+/// the previous `months - 1` months are kept.
+pub fn retention_cutoff_period(now: i64, months: u32) -> Option<String> {
+    if months == 0 {
+        return None;
+    }
+    let current = current_period(now);
+    let (year, month) = current.split_once('-')?;
+    let year: i64 = year.parse().ok()?;
+    let month: i64 = month.parse().ok()?;
+    let total = year * 12 + (month - 1) - i64::from(months - 1);
+    let cutoff_year = total.div_euclid(12);
+    let cutoff_month = total.rem_euclid(12) + 1;
+    Some(format!("{cutoff_year:04}-{cutoff_month:02}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +204,21 @@ mod tests {
         assert_eq!(Policy::parse("suspend"), None);
         assert_eq!(limit_bytes(2), 2 * 1024 * 1024);
         assert_eq!(limit_bytes(0), 0);
+    }
+
+    #[test]
+    fn retention_cutoff_keeps_requested_months() {
+        let now = 1_798_761_600; // 2027-01-01 UTC
+        assert_eq!(retention_cutoff_period(now, 0), None);
+        assert_eq!(retention_cutoff_period(now, 1), Some("2027-01".to_string()));
+        assert_eq!(
+            retention_cutoff_period(now, 12),
+            Some("2026-02".to_string())
+        );
+        assert_eq!(
+            retention_cutoff_period(now, 13),
+            Some("2026-01".to_string())
+        );
     }
 
     #[test]

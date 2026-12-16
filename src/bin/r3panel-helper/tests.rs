@@ -1284,3 +1284,37 @@ fn bandwidth_notify_warns_without_gating_and_new_month_clears() {
         .iter()
         .any(|(action, _)| action == "bandwidth.cleared"));
 }
+
+#[test]
+fn bandwidth_tally_prunes_usage_older_than_retention() {
+    let mut fixture = fixture("bandwidth-retention");
+    let user = bandwidth_setup(&mut fixture, "none", 0);
+    let now = 1_767_225_600i64; // 2026-01-01 UTC
+    fixture.config.bandwidth_retention_months = 2;
+    let cursor = store::BandwidthCursor {
+        path: fixture.config.nginx_bandwidth_log.display().to_string(),
+        dev: 1,
+        inode: 2,
+        offset: 0,
+    };
+    fixture
+        .store
+        .apply_bandwidth_tally(
+            &cursor,
+            &[
+                (user.id, "2025-11".to_string(), 10),
+                (user.id, "2025-12".to_string(), 20),
+                (user.id, "2026-01".to_string(), 30),
+            ],
+            now,
+        )
+        .unwrap();
+    bandwidth_tally::sync(&fixture.config, &mut fixture.store, now).unwrap();
+    assert_eq!(
+        fixture.store.bandwidth_summary("2025-11").unwrap().0,
+        0,
+        "oldest month should be pruned"
+    );
+    assert_eq!(fixture.store.bandwidth_summary("2025-12").unwrap().0, 20);
+    assert_eq!(fixture.store.bandwidth_summary("2026-01").unwrap().0, 30);
+}

@@ -83,6 +83,8 @@ pub struct Config {
     pub bandwidth_policy: String,
     /// Warning percentage of the monthly allowance (`0` disables warnings).
     pub bandwidth_warn_percent: u32,
+    /// Months of monthly `bandwidth_usage` rows to retain (`0` keeps all).
+    pub bandwidth_retention_months: u32,
 }
 
 impl Default for Config {
@@ -128,6 +130,7 @@ impl Default for Config {
             nginx_bandwidth_log: PathBuf::from("/var/log/nginx/r3panel-bandwidth.log"),
             bandwidth_policy: "notify".to_string(),
             bandwidth_warn_percent: 80,
+            bandwidth_retention_months: 12,
         }
     }
 }
@@ -346,6 +349,20 @@ impl Config {
                         });
                     }
                 }
+                "bandwidth_retention_months" => {
+                    config.bandwidth_retention_months =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "bandwidth_retention_months must be an integer".to_string(),
+                        })?;
+                    if config.bandwidth_retention_months > 120 {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "bandwidth_retention_months must be between 0 and 120"
+                                .to_string(),
+                        });
+                    }
+                }
                 "quota_backend" => {
                     config.quota_backend = word(key, value)?;
                     if !["auto", "xfs", "ext4", "none"].contains(&config.quota_backend.as_str()) {
@@ -500,15 +517,18 @@ mod tests {
         );
         assert_eq!(config.bandwidth_policy, "notify");
         assert_eq!(config.bandwidth_warn_percent, 80);
+        assert_eq!(config.bandwidth_retention_months, 12);
         let parsed = Config::parse(
-            "nginx_bandwidth_log = /tmp/bw.log\nbandwidth_policy = http_limit\nbandwidth_warn_percent = 0\n",
+            "nginx_bandwidth_log = /tmp/bw.log\nbandwidth_policy = http_limit\nbandwidth_warn_percent = 0\nbandwidth_retention_months = 0\n",
         )
         .unwrap();
         assert_eq!(parsed.bandwidth_policy, "http_limit");
         assert_eq!(parsed.bandwidth_warn_percent, 0);
+        assert_eq!(parsed.bandwidth_retention_months, 0);
         assert!(Config::parse("nginx_bandwidth_log = relative.log\n").is_err());
         assert!(Config::parse("bandwidth_policy = suspend\n").is_err());
         assert!(Config::parse("bandwidth_warn_percent = 101\n").is_err());
+        assert!(Config::parse("bandwidth_retention_months = 121\n").is_err());
     }
 
     #[test]

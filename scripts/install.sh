@@ -950,6 +950,7 @@ domain_reverify_grace_hours = 24
 nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
 bandwidth_policy = notify
 bandwidth_warn_percent = 80
+bandwidth_retention_months = 12
 __R3PANEL_CONF__
 
 # Keep the generated sshd include near the top of the main sshd_config.

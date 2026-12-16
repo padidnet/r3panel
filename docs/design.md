@@ -56,8 +56,7 @@ server blocks; an optional, operator-owned include adds `:443`.
 | `r3panel.service` | unprivileged JSON API on a unix socket; the future UI is served by nginx |
 | `r3panel-helper.service` | one-shot root run: drain the queue, purge expired users, reload nginx/php-fpm |
 | `r3panel-queue.path` | starts the helper when a request file appears |
-| `r3panel-helper.timer` | daily trigger: purge and queue backstop |
-| `r3panel-cron@.service` / `r3panel-cron@.timer` | per-user cron template |
+| `r3panel-helper.timer` | hourly trigger: bandwidth accounting, queue backstop and purge |
 | `r3panel-dufs@.service` | always-on per-user Dufs on the private backend socket |
 | `r3panel-files@.socket` / `r3panel-files@.service` | public `files.sock` owned root:`r3panel-web`, bridged on demand by `systemd-socket-proxyd` |
 
@@ -117,7 +116,7 @@ Isolation layers, each enforced by something we do not write:
 
 ## Identity
 
-Users and panel users share one rule:
+The panel login and hosting account are the same user and share one rule:
 
 - the **username is immutable** and is the OS account, home (`/home/<username>`),
   runtime directory, systemd unit instance, SSH key name and database prefix;
@@ -179,11 +178,12 @@ shaping and no outbound email notifier.
 
 | Role | Can do |
 |---|---|
-| `root` | everything: all users, user management |
-| `user` | only the users assigned in `user_users` |
+| `root` | manage all hosting users and panel accounts, packages, overrides and root-only system reads |
+| `user` | self-scoped access to their own hosting account and resources |
 
-`user_users` is a plain binding table: a user has zero or more users. There
-is no per-user role in v1; a read-only role is an additive later change.
+Schema v9 merged the panel login with the hosting account (ADR-042), so there
+is one immutable username per user and no separate tenant-assignment table. A
+read-only role remains an additive future change.
 
 ## Naming
 
@@ -250,8 +250,10 @@ and lets the operator retry with `user start`. After the drain it reloads
 nginx if routing changed and purges expired users, so the same service also
 serves the daily timer.
 
-Commands available to operators: `user add`, `user start`, `user stop`,
-`user delete --yes`, `user display-name`.
+The operator CLI surface is broader (`r3panel help`); lifecycle commands include
+`user add`, `user start`, `user stop`, `user delete --yes`, `user role`,
+`user display-name`, package/override management, database backups, domains,
+keys, cron, system reads and the local TUI.
 
 ## Scheduler and crontabs
 
@@ -514,10 +516,13 @@ a TCP connection. Rejected: a localhost TCP port.
 
 ## ADR-004 — systemd owns scheduling and sandboxing
 
-Cron is one static unit template per user (`r3panel-cron@<id>.timer` / `.service`)
-with `User=`, `ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`,
-`MemoryMax`, `TasksMax`. systemd guarantees a job never overlaps itself.
-Rejected: an in-process scheduler, per-user crontabs (no sandboxing).
+systemd owns the panel/helper timers and units (`r3panel-helper.timer`,
+`r3panel-helper.service`, `r3panel-helper-boot.service`, queue path and the
+per-user Dufs/files instances) with `NoNewPrivileges`, memory limits and strict
+filesystem/network sandboxing. User cron jobs were later moved to real per-user
+crontabs (ADR-044) rather than a systemd template per user, while keeping the
+sandboxed helper model. Rejected: an in-process scheduler, an unsandboxed
+shared cron daemon.
 
 ## ADR-005 — One uid per user
 
@@ -530,11 +535,16 @@ Panel state is small and local: SQLite with WAL, one writer, short transactions.
 User applications require MySQL, so each gets its own database. Rejected: one
 server for both, JSON files (no transactions or constraints).
 
-## ADR-007 — The panel stores no secrets
+## ADR-007 — No plaintext secrets by default (amended by v12)
 
-No database passwords, no tokens, no certificates. Database access is by uid
-(ADR-017); application secrets live in user files (`0600`). Rejected:
-encrypted secrets with a local key (same-disk key adds no protection).
+Database access defaults to uid authentication (ADR-017), and the panel stores
+no plaintext application secrets, API tokens or certificates; application
+secrets live in user files (`0600`). The original blanket rejection of
+encrypted secrets was amended for opt-in per-database password users in v12
+(ADR-046): only ciphertext is stored in SQLite with a local `0600`
+`secrets.key`, and root-only rename backups include that key and state snapshot
+(ADR-047). One-time OS password handoff files are transient and root-helper
+consumed (ADR-048).
 
 ## ADR-008 — Static systemd templates; the panel never authors units
 
@@ -633,11 +643,13 @@ keeps data for seven days, then a root timer purges tree and database. Ids and
 uids are never reused. Rejected: immediate hard delete, id reuse (a recycled id
 would recycle a uid).
 
-## ADR-022 — Two roles
+## ADR-022 — Two roles (self-scoped in v9)
 
-`root` manages all users and users; `user` manages only assigned users
-through `user_users`. No per-user role in v1; a read-only role is additive
-later. Rejected: reseller roles and package hierarchies (flat packages are an operator-set limit template, not a role boundary).
+`root` manages all hosting users and panel accounts; `user` manages only their
+own hosting account. Schema v9 removed the earlier multi-user binding table
+(ADR-042), so no per-user assignment layer remains. A read-only role is
+additive later. Rejected: reseller roles and package hierarchies (flat packages
+are an operator-set limit template, not a role boundary).
 
 ## ADR-023 — Backups are user-run
 
@@ -693,16 +705,17 @@ configurable. Rejected: audit in flat files (tamperable, no queries).
 
 ## ADR-030 — Releases and testing
 
-Semver tags; static musl binaries for x86_64 and aarch64; SHA-256 plus minisign
-signature; changelog from commits. Unit and integration tests run against real
-nginx, php-fpm and MariaDB in CI; unit files are checked with
-`systemd-analyze verify`; sandbox behaviour is exercised on a nightly disposable
-VM. Rejected: untested sandbox claims, unsigned artifacts.
+Semver tags omit `.rc.` suffixes; static musl binaries are built in CI for
+x86_64 and aarch64 with SHA-256 checksums, published as GitHub pre-releases,
+and release notes live in `CHANGELOG.md`. Unit and integration tests run
+against real nginx, php-fpm, MariaDB and the helper in CI; sandbox behaviour is
+exercised on a disposable root VM. Rejected: untested sandbox claims, silently
+published stable releases.
 
 ## ADR-031 — Uniform r3panel namespace, two binaries from one crate
 
-Every name — binaries, units, directories, user users and databases — uses the
-product prefix: `r3panel`, `r3panel-helper`, `<username>`, `r3panel-cron@<id>`,
+Every name — binaries, units, directories, users and databases — uses the
+product prefix: `r3panel`, `r3panel-helper`, `<username>`, `r3panel-dufs@<username>`,
 `/home/<username>`. The unprivileged server and the privileged helper are two
 bin targets over one library, so validation cannot drift; the helper lives in
 `libexec` and is never setuid. Rejected: a short `r3` namespace (cryptic CLI and
@@ -969,14 +982,17 @@ functions; none shells out to another front end or talks to the panel over HTTP.
 pure reducer for navigation/forms/confirmation effects and `TestBackend` render
 tests. Its action palette exposes every mutation family through forms whose
 keys match local API JSON parameters; the
-`cli_and_tui_cover_local_api_mutation_parameters` test derives the expected
-parameters from the generated OpenAPI document and fails if CLI or TUI coverage
-drops below 100%. `src/system.rs` owns shared read models for status, throttle
-metrics, audit and queue/rename jobs; the API and CLI are thin presenters over
-it. OpenAPI remains generated from the route table. Rejected: a TUI that
-shells out to the CLI (fragile parsing and root re-exec complexity), HTTP-only
-UI coupling (requires nginx/TLS for local recovery), and UI-specific database
-queries that would drift from CLI/API behavior.
+root `src/parity.rs` audit derives the expected parameters from the generated
+OpenAPI document, checks handler allowlists and read/API-only classification,
+and fails if CLI or TUI coverage drops below 100%. Real CLI and golden-state
+API/CLI/TUI tests plus API field probes guard adapter drift. `src/system.rs`
+owns shared read models for status, throttle metrics, audit and queue/rename
+jobs; the API and CLI are thin presenters over it. OpenAPI remains generated
+from the route table. Rejected: a TUI that shells out to the CLI (fragile
+parsing and root re-exec complexity), HTTP-only UI coupling (requires nginx/TLS
+for local recovery), and UI-specific database queries that would drift from
+CLI/API behavior. When a web UI is added, its action/form metadata joins the
+same root audit.
 
 ## ADR-054 — Bandwidth is monthly nginx transfer with an optional HTTP-only gate
 
@@ -1000,10 +1016,17 @@ and returns 503 for hosted site locations while leaving readiness, panel,
 SFTP, database and file routes untouched. The marker is separate from the user
 lifecycle state and is recreated by boot/converge from SQLite. Limit increases,
 override changes, policy changes and a new UTC month clear it on the next
-helper run. Rejected: kernel/tc speed shaping (different feature), counting
-unattributable host traffic, putting log parsing or root-owned log access in
-the panel, full account suspension as the default, and treating "warn" as an
-email feature when the product has no mail sender.
+helper run. `bandwidth_retention_months` (default 12, `0` keeps all) prunes old
+`bandwidth_usage` rows during helper runs. Product decisions: `notify` stays
+the non-disruptive default; warnings remain audit/API/CLI/TUI only with no
+outbound mail; `/files/` WebDAV/file access stays available under `http_limit`
+as an authenticated recovery path; accounting is best-effort rather than
+billing-grade because standard log rotation can drop a sub-tick tail; and
+per-package policies plus Mbps speed shaping are deferred. Rejected: kernel/tc
+speed shaping (different feature), counting unattributable host traffic, putting
+log parsing or root-owned log access in the panel, full account suspension as
+the default, and treating "warn" as an email feature when the product has no
+mail sender.
 
 ## ADR-055 — Schema v15 bandwidth accounting tables
 
@@ -1011,7 +1034,9 @@ email feature when the product has no mail sender.
 `bandwidth_user_state(user_id, limited_at, warned_period)` stores warning and
 gate edges, and `bandwidth_state(id=1, path, dev, inode, offset, updated_at)`
 stores the single log cursor. Usage and cursor advance in one SQLite
-transaction; per-user rows cascade with user deletion. Rejected: a flat file
+transaction; per-user rows cascade with user deletion; old usage rows are
+pruned by `bandwidth_retention_months` (default 12). Rejected: a flat file
 usage ledger (tamperable, no transactional cursor), storing only byte totals
-without warning/limit edges (audit spam or repeated markers), and real-time
-per-request counters (no nginx Lua/module dependency).
+without warning/limit edges (audit spam or repeated markers), unbounded
+per-month growth, and real-time per-request counters (no nginx Lua/module
+dependency).

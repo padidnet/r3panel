@@ -1651,6 +1651,14 @@ impl Store {
         )?)
     }
 
+    /// Delete monthly bandwidth rows older than `before_period` (exclusive).
+    pub fn prune_bandwidth_usage(&mut self, before_period: &str) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM bandwidth_usage WHERE period < ?1",
+            params![before_period],
+        )?)
+    }
+
     /// Latest audit entries, newest first.
     pub fn audit_entries(&self, limit: u32) -> Result<Vec<AuditEntry>, StoreError> {
         let limit = limit.clamp(1, 1000);

@@ -24,6 +24,15 @@ user package <username|id> <package|none> | user overrides <username|id> | \
 user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
 
+fn only_json_tail(args: &[String], used: usize, usage: &str) -> Result<(), Box<dyn Error>> {
+    for argument in args.iter().skip(used) {
+        if argument != "--json" {
+            return Err(format!("unexpected argument `{argument}`; {usage}").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
         println!("{USAGE}");
@@ -205,6 +214,7 @@ fn password(
     args: &[String],
 ) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
+    only_json_tail(args, 2, "usage: user password <username> [--json]")?;
     let user = store
         .user_by_login(&username)?
         .ok_or_else(|| format!("user {username} does not exist"))?;
@@ -218,6 +228,7 @@ fn password(
 }
 
 fn list(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    only_json_tail(args, 1, "usage: user list [--json]")?;
     let users = store.users()?;
     if super::json_flag(args) {
         super::print_json(json!(users.iter().map(present::user).collect::<Vec<_>>()));
@@ -242,6 +253,7 @@ fn disabled(
     disabled: bool,
 ) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
+    only_json_tail(args, 2, "usage: user disable|enable <username> [--json]")?;
     control::set_user_disabled(store, &username, disabled, None, super::now()?)?;
     output(
         args,
@@ -260,6 +272,25 @@ fn transition(
         store,
         args.get(1).ok_or("user action needs a username or id")?,
     )?;
+    let delete = matches!(action, control::UserAction::Delete);
+    let usage = if delete {
+        "usage: user delete <username|id> --yes [--json]"
+    } else {
+        "usage: user start|stop <username|id> [--json]"
+    };
+    let mut confirmed = false;
+    for argument in args.iter().skip(2) {
+        match argument.as_str() {
+            "--json" => {}
+            "--yes" if delete && !confirmed => confirmed = true,
+            other => {
+                return Err(format!("unexpected argument `{other}`; {usage}").into());
+            }
+        }
+    }
+    if delete && !confirmed {
+        return Err("user delete requires --yes".into());
+    }
     let user = control::user_action(store, config, id, action, None, super::now()?)?;
     if super::json_flag(args) {
         super::print_json(json!({ "id": user.id, "state": user.state }));
@@ -274,14 +305,27 @@ fn rename(
     store: &mut store::Store,
     args: &[String],
 ) -> Result<(), Box<dyn Error>> {
-    if !args.iter().any(|arg| arg == "--confirm") {
-        return Err("user rename requires --confirm".into());
-    }
     let id = super::resolve_user(
         store,
         args.get(1).ok_or("user rename needs a username or id")?,
     )?;
     let new_username = required(args, 2, "new username")?;
+    let mut confirmed = false;
+    for argument in args.iter().skip(3) {
+        match argument.as_str() {
+            "--json" => {}
+            "--confirm" if !confirmed => confirmed = true,
+            other => {
+                return Err(format!(
+                    "unexpected argument `{other}`; usage: user rename <username|id> <new-username> --confirm [--json]"
+                )
+                .into());
+            }
+        }
+    }
+    if !confirmed {
+        return Err("user rename requires --confirm".into());
+    }
     let job = control::request_rename(store, config, id, new_username, None, super::now()?)?;
     if super::json_flag(args) {
         super::print_json(present::rename_job(&job));
@@ -300,6 +344,7 @@ fn rename_status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Er
         args.get(1)
             .ok_or("user rename-status needs a username or id")?,
     )?;
+    only_json_tail(args, 2, "usage: user rename-status <username|id> [--json]")?;
     let job = store
         .latest_rename_job(id)?
         .ok_or_else(|| format!("user {id} has no rename job"))?;
@@ -323,6 +368,11 @@ fn rename_status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Er
 fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let display_name = required(args, 2, "display name")?;
+    only_json_tail(
+        args,
+        3,
+        "usage: user display-name <username> <label> [--json]",
+    )?;
     let user = control::update_display_name(store, &username, display_name, None, super::now()?)?;
     if super::json_flag(args) {
         super::print_json(present::user(&user));
@@ -335,6 +385,7 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
 fn role(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     let username = auth::validate_username(required(args, 1, "username")?)?;
     let role = required(args, 2, "role")?;
+    only_json_tail(args, 3, "usage: user role <username> <root|user> [--json]")?;
     let user = control::set_user_role(store, &username, role, None, super::now()?)?;
     output(
         args,
@@ -345,6 +396,7 @@ fn role(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>>
 
 fn bandwidth(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    only_json_tail(args, 2, "usage: user bandwidth <username|id> [--json]")?;
     let view = system::user_bandwidth(store, id, super::now()?)?;
     if super::json_flag(args) {
         super::print_json(present::bandwidth(&view));
@@ -411,6 +463,11 @@ fn user_package(
 ) -> Result<(), Box<dyn Error>> {
     let id = super::resolve_user(store, required(args, 1, "user")?)?;
     let requested = required(args, 2, "package or `none`")?;
+    only_json_tail(
+        args,
+        3,
+        "usage: user package <username|id> <package|none> [--json]",
+    )?;
     let package_id = if requested == "none" {
         None
     } else {
@@ -423,6 +480,7 @@ fn user_package(
 
 fn user_overrides(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    only_json_tail(args, 2, "usage: user overrides <username|id> [--json]")?;
     let view = control::user_limits(store, id)?;
     output_limits(args, &view)
 }

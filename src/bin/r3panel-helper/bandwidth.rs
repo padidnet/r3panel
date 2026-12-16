@@ -42,7 +42,13 @@ pub fn sync(config: &config::Config, store: &mut store::Store, now: i64) -> Resu
         &usernames,
         policy != Policy::None,
     )?;
-    evaluate(config, store, policy, now)
+    evaluate(config, store, policy, now)?;
+    if let Some(cutoff) = rules::retention_cutoff_period(now, config.bandwidth_retention_months) {
+        store
+            .prune_bandwidth_usage(&cutoff)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// Keep one user's nginx marker in sync with stored state (used by boot/converge).

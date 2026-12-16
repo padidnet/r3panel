@@ -149,14 +149,15 @@ cargo build --release --target x86_64-unknown-linux-musl
 - [docs/deployment.md](docs/deployment.md) — install/uninstall, configuration, TLS, API and operations guide.
 - [docs/security.md](docs/security.md) — threat model, privilege surface, invariants.
 - [docs/audit.md](docs/audit.md) — invariant-to-code map, attack-class checklist, findings log.
+- [CHANGELOG.md](CHANGELOG.md) — release notes and compatibility notes.
 
 ## Non-goals
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or package hierarchies, no plugin system, no multi-server
 orchestration, no Git-based deployment in v1, no public file CRUD API. Schema
-v15 adds monthly nginx-attributed bandwidth accounting, the helper log cursor
-and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
+v15 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
+helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
 packages with per-user overrides while keeping effective quota/inode/PHP values
 on the user row for helper compatibility. Schema v13 adds
 an explicit admin-only username rename maintenance job with backup and rollback;

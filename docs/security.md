@@ -10,8 +10,11 @@ we deliberately refuse to build.
 2. Panel user credentials and sessions.
 3. The host itself.
 
-The panel stores no application secrets: no database passwords by default, no
-API tokens, no certificates.
+By default the panel stores no database passwords, no API tokens and no
+certificates. Session tokens are stored hashed. Optional per-database password
+users (ADR-046) store only ChaCha20-Poly1305 ciphertext in SQLite with a
+separate root-readable `0600` key; one-time OS password handoff files are
+transient under the root-helper path (ADR-048).
 
 ## Adversaries
 
@@ -239,7 +242,7 @@ that user's database. That is the isolation boundary.
 | User reaches panel socket | high | socket `0600`, owner `r3panel` |
 | Queue request injection | high | dir `0700`, panel-owned; ids only, no commands; regular files, size-capped; helper validates the state transition |
 | Map injection via a hostname | high | strict DNS grammar, lowercase, punycode only; entries are `map` data, never directives |
-| Panel compromise exposes users | high (accepted) | small codebase, no network, no secrets |
+| Panel compromise exposes users | high (accepted) | small codebase, no network, opt-in encrypted DB secrets only; reveal/rotate require authorization and are audited |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
 | Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
@@ -252,17 +255,19 @@ that user's database. That is the isolation boundary.
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |
 | Wildcard TLS private key compromise | high | root-only key (`0600` in a `0700` directory), narrow SANs, never in user trees or backups |
-| Disk theft | low | LUKS if required; no app-level secret encryption |
+| Disk theft | low | LUKS if required; panel passwords are argon2id; opt-in DB password ciphertext uses a separate `0600` local key |
 
 ## Deliberate omissions
 
 - **No certificate management.** No ACME, no zone model, no automatic HTTPS. TLS
   is an operator-supplied include, as in established panels.
-- **No application-level encryption.** There are no panel-held secrets to
-  encrypt; database access is by uid; application secrets live in user files.
-- **No reserved usernames.** Usernames are labels, not system keys; uniqueness
-  and grammar are enough. Panels reserve names because theirs become Unix users
-  or subdomains; ours never do (ADR-028).
+- **No general secret store or KMS.** Database access is by uid by default;
+  application secrets live in user files. Only opt-in per-database password
+  users are encrypted at rest with the local `secrets.key` (ADR-046); there is
+  no certificate store or remote key service.
+- **Reserved OS/r3panel usernames are rejected.** Usernames are Unix account,
+  home and database-prefix keys, so `root`, system daemons, `admin`, `sudo` and
+  `r3panel*` names fail validation (ADR-028).
 - **No public panel file CRUD API.** File access is delegated to OpenSSH SFTP
   and Dufs/WebDAV; operator file operations go through the unix socket.
 - **No TOTP in v1.** A small, welcome addition later.

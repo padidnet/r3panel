@@ -1281,6 +1281,168 @@ mod tests {
         }
     }
 
+    fn rich_data() -> Data {
+        let mut data = data();
+        data.domains.push(store::Domain {
+            host: "shop.example.com".to_string(),
+            user_id: 30_000,
+            web_path: "public_html".to_string(),
+            php: "8.2".to_string(),
+            token: "a".repeat(64),
+            status: "pending".to_string(),
+            verified_at: None,
+            checked_at: None,
+            failed_at: None,
+        });
+        data.databases.push(DatabaseRow {
+            username: "alice".to_string(),
+            database: store::UserDatabase {
+                id: 3,
+                user_id: 30_000,
+                name: "alice_shop".to_string(),
+                state: "active".to_string(),
+                created_at: 1,
+                password_user: true,
+                password_version: 1,
+                password_rotated_at: Some(1),
+            },
+        });
+        data.keys.push(KeyRow {
+            username: "alice".to_string(),
+            key: store::UserKey {
+                id: 4,
+                user_id: 30_000,
+                name: "laptop".to_string(),
+                public_key: "ssh-ed25519 AAAA".to_string(),
+                fingerprint: "SHA256:abc".to_string(),
+                created_at: 1,
+            },
+        });
+        data.cron.push(CronRow {
+            username: "alice".to_string(),
+            job: store::CronJob {
+                id: 5,
+                user_id: 30_000,
+                schedule: "*/5 * * * *".to_string(),
+                command: "echo hi".to_string(),
+                enabled: true,
+                timeout_seconds: 60,
+                memory_mb: 128,
+                created_at: 1,
+                updated_at: 1,
+            },
+        });
+        data.backups.push(DatabaseBackupRow {
+            username: "alice".to_string(),
+            database_id: 3,
+            backup: store::DatabaseBackup {
+                id: 9,
+                database_id: 3,
+                user_id: 30_000,
+                label: "nightly".to_string(),
+                size_bytes: 1,
+                checksum_sha256: "a".repeat(64),
+                status: "verified".to_string(),
+                created_at: 1,
+                completed_at: Some(1),
+            },
+        });
+        data
+    }
+
+    #[test]
+    #[allow(clippy::cognitive_complexity)]
+    fn every_screen_palette_opens_and_each_action_is_reachable_by_key() {
+        let data = rich_data();
+        let mut seen: Vec<ActionKind> = Vec::new();
+        for screen in SCREENS {
+            let state = TuiState::new(data.clone());
+            let choices = palette_for(screen, &state.data, 0);
+            let mut state = TuiState::new(data.clone());
+            state.screen = screen;
+            apply_key(&mut state, Key::Char('a'));
+            if choices.is_empty() {
+                assert_eq!(state.modal, None);
+                assert_eq!(
+                    state.message.as_ref().map(|message| message.text.as_str()),
+                    Some("no actions on this screen")
+                );
+                continue;
+            }
+            match &state.modal {
+                Some(Modal::ActionMenu {
+                    choices: opened,
+                    selected,
+                }) => {
+                    assert_eq!(*selected, 0);
+                    assert_eq!(opened, &choices);
+                }
+                other => panic!("{screen:?}: unexpected modal {other:?}"),
+            }
+
+            for (index, choice) in choices.iter().enumerate() {
+                let mut state = TuiState::new(data.clone());
+                state.screen = screen;
+                apply_key(&mut state, Key::Char('a'));
+                for _ in 0..index {
+                    apply_key(&mut state, Key::Down);
+                }
+                match &state.modal {
+                    Some(Modal::ActionMenu { selected, .. }) => {
+                        assert_eq!(*selected, index, "{screen:?} {:?}", choice.kind);
+                    }
+                    other => panic!("{screen:?} {:?}: menu closed: {other:?}", choice.kind),
+                }
+                let effect = apply_key(&mut state, Key::Enter);
+                let fields = crate::tui::actions::spec(choice.kind).form_fields;
+                if choice.kind == ActionKind::SetUserPackage {
+                    assert!(
+                        matches!(state.modal, Some(Modal::PackagePicker { .. })),
+                        "{screen:?}: package picker for {:?}",
+                        choice.kind
+                    );
+                } else if !fields.is_empty() {
+                    match &state.modal {
+                        Some(Modal::Form(form)) => {
+                            assert_eq!(form.kind, choice.kind, "{screen:?}");
+                            let keys: Vec<&str> =
+                                form.fields.iter().map(|field| field.key).collect();
+                            assert_eq!(keys, fields, "{screen:?} {:?}", choice.kind);
+                        }
+                        other => {
+                            panic!("{screen:?} {:?}: expected form, got {other:?}", choice.kind)
+                        }
+                    }
+                    assert!(effect.is_none());
+                } else if choice.kind.requires_confirm() {
+                    match &state.modal {
+                        Some(Modal::Confirm { .. }) => {}
+                        other => panic!(
+                            "{screen:?} {:?}: expected confirmation, got {other:?}",
+                            choice.kind
+                        ),
+                    }
+                    assert!(effect.is_none());
+                } else {
+                    assert!(
+                        effect.is_some(),
+                        "{screen:?} {:?}: expected direct effect (modal {:?})",
+                        choice.kind,
+                        state.modal
+                    );
+                    assert_eq!(state.modal, None);
+                }
+                if !seen.contains(&choice.kind) {
+                    seen.push(choice.kind);
+                }
+            }
+        }
+        for kind in crate::tui::actions::ALL_ACTION_KINDS {
+            assert!(seen.contains(&kind), "no palette reached {kind:?}");
+        }
+        assert_eq!(seen.len(), crate::tui::actions::ALL_ACTION_KINDS.len());
+    }
+
     #[test]
     fn screens_navigate_and_selection_clamps() {
         let mut state = TuiState::new(data());

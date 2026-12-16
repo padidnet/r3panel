@@ -2,7 +2,14 @@
 //!
 //! Each surface starts from an identical fresh state DB and executes the same
 //! high-value mutation sequence. Normalized SQLite rows, audit records, queue
-//! ids and selected presenter JSON must match.
+//! ids and selected presenter/read JSON must match.
+//!
+//! Normalization is intentionally narrow and documented in
+//! `docs/deployment.md`: fixture absolute roots become `<ROOT>`; timestamps,
+//! audit row id/ts/actor, random domain verification tokens/TXT values and
+//! password/secret hashes are ignored; audit rows compare action, target and
+//! detail because local CLI/TUI mutations have no authenticated API actor.
+//! Everything else is compared verbatim.
 
 use std::fs;
 use std::io::Write;

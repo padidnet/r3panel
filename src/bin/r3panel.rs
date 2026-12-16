@@ -108,29 +108,51 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     match rest[0].as_str() {
         "help" | "--help" | "-h" => {
+            only_json_options(&rest, 1, "usage: r3panel help")?;
             print!("{USAGE}");
             Ok(())
         }
         "version" | "--version" | "-V" => {
+            no_extra_args(&rest, 1, "usage: r3panel version")?;
             println!("r3panel {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        "init" => init(&config_path, json_flag(&rest)),
-        "doctor" => doctor(
-            &config_path,
-            json_flag(&rest),
-            rest.iter().any(|argument| argument == "--fix"),
-        ),
+        "init" => {
+            only_json_options(&rest, 1, "usage: r3panel init [--json]")?;
+            init(&config_path, json_flag(&rest))
+        }
+        "doctor" => {
+            for argument in rest.iter().skip(1) {
+                if !matches!(argument.as_str(), "--json" | "--fix") {
+                    return Err(format!(
+                        "unexpected argument `{argument}`; usage: r3panel doctor [--fix] [--json]"
+                    )
+                    .into());
+                }
+            }
+            doctor(
+                &config_path,
+                json_flag(&rest),
+                rest.iter().any(|argument| argument == "--fix"),
+            )
+        }
         "domain" => domain(&config_path, &rest[1..]),
         "user" => users::run(&config_path, &rest[1..]),
         "package" => package(&config_path, &rest[1..]),
         "status" | "audit" | "metrics" | "jobs" => sys::run(&config_path, &rest),
-        "tui" => r3panel::tui::run(&config_path),
+        "tui" => {
+            no_extra_args(&rest, 1, "usage: r3panel tui")?;
+            r3panel::tui::run(&config_path)
+        }
         "key" => key(&config_path, &rest[1..]),
         "database" => database(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
-        "serve" => r3panel::serve::serve(&config_path),
+        "serve" => {
+            no_extra_args(&rest, 1, "usage: r3panel serve")?;
+            r3panel::serve::serve(&config_path)
+        }
         "openapi" => {
+            no_extra_args(&rest, 1, "usage: r3panel openapi")?;
             print!("{}", r3panel::api::openapi_json());
             Ok(())
         }
@@ -154,6 +176,26 @@ fn split_config(args: Vec<String>) -> Result<(PathBuf, Vec<String>), Box<dyn Err
         }
     }
     Ok((config, rest))
+}
+
+fn no_extra_args<T: AsRef<str>>(
+    args: &[T],
+    used: usize,
+    usage: &str,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(extra) = args.get(used) {
+        return Err(format!("unexpected argument `{}`; {usage}", extra.as_ref()).into());
+    }
+    Ok(())
+}
+
+fn only_json_options(args: &[String], from: usize, usage: &str) -> Result<(), Box<dyn Error>> {
+    for argument in args.iter().skip(from) {
+        if argument != "--json" {
+            return Err(format!("unexpected argument `{argument}`; {usage}").into());
+        }
+    }
+    Ok(())
 }
 
 fn config_path_from_args(args: &[OsString]) -> PathBuf {
@@ -637,6 +679,7 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
+            no_extra_args(&args, 1, "usage: package list [--json]")?;
             let packages = control::list_packages(&store)?;
             if json {
                 print_json(json!(packages
@@ -738,6 +781,11 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("remove") => {
             let target = args.get(1).ok_or("package remove needs a name or id")?;
+            no_extra_args(
+                &args,
+                2,
+                "usage: package remove <name|id> [--json]",
+            )?;
             let id = resolve_package(&store, target)?;
             control::remove_package(&mut store, id, None, now()?)?;
             if json {
@@ -863,6 +911,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("verify") => {
             let host = args.get(1).ok_or("domain verify needs a host")?;
+            no_extra_args(&args, 2, "usage: domain verify <host> [--json]")?;
             let (host, user_id) =
                 control::verify_domain(&mut store, &config, host, None, now()?)?;
             if json {
@@ -874,6 +923,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("remove") => {
             let host = args.get(1).ok_or("domain remove needs a host")?;
+            no_extra_args(&args, 2, "usage: domain remove <host> [--json]")?;
             let (host, _) = control::delete_domain(&mut store, &config, host, None, now()?)?;
             if json {
                 print_json(json!({ "host": host, "removed": true }));
@@ -883,6 +933,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("list") => {
+            no_extra_args(&args, 1, "usage: domain list [--json]")?;
             let domains = store.domains()?;
             if json {
                 print_json(json!(domains.iter().map(present::domain).collect::<Vec<_>>()));
@@ -920,6 +971,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
             let id = resolve_user(&store, args.get(1).ok_or("key list needs a username or id")?)?;
+            no_extra_args(&args, 2, "usage: key list <user> [--json]")?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -961,6 +1013,7 @@ fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("remove") => {
             let id = resolve_user(&store, args.get(1).ok_or("key remove needs a username or id")?)?;
+            no_extra_args(&args, 3, "usage: key remove <user> <key-id> [--json]")?;
             let key_id: i64 = args
                 .get(2)
                 .ok_or("key remove needs a key id")?
@@ -991,6 +1044,7 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
             let id = resolve_user(&store, args.get(1).ok_or("database list needs a username or id")?)?;
+            no_extra_args(&args, 2, "usage: database list <user> [--json]")?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -1052,6 +1106,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("remove") => {
             let id = resolve_user(&store, args.get(1).ok_or("database remove needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: database remove <user> <db-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database remove needs a database id")?
@@ -1071,6 +1130,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("enable-password") | Some("disable-password") => {
             let enabled = args[0] == "enable-password";
             let id = resolve_user(&store, args.get(1).ok_or("database password option needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: database enable-password|disable-password <user> <db-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database password option needs a database id")?
@@ -1100,6 +1164,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("rotate") => {
             let id = resolve_user(&store, args.get(1).ok_or("database rotate needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: database rotate <user> <db-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database rotate needs a database id")?
@@ -1125,6 +1194,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("password") => {
             let id = resolve_user(&store, args.get(1).ok_or("database password needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: database password <user> <db-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database password needs a database id")?
@@ -1150,6 +1224,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("backups") => {
             let id = resolve_user(&store, args.get(1).ok_or("database backups needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: database backups <user> <db-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database backups needs a database id")?
@@ -1240,6 +1319,11 @@ fn database(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("backup-remove") => {
             let id = resolve_user(&store, args.get(1).ok_or("database backup-remove needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                4,
+                "usage: database backup-remove <user> <db-id> <backup-id> [--json]",
+            )?;
             let database_id: i64 = args
                 .get(2)
                 .ok_or("database backup-remove needs a database id")?
@@ -1279,6 +1363,7 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     match args.first().map(|arg| arg.as_str()) {
         Some("list") => {
             let id = resolve_user(&store, args.get(1).ok_or("cron list needs a username or id")?)?;
+            no_extra_args(&args, 2, "usage: cron list <user> [--json]")?;
             if store.user(id)?.is_none() {
                 return Err(format!("user {id} does not exist").into());
             }
@@ -1332,6 +1417,9 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     "--disabled" => {
                         enabled = false;
                         index += 1;
+                    }
+                    other if other.starts_with("--") => {
+                        return Err(format!("unknown cron add option `{other}`").into());
                     }
                     _ => break,
                 }
@@ -1487,6 +1575,11 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some("remove") => {
             let id = resolve_user(&store, args.get(1).ok_or("cron remove needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: cron remove <user> <job-id> [--json]",
+            )?;
             let job_id: i64 = args
                 .get(2)
                 .ok_or("cron remove needs a job id")?
@@ -1505,6 +1598,11 @@ fn cron(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         Some(action @ ("enable" | "disable")) => {
             let id = resolve_user(&store, args.get(1).ok_or("cron action needs a username or id")?)?;
+            no_extra_args(
+                &args,
+                3,
+                "usage: cron enable|disable <user> <job-id> [--json]",
+            )?;
             let job_id: i64 = args
                 .get(2)
                 .ok_or("cron action needs a job id")?

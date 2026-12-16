@@ -90,6 +90,7 @@ domain_reverify_grace_hours = 24
 nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
 bandwidth_policy = notify
 bandwidth_warn_percent = 80
+bandwidth_retention_months = 12
 ```
 
 You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
@@ -857,10 +858,34 @@ new UTC month clears the marker on the next helper run with a
 `bandwidth.cleared` audit event. `none` does not count new log lines, advances the
 cursor, and clears stale flags/markers. Limit `0` is unlimited and never gates.
 
-The helper is the only process reading the root-owned nginx log, and the panel
-only reads SQLite. Standard nginx log rotation may discard a short tail between
-the last helper tick and rotation; keep log retention/rotation aligned with the
-hourly helper timer or disable rotation of this file if exact billing matters.
+`bandwidth_retention_months` (default 12, range 0–120) controls pruning of
+`bandwidth_usage` rows older than the retained UTC months on each helper run;
+`0` keeps all months. `bandwidth_user_state` holds only the current warning and
+gate state per user.
+
+Documented bandwidth product decisions:
+
+- **`notify` remains the default policy** because it is non-disruptive: it
+  records warnings and exposes usage without taking a customer's site offline.
+  Operators opt into `http_limit` when they want an automatic 503 gate; changing
+  the default later would be a deliberate behaviour change, not an implicit
+  upgrade.
+- **Warnings have no outbound delivery.** The product has no mail sender; a
+  warning is the `bandwidth.warning` audit row plus API/CLI/TUI visibility.
+  External alerting can consume the audit or bandwidth endpoints.
+- **`/files/` remains available under `http_limit`.** The gate covers hosted
+  site HTTP/HTTPS locations only; the authenticated file-manager/WebDAV path
+  stays reachable for owner recovery and file administration, like SFTP.
+- **Accounting is best-effort, not billing-grade.** The helper is the only
+  process reading the root-owned nginx log, and the panel only reads SQLite. It
+  runs from the hourly timer (plus boot/reconcile), advances only over complete
+  lines and resets on truncation or rotation. Standard nginx log rotation may
+  discard a short tail between the last helper tick and rotation; operators who
+  need exact accounting should disable rotation for this dedicated log or run
+  the helper before rotating it, and can lower the timer interval.
+- **Per-package policy overrides and Mbps speed shaping are deferred.** Policies
+  stay global in `r3panel.conf`, and `bandwidth_mb` is a monthly transfer
+  allowance rather than a traffic-shaping rate.
 
 ## 16. Terminal UI and system reads
 
@@ -882,12 +907,29 @@ CLI/API path. User shortcuts `s` start, `x` stop and `p` package picker remain.
 Parity is enforced by audit tests rather than a runtime contract framework:
 the root `src/parity.rs` audit measures CLI/TUI mutation coverage against the
 generated OpenAPI parameters, checks required/type/enum/boolean validation,
-API handler allowed fields, nginx/config/schema consistency and intentional
-read/API-only classification. `tests/cli_parity.rs` drives the real CLI binary
-across every command family, and `tests/behavioral_parity.rs` executes the same
-mutation flow through API, CLI and TUI and compares normalized SQLite rows,
-audit records, queue ids and presenter JSON. Run the focused summary with
+API handler allowed fields (including the login and password-change body
+endpoints), nginx/config/schema consistency and intentional read/API-only
+classification. The API suite probes unknown, required and every documented
+optional field from the generated schemas, including nullable fields. TUI tests
+open every screen's palette by key and verify every one of the 32 action kinds
+is reachable. `tests/cli_parity.rs` drives the real CLI binary across every
+command family and rejects unknown options/unexpected arguments on read/list
+commands. `tests/behavioral_parity.rs` executes the same mutation flow through
+API, CLI and TUI and compares normalized SQLite rows, audit records, queue ids
+and presenter/read JSON. Run the focused summary with
 `cargo test parity -- --nocapture`.
+
+Golden-state parity normalization rules are deliberately narrow: fixture
+absolute roots are replaced with `<ROOT>`; timestamps (`created_at`,
+`updated_at`, `completed_at`, `verified_at`, `checked_at`, `failed_at`,
+`password_rotated_at`) and audit row `id`/timestamp/actor are ignored;
+generated random domain verification tokens/TXT values and password/secret
+hashes are not compared; CLI/TUI local mutations have no authenticated panel
+actor while API mutations record the root actor, so audit rows compare action,
+target and detail. Everything else (both SQLite rows and presenter/read JSON)
+is compared verbatim. No web UI exists yet; when one is added, its action/form
+metadata must be included in the same root parity audit instead of creating a
+separate contract layer.
 
 Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `Up`/`Down` or
 `j`/`k` select, `a` actions, `r` reloads, `?` shows help and `q` quits. In a
