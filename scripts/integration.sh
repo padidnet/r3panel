@@ -140,6 +140,12 @@ api() {
     fi
 }
 
+# Root-only system reads use the root session opened for rename maintenance.
+root_api() {
+    curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $ROOT_COOKIE" -H "X-CSRF-Token: $ROOT_CSRF" \
+        -X "$1" "https://127.0.0.1:8443$2"
+}
+
 api POST "/v1/users/$SHOP_ID/domains" \
     '{"host":"'"$SITE_HOST"'","web_path":"sites/shop","php":"8.2"}' > /tmp/domain.json
 api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
@@ -361,6 +367,9 @@ chown store:store /home/store/sites/shop/bandwidth.bin
 chmod 0644 /home/store/sites/shop/bandwidth.bin
 r3panel --config "$CONFIG" package update starter --bandwidth-mb 1 --json >/tmp/bw-package.json
 jq -e '.bandwidth_mb == 1' /tmp/bw-package.json >/dev/null
+# Package update enqueues a reconcile; wait for it to restore readiness before
+# generating the measured traffic, then run the helper to tally that traffic.
+run_helper
 curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/bandwidth.bin -o /dev/null
 run_helper
 api GET "/v1/users/$SHOP_ID/bandwidth" >/tmp/bw-api.json
@@ -381,17 +390,19 @@ jq -e '.limit_mb == 100 and .limited == false' /tmp/bw-api-raised.json >/dev/nul
 r3panel --config "$CONFIG" status --json >/tmp/status.json
 jq -e '.schema_version == 15 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
-jq -e 'length > 0 and length <= 5 and any(.[]; .action == "package.create")' /tmp/audit.json >/dev/null
+jq -e 'length == 5' /tmp/audit.json >/dev/null
+r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
+jq -e 'length > 0 and length <= 100 and any(.[]; .action == "package.create")' /tmp/audit-all.json >/dev/null
 r3panel --config "$CONFIG" metrics --json >/tmp/metrics.json
 jq -e '.window_seconds == 900 and .username.limit == 10 and .ip.limit == 30' /tmp/metrics.json >/dev/null
 r3panel --config "$CONFIG" metrics | grep -q 'r3panel_login_throttle_window_seconds 900'
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
-api GET /v1/status >/tmp/status-api.json
+root_api GET /v1/status >/tmp/status-api.json
 jq -e '.schema_version == 15 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
-api GET /v1/audit/5 >/tmp/audit-api.json
+root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
-api GET /v1/jobs >/tmp/jobs-api.json
+root_api GET /v1/jobs >/tmp/jobs-api.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs-api.json >/dev/null
 if r3panel --config "$CONFIG" tui </dev/null >/tmp/tui.out 2>/tmp/tui.err; then
     echo "tui unexpectedly ran without an interactive terminal" >&2
