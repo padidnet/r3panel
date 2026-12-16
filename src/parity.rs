@@ -822,6 +822,9 @@ const API_ONLY_OPERATIONS: &[(&str, &str)] = &[
     ),
     ("adminerAuthorize", "internal nginx auth_request"),
     ("filesAuthorize", "internal nginx auth_request"),
+    ("listApiTokens", "session-auth token management endpoint"),
+    ("createApiToken", "session-auth token management endpoint"),
+    ("revokeApiToken", "session-auth token management endpoint"),
 ];
 
 /// Read operation -> (CLI command surface, TUI screen/detail surface).
@@ -956,6 +959,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         include_str!("api/user_handlers.rs"),
         include_str!("api/users.rs"),
         include_str!("api/package_handlers.rs"),
+        include_str!("api/token_handlers.rs"),
     ] {
         actual.extend(extract_only_sets(source));
     }
@@ -976,7 +980,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 19);
+    assert_eq!(expected.len(), 20);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {

@@ -559,7 +559,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(15));
+    assert_eq!(status["schema_version"], json!(16));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture
@@ -650,6 +650,9 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         vec!["init", "--unknown-option"],
         vec!["doctor", "--unknown-option"],
         vec!["tui", "extra"],
+        vec!["token", "list", "carol", "extra"],
+        vec!["token", "add", "carol", "--unknown-option", "x"],
+        vec!["token", "revoke", "carol", "1", "extra"],
     ] {
         fixture.rejects(&args, None);
     }
@@ -657,6 +660,47 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         &["user", "password", "carol", "extra"],
         Some("carol new correct horse battery\n"),
     );
+
+    // Scoped API token lifecycle via the root CLI (secret shown once).
+    let token = fixture.json(
+        &[
+            "token",
+            "add",
+            "carol",
+            "--name",
+            "ci",
+            "--scope",
+            "files:read,files:write",
+            "--expires-at",
+            "4102444800",
+            "--json",
+        ],
+        None,
+    );
+    let token_id = token["id"].as_i64().unwrap();
+    let secret = token["token"].as_str().unwrap();
+    assert!(secret.starts_with("r3t_"));
+    assert_eq!(secret.len(), 68);
+    assert_eq!(token["name"], json!("ci"));
+    assert_eq!(token["scopes"], json!(["files:read", "files:write"]));
+    assert_eq!(token["expires_at"], json!(4_102_444_800i64));
+    let tokens = fixture.json(&["token", "list", "carol", "--json"], None);
+    assert_eq!(tokens.as_array().unwrap().len(), 1);
+    assert!(tokens[0].get("token").is_none());
+    fixture.json(
+        &["token", "revoke", "carol", &token_id.to_string(), "--json"],
+        None,
+    );
+    assert!(fixture
+        .json(&["token", "list", "carol", "--json"], None)
+        .as_array()
+        .unwrap()
+        .is_empty());
+    fixture.rejects(
+        &["token", "add", "carol", "--name", "bad", "--scope", "root"],
+        None,
+    );
+    fixture.rejects(&["token", "add", "carol", "--name", "bad"], None);
 
     // Final cleanup of the main user/package keeps the fixture predictable.
     fixture.json(&["user", "package", "carol", "none", "--json"], None);

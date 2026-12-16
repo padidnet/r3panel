@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use super::routes::{self, AuthKind, Handler, Route, Schema};
 
 const COMPONENTS: &str = include_str!("openapi_components.json");
-const DESCRIPTION: &str = "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; mutations also require the per-session `X-CSRF-Token`. File and Adminer auth_request endpoints also accept HTTP Basic panel credentials for WebDAV/browser clients. Login failures are throttled per username and source address.";
+const DESCRIPTION: &str = "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; session mutations also require the per-session `X-CSRF-Token`. Scoped API tokens (`r3t_...`) authenticate JSON requests with `Authorization: Bearer <token>` (no CSRF) and authorize `/files/` and Adminer only through `/v1/files/authorize` / `/v1/adminer/authorize`; file/WebDAV clients may send HTTP Basic `username:<token>`. Login failures are throttled per username and source address.";
 
 /// Cached generated OpenAPI 3.0 JSON document (pretty-printed, trailing newline).
 pub(crate) fn document() -> &'static str {
@@ -48,7 +48,7 @@ fn build() -> String {
             "description": DESCRIPTION,
             "license": {"name": "MIT OR Apache-2.0"}
         },
-        "x-r3panel-schema-version": 15,
+        "x-r3panel-schema-version": 16,
         "servers": [
             {
                 "url": "https://panel.example.com",
@@ -84,6 +84,7 @@ fn parameter_component(name: &str) -> &'static str {
         "backup_id" => "BackupId",
         "job_id" => "CronJobId",
         "package_id" => "PackageId",
+        "token_id" => "TokenId",
         "limit" => "AuditLimit",
         _ => "Unknown",
     }
@@ -112,18 +113,37 @@ fn operation(route: &Route) -> Value {
         "summary".to_string(),
         Value::String(route.summary.to_string()),
     );
-    if route.csrf {
-        operation.insert(
-            "security".to_string(),
-            json!([{"cookieAuth": [], "csrfToken": []}]),
-        );
-    } else if route.auth == AuthKind::BasicOrSession {
-        operation.insert(
-            "security".to_string(),
-            json!([{"cookieAuth": []}, {"basicAuth": []}]),
-        );
-    } else if route.auth == AuthKind::Public {
-        operation.insert("security".to_string(), json!([]));
+    match (route.auth, route.csrf) {
+        (AuthKind::Public, _) => {
+            operation.insert("security".to_string(), json!([]));
+        }
+        (AuthKind::Session, true) => {
+            operation.insert(
+                "security".to_string(),
+                json!([{"cookieAuth": [], "csrfToken": []}]),
+            );
+        }
+        (AuthKind::Session, false) => {
+            operation.insert("security".to_string(), json!([{"cookieAuth": []}]));
+        }
+        (AuthKind::SessionOrToken, true) => {
+            operation.insert(
+                "security".to_string(),
+                json!([{"cookieAuth": [], "csrfToken": []}, {"bearerAuth": []}]),
+            );
+        }
+        (AuthKind::SessionOrToken, false) => {
+            operation.insert(
+                "security".to_string(),
+                json!([{"cookieAuth": []}, {"bearerAuth": []}]),
+            );
+        }
+        (AuthKind::BasicOrSession, _) => {
+            operation.insert(
+                "security".to_string(),
+                json!([{"cookieAuth": []}, {"basicAuth": []}, {"bearerAuth": []}]),
+            );
+        }
     }
     if let Some(request) = route.request {
         operation.insert(

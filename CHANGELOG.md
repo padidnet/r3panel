@@ -3,6 +3,38 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.4.0 — 2026-12-16
+
+### Added
+
+- Scoped API tokens for third-party automation (schema v16, `api_tokens`):
+  per-user `r3t_...` secrets shown once, stored only as SHA-256 hashes, with
+  labels, optional expiry, last-used metadata, immediate revocation and audit
+  events (`token.create`/`token.revoke`).
+- Explicit capability scopes: `files:read`/`files:write`,
+  `account:read`/`account:write`, and `admin:read`/`admin:write`; normal
+  account root/self authorization still applies in addition.
+- Token management API under `POST/GET /v1/auth/tokens` and
+  `DELETE /v1/auth/tokens/<id>` (password session + CSRF only), plus local
+  root CLI `r3panel token list|add|revoke`.
+- JSON API token auth via `Authorization: Bearer` (or Basic
+  `username:<token>`), with CSRF skipped only for token-authenticated requests;
+  tokens cannot manage tokens, log out sessions or change passwords.
+- Dufs HTTP API/WebDAV automation auth through the existing nginx
+  `auth_request`: `files:read` allows GET/HEAD/OPTIONS/PROPFIND and
+  `files:write` allows mutating methods; WebDAV clients can use Basic
+  `username:<token>` and curl/API clients can use Bearer. nginx forwards the
+  original method via `X-Original-Method`, and scoped tokens are still checked
+  against ownership before credentials are stripped before Dufs.
+- OpenAPI schemas/security for token routes, `bearerAuth`, `TokenId`, and
+  expanded token-auth documentation.
+
+### Documentation
+
+- Documented cPanel-style separation from session/password auth, minimal scope
+  model, Dufs/WebDAV token usage, schema v16, security invariants and audit
+  evidence.
+
 ## v0.3.2 — 2026-12-16
 
 ### Fixed

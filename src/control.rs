@@ -9,7 +9,7 @@ use std::io;
 
 use crate::{
     accounts, auth, config, cron, databases, domains, hosting, keys, os_password, packages, queue,
-    quota, secrets, store, token,
+    quota, secrets, store, token, tokens,
 };
 
 /// User lifecycle operation.
@@ -98,6 +98,10 @@ pub enum ControlError {
     PackageLimit(String),
     /// A role value was not `root` or `user`.
     InvalidRole(String),
+    /// API token validation failed.
+    Token(tokens::TokenError),
+    /// No such API token for this user.
+    MissingToken(i64),
 }
 
 impl fmt::Display for ControlError {
@@ -131,6 +135,8 @@ impl fmt::Display for ControlError {
             Self::MissingPackage(id) => write!(f, "package {id} does not exist"),
             Self::PackageLimit(message) => write!(f, "{message}"),
             Self::InvalidRole(message) => write!(f, "{message}"),
+            Self::Token(error) => write!(f, "{error}"),
+            Self::MissingToken(id) => write!(f, "API token {id} does not exist"),
         }
     }
 }
@@ -206,6 +212,12 @@ impl From<os_password::OsPasswordError> for ControlError {
 impl From<packages::PackageError> for ControlError {
     fn from(error: packages::PackageError) -> Self {
         Self::Package(error)
+    }
+}
+
+impl From<tokens::TokenError> for ControlError {
+    fn from(error: tokens::TokenError) -> Self {
+        Self::Token(error)
     }
 }
 
@@ -1423,6 +1435,104 @@ pub fn remove_cron_job(
         user_id,
         "cron.remove",
         &job_id.to_string(),
+        now,
+    )?;
+    Ok(())
+}
+
+/// A newly created API token: metadata plus the one-time plaintext secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedApiToken {
+    /// Plaintext `r3t_...` secret, shown once and never stored.
+    pub token: String,
+    /// Stored metadata row.
+    pub record: store::ApiToken,
+}
+
+/// Create a scoped API token for a panel user and audit its metadata.
+pub fn create_api_token(
+    store: &mut store::Store,
+    user_id: i64,
+    name: &str,
+    scopes: &[String],
+    expires_at: Option<i64>,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<CreatedApiToken, ControlError> {
+    hosting::validate_id(user_id)?;
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    if store.api_tokens(user_id)?.len() >= tokens::MAX_TOKENS_PER_USER {
+        return Err(tokens::TokenError::Limit.into());
+    }
+    let name = tokens::validate_name(name)?;
+    let scopes = tokens::normalize_scopes(scopes)?;
+    if expires_at.is_some_and(|expires_at| expires_at <= now) {
+        return Err(tokens::TokenError::Expiry.into());
+    }
+    let secret = tokens::new_token().map_err(ControlError::Crypto)?;
+    let token_hash = tokens::hash(&secret);
+    let record = store.add_api_token(
+        user_id,
+        &name,
+        &token_hash,
+        &tokens::scopes_to_string(&scopes),
+        expires_at,
+        now,
+    )?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "token.create",
+        &format!("{} {} [{}]", record.id, record.name, scopes.join(",")),
+        now,
+    )?;
+    Ok(CreatedApiToken {
+        token: secret,
+        record,
+    })
+}
+
+/// List API token metadata for one user.
+pub fn list_api_tokens(
+    store: &store::Store,
+    user_id: i64,
+) -> Result<Vec<store::ApiToken>, ControlError> {
+    hosting::validate_id(user_id)?;
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    Ok(store.api_tokens(user_id)?)
+}
+
+/// Revoke one API token and audit the revocation (never the secret).
+pub fn revoke_api_token(
+    store: &mut store::Store,
+    user_id: i64,
+    token_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    hosting::validate_id(user_id)?;
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    let token = store
+        .api_tokens(user_id)?
+        .into_iter()
+        .find(|token| token.id == token_id)
+        .ok_or(ControlError::MissingToken(token_id))?;
+    if !store.revoke_api_token(user_id, token_id)? {
+        return Err(ControlError::MissingToken(token_id));
+    }
+    audit(
+        store,
+        actor,
+        user_id,
+        "token.revoke",
+        &format!("{} {}", token.id, token.name),
         now,
     )?;
     Ok(())

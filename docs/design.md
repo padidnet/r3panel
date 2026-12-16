@@ -27,7 +27,8 @@ server; there is no notion of a zone, region or cluster in the core.
 - Mail, FTP, resellers, package hierarchies, one-click installers.
 - Multi-server orchestration.
 - Git-based deployment in v1.
-- A public file API.
+- An unauthenticated public file API. (Scoped API tokens can authorize the
+  existing panel-gated Dufs/WebDAV route; Dufs has no separate token store.)
 - Non-PHP runtimes.
 
 ## Components
@@ -562,7 +563,9 @@ if the filesystem cannot enforce them. Rejected: `du` loops (slow, racy).
 ## ADR-010 — No public file API
 
 Operator file operations travel over the unix socket; users serve their own
-files. Rejected: an HTTP file API with hand-rolled authorization.
+files. Rejected: an anonymous HTTP file API with hand-rolled authorization
+(scoped API tokens later authorize the existing panel-gated Dufs/WebDAV route;
+Dufs still has no independent token database).
 
 ## ADR-011 — One configuration file, unknown keys are errors
 
@@ -692,7 +695,12 @@ the unix socket at `/v1` with `{code, message}` errors and an idempotency key
 on provisioning. `r3panel serve` runs the API; the CLI works offline for
 break-glass. Implemented in `auth.rs`, `accounts.rs` and `api.rs`; sessions
 carry an idle and an absolute deadline, and login failures are throttled.
-Rejected: JWT (revocation problems), localhost TCP, separate daemons per feature.
+Scoped API tokens are separate hashed credentials for automation: explicit
+capability scopes, optional expiry, last-used timestamp, immediate revocation,
+management only from a password session or local root CLI, and no CSRF for
+Bearer-token JSON mutations. Rejected: JWT (revocation problems), localhost
+TCP, separate daemons per feature, implicit full-account tokens, and per-user
+Dufs `--auth` copies.
 
 ## ADR-028 — Reserved OS usernames (superseded in v11)
 
@@ -839,8 +847,10 @@ always-on `r3panel-dufs@<username>.service` (user uid/gid, private
 root-owned runtime directory (public `/run/r3panel/<username>/files.sock`, root:
 `r3panel-web`, `0660`, bridged by a socket-activated `systemd-socket-proxyd`
 service). nginx calls `/v1/files/authorize`, which accepts the panel session
-cookie or HTTP Basic panel credentials, applies the shared login throttle,
-checks user assignment, and strips credentials before Dufs. `stop`/`stopped`
+cookie, HTTP Basic panel credentials, or a scoped API token (method-aware
+`files:read`/`files:write`), applies the shared login throttle to password
+attempts, checks ownership/scopes, and strips credentials before Dufs.
+`stop`/`stopped`
 leaves file access available (matching SFTP); a future distinct `suspended`
 state can block files and database access. Rejected: Dufs `--auth` secrets
 (duplicated credential store), binding Dufs directly in a user-writable
@@ -1049,3 +1059,26 @@ usage ledger (tamperable, no transactional cursor), storing only byte totals
 without warning/limit edges (audit spam or repeated markers), unbounded
 per-month growth, and real-time per-request counters (no nginx Lua/module
 dependency).
+
+## ADR-056 — Scoped API tokens and Dufs/WebDAV automation
+
+API tokens are per-panel-user credentials (`api_tokens`, schema v16) separate
+from passwords and session cookies. Only a SHA-256 hash of each 256-bit
+`r3t_...` secret is stored; the plaintext is returned once at creation. Tokens
+carry explicit scopes (`files:read`, `files:write`, `account:read`,
+`account:write`, `admin:read`, `admin:write`), optional expiry and last-used
+metadata. The real account root/self authorization is always enforced in
+addition to scopes. JSON API authentication uses `Authorization: Bearer` (or
+Basic `username:<token>`), skips CSRF for token-authenticated requests, and
+keeps token listing/creation/revocation, logout and password changes
+session-only so a leaked token cannot mint more tokens. Expired, revoked,
+disabled-owner tokens fail closed with `401`; missing scopes fail `403`.
+Dufs has an HTTP API and WebDAV but no panel-specific token store, so the
+existing `/files/<username>/` route stays nginx `auth_request`-gated: nginx
+forwards the original method and `Authorization`, the panel checks token scope
+(`files:read` for GET/HEAD/OPTIONS/PROPFIND, `files:write` otherwise) and
+ownership, then strips credentials before Dufs. Rejected: a second credential
+store inside Dufs, anonymous file API, full-access-only tokens (cPanel account
+tokens are account-scoped/full-access and WHM adds ACLs; the scoped model is
+minimal for third-party automation), JWT/stateless tokens (revocation and scope
+drift), and allowing tokens to manage tokens or passwords.

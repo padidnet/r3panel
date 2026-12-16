@@ -118,6 +118,26 @@ pub fn bandwidth(view: &crate::system::UserBandwidthView) -> Value {
     })
 }
 
+/// One scoped API token (metadata only; never includes the secret/hash).
+pub fn api_token(token: &store::ApiToken) -> Value {
+    json!({
+        "id": token.id,
+        "user_id": token.user_id,
+        "name": token.name,
+        "scopes": token.scopes,
+        "created_at": token.created_at,
+        "expires_at": token.expires_at,
+        "last_used_at": token.last_used_at,
+    })
+}
+
+/// Newly created API token metadata plus the one-time plaintext secret.
+pub fn api_token_created(created: &crate::control::CreatedApiToken) -> Value {
+    let mut value = api_token(&created.record);
+    value["token"] = json!(created.token);
+    value
+}
+
 /// One audit record.
 pub fn audit_entry(entry: &store::AuditEntry) -> Value {
     json!({

@@ -32,7 +32,8 @@ const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
 const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
 const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
 const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
+const SCHEMA_VERSION: i64 = 16;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +214,25 @@ pub struct BandwidthRecord {
     pub warned_period: Option<String>,
 }
 
+/// One scoped API token (metadata only; the secret is never stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiToken {
+    /// Immutable token row id.
+    pub id: i64,
+    /// Owning panel user.
+    pub user_id: i64,
+    /// Human label unique per user.
+    pub name: String,
+    /// Canonical capability scopes.
+    pub scopes: Vec<String>,
+    /// When the token was created.
+    pub created_at: i64,
+    /// Optional expiry timestamp.
+    pub expires_at: Option<i64>,
+    /// Last successful use timestamp.
+    pub last_used_at: Option<i64>,
+}
+
 /// One immutable audit record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
@@ -301,6 +321,8 @@ pub enum StoreError {
     DuplicatePackageName(String),
     /// The package is assigned to users and cannot be deleted.
     PackageInUse(i64),
+    /// The API token name is already used by this user.
+    DuplicateTokenName(String),
 }
 
 impl fmt::Display for StoreError {
@@ -330,6 +352,9 @@ impl fmt::Display for StoreError {
                 write!(f, "store: package `{name}` already exists")
             }
             Self::PackageInUse(id) => write!(f, "store: package {id} is assigned to users"),
+            Self::DuplicateTokenName(name) => {
+                write!(f, "store: API token `{name}` already exists")
+            }
         }
     }
 }
@@ -373,6 +398,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V13)?;
             self.conn.execute_batch(SCHEMA_V14)?;
             self.conn.execute_batch(SCHEMA_V15)?;
+            self.conn.execute_batch(SCHEMA_V16)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -429,6 +455,10 @@ impl Store {
         }
         if version == 14 {
             self.conn.execute_batch(SCHEMA_V15)?;
+            version = 15;
+        }
+        if version == 15 {
+            self.conn.execute_batch(SCHEMA_V16)?;
         }
         self.schema_version()
     }
@@ -1496,6 +1526,91 @@ impl Store {
         Ok(())
     }
 
+    /// List API token metadata for one user, oldest first.
+    pub fn api_tokens(&self, user_id: i64) -> Result<Vec<ApiToken>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at
+               FROM api_tokens WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_api_token)?;
+        let mut tokens = Vec::new();
+        for row in rows {
+            tokens.push(row?);
+        }
+        Ok(tokens)
+    }
+
+    /// Look up an API token by its secret hash.
+    pub fn api_token_by_hash(&self, token_hash: &[u8]) -> Result<Option<ApiToken>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at
+                   FROM api_tokens WHERE token_hash = ?1",
+                params![token_hash],
+                row_to_api_token,
+            )
+            .optional()?)
+    }
+
+    /// Insert a new API token row (hash only) and return its metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_api_token(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        token_hash: &[u8],
+        scopes: &str,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> Result<ApiToken, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO api_tokens
+                 (user_id, name, token_hash, scopes, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user_id, name, token_hash, scopes, now, expires_at],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateTokenName(name.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        Ok(ApiToken {
+            id,
+            user_id,
+            name: name.to_string(),
+            scopes: crate::tokens::parse_scopes(scopes),
+            created_at: now,
+            expires_at,
+            last_used_at: None,
+        })
+    }
+
+    /// Delete an API token owned by the user.
+    pub fn revoke_api_token(&mut self, user_id: i64, token_id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+            params![token_id, user_id],
+        )? == 1)
+    }
+
+    /// Record successful token use.
+    pub fn touch_api_token(&mut self, token_id: i64, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
+            params![token_id, now],
+        )?;
+        Ok(())
+    }
+
     /// Write a consistent SQLite snapshot of panel state to `path`.
     pub fn snapshot_to(&self, path: &Path) -> Result<(), StoreError> {
         let escaped = path
@@ -1977,6 +2092,19 @@ fn row_to_rename_job(row: &Row<'_>) -> rusqlite::Result<RenameJob> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         completed_at: row.get(10)?,
+    })
+}
+
+fn row_to_api_token(row: &Row<'_>) -> rusqlite::Result<ApiToken> {
+    let scopes: String = row.get(3)?;
+    Ok(ApiToken {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        scopes: crate::tokens::parse_scopes(&scopes),
+        created_at: row.get(4)?,
+        expires_at: row.get(5)?,
+        last_used_at: row.get(6)?,
     })
 }
 

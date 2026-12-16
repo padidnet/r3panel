@@ -504,7 +504,8 @@ curl -c cookies -H 'Content-Type: application/json' \
 # response: {"user":{...},"csrf":"…"}
 ```
 
-Send the session cookie on every request and the CSRF token on mutations:
+Send the session cookie on every request and the CSRF token on session
+mutations:
 
 ```sh
 curl -b cookies \
@@ -513,6 +514,60 @@ curl -b cookies \
   -H 'Idempotency-Key: create-shop-1' \
   -d '{"username":"shop","password":"…","php":"8.2","quota_mb":2048}' \
   https://panel.example.com/v1/users
+```
+
+### Scoped API tokens
+
+API tokens are separate from panel passwords and session cookies, intended for
+third-party automation. Each token belongs to one panel user, has a label, an
+optional expiry timestamp, and one or more explicit capability scopes. Only its
+SHA-256 hash is stored; the `r3t_...` secret is returned once at creation.
+Actions performed through a token are audited as the owning user. The account's
+normal root/self authorization still applies in addition to the token scopes.
+
+Create, list, or revoke tokens with a password session (`POST` requires CSRF)
+or locally as root with the CLI:
+
+```sh
+curl -b cookies -H 'Content-Type: application/json' -H 'X-CSRF-Token: …' \
+  -d '{"name":"deploy","scopes":["files:read","files:write"]}' \
+  https://panel.example.com/v1/auth/tokens
+
+r3panel token add shop --name deploy --scope files:read --scope files:write
+r3panel token list shop
+r3panel token revoke shop 1
+```
+
+Token management endpoints (`/v1/auth/tokens*`), logout and password changes
+require a password session; a token cannot mint, list or revoke tokens. Token
+authentication on the JSON API uses `Authorization: Bearer r3t_...` without a
+CSRF token; `Authorization: Basic base64(username:r3t_...)` is also accepted.
+Token creation/revocation are audited without logging the secret.
+
+| Scope | Allows |
+|---|---|
+| `files:read` | Dufs/WebDAV read methods (`GET`, `HEAD`, `OPTIONS`, `PROPFIND`) through `/files/<username>/` |
+| `files:write` | Dufs/WebDAV mutating methods (`PUT`, `PATCH`, `DELETE`, `MKCOL`, `MOVE`, `COPY`, ...) |
+| `account:read` | Self-scoped JSON reads: `me`, user/limits/bandwidth and keys/databases/cron/domains/backups lists |
+| `account:write` | Self-scoped JSON mutations: resources/lifecycle actions; database password reveal/rotate and Adminer auth require this scope |
+| `admin:read` | Root-only read endpoints (`status`, `audit`, `jobs`, `metrics`, user/package lists) |
+| `admin:write` | Root-only mutations (user create/update/rename/package/limits, package CRUD) |
+
+Expired, disabled-owner and revoked tokens fail with `401`; a token missing the
+required scope fails with `403`. A root-owned token inherits root checks within
+its assigned scopes. Dufs itself has no separate token store: its HTTP
+API/WebDAV route is authorized by nginx `auth_request` using the panel token,
+with the original HTTP method checked for `files:read`/`files:write`.
+
+```sh
+# JSON API with Bearer token
+curl -H 'Authorization: Bearer r3t_…' \
+  https://panel.example.com/v1/users/30000/bandwidth
+
+# Dufs HTTP API/WebDAV with Basic username:<token> (curl PUT/GET/delete, rclone, ...)
+curl -u 'shop:r3t_…' -T ./index.html \
+  https://panel.example.com/files/shop/public_html/index.html
+curl -u 'shop:r3t_…' https://panel.example.com/files/shop/public_html/index.html
 ```
 
 Endpoints:
@@ -535,6 +590,9 @@ Endpoints:
 | `POST` | `/v1/auth/logout` | CSRF required |
 | `GET` | `/v1/auth/me` | current user and CSRF token |
 | `POST` | `/v1/auth/password` | `{current_password,new_password}`; keeps this session, revokes the rest |
+| `GET` | `/v1/auth/tokens` | session auth; list own API token metadata (never secrets/hashes) |
+| `POST` | `/v1/auth/tokens` | session auth + CSRF; `{name,scopes,expires_at?}`; returns the `r3t_...` secret once |
+| `DELETE` | `/v1/auth/tokens/<token-id>` | session auth + CSRF; revoke one own API token |
 | `GET` | `/v1/users` | root; list hosting users |
 | `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?}`; `Idempotency-Key` required |
 | `GET` | `/v1/users/<id>` | root or self |
@@ -549,8 +607,8 @@ Endpoints:
 | `GET`/`POST` | `/v1/users/<id>/domains` | root or self; list/bind `{host,web_path?}` |
 | `GET`/`DELETE` | `/v1/users/<id>/domains/<host>` | root or self |
 | `POST` | `/v1/users/<id>/domains/<host>/verify` | root or self; queue DNS verification |
-| `GET` | `/v1/files/authorize` | internal nginx `auth_request`; cookie or Basic |
-| `GET` | `/v1/adminer/authorize` | internal nginx `auth_request`; cookie or Basic |
+| `GET` | `/v1/files/authorize` | internal nginx `auth_request`; cookie, Basic password, or scoped API token (method-aware `files:read`/`files:write`) |
+| `GET` | `/v1/adminer/authorize` | internal nginx `auth_request`; cookie, Basic password, or token with `account:write` |
 
 `GET /v1/metrics` returns identity-free counters for the active window:
 
@@ -587,14 +645,15 @@ scrape_configs:
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures) and per source address (thirty failures) in
 fifteen-minute windows stored in SQLite, so they survive restarts; the same
-throttle applies to Basic auth on the file/Adminer authorization endpoints.
-IPv4 clients are keyed per address and IPv6 clients by their /64 prefix; the
-source address is nginx's `X-Real-IP`. Sessions use a 12-hour idle and seven-day
-absolute limit, at most five per user. Passwords are argon2id; session tokens
-are stored hashed. The OpenAPI document is generated from the Rust route table,
+throttle applies to Basic password auth on the file/Adminer authorization
+endpoints. IPv4 clients are keyed per address and IPv6 clients by their /64
+prefix; the source address is nginx's `X-Real-IP`. Sessions use a 12-hour idle
+and seven-day absolute limit, at most five per user. Passwords are argon2id;
+session tokens and API tokens are stored hashed (API token secrets are 256-bit
+random values). The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v15).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v16).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -607,8 +666,9 @@ metadata. Schema v13 adds admin-only rename maintenance jobs with backups and
 rollback. Schema v14 adds flat hosting packages, a nullable `users.package_id`
 and nullable `user_overrides`; effective quota/inode/PHP values stay on the
 user row for helper compatibility. Schema v15 adds monthly bandwidth usage,
-per-user warning/limit state and the helper's nginx log cursor. Upgrading older
-RC data requires recreating/migrating accounts.
+per-user warning/limit state and the helper's nginx log cursor. Schema v16 adds
+hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
+metadata. Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -751,11 +811,16 @@ https://panel.example.com/files/<id>/
 
 The browser uses the panel session cookie. WebDAV clients use the same panel
 username and password with HTTP Basic auth against
-`https://panel.example.com/files/<username>/`; nginx calls
-`/v1/files/authorize`, which accepts either cookie or Basic credentials and
-checks account ownership (and login throttles). Credentials are stripped before
-the request reaches Dufs. Dufs has no `--auth` rules of its own; nginx is the
-only client-facing authorization layer.
+`https://panel.example.com/files/<username>/`; automation can instead send HTTP
+Basic `username:<api-token>` or `Authorization: Bearer <api-token>`. nginx calls
+`/v1/files/authorize`, passing the original HTTP method; the endpoint accepts
+cookie/Basic-password auth or validates a scoped token (`files:read` for
+GET/HEAD/OPTIONS/PROPFIND, `files:write` for mutating methods), checks account
+ownership, and applies login throttles to password attempts. Credentials are
+stripped before the request reaches Dufs. Dufs itself offers the HTTP API and
+WebDAV methods (upload/download/list/search/delete/archive, WebDAV
+PROPFIND/MKCOL/MOVE/COPY), and has no `--auth` rules of its own; nginx plus the
+panel token/scope check is the only client-facing authorization layer.
 
 The unit denies symlink escape (`--allow-symlink` is not enabled), enables
 upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.

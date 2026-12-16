@@ -492,9 +492,10 @@ write_file /etc/nginx/r3panel/adminer.conf 0644 root:root <<'__R3PANEL_EOF__'
 # Adminer route for the dedicated panel HTTPS server.
 #
 # Include alongside r3panel-api.conf. Never include this in the user site
-# block. auth_request validates the panel session and account ownership using
-# the panel API; PHP then runs in the user's own FPM pool, so MariaDB's
-# unix_socket authentication sees the user uid.
+# block. auth_request validates the panel session, Basic panel credentials or an
+# account:write scoped API token and account ownership using the panel API; PHP
+# then runs in the user's own FPM pool, so MariaDB's unix_socket authentication
+# sees the user uid.
 
 location = /v1/adminer/authorize {
     internal;
@@ -531,12 +532,16 @@ location ~ "^/adminer/(?<r3panel_adminer_user>[a-z][a-z0-9_]{1,31})(/.*)?$" {
 }
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/files.conf 0644 root:root <<'__R3PANEL_EOF__'
-# Dufs file manager and WebDAV route for the dedicated panel HTTPS server.
+# Dufs file manager, HTTP API and WebDAV route for the dedicated panel HTTPS
+# server.
 #
 # Include alongside r3panel-api.conf and r3panel-adminer.conf. Never include
 # this in a hosted site block. auth_request accepts a panel session cookie for
-# the browser UI or HTTP Basic panel credentials for WebDAV clients, and checks
-# the account ownership before nginx connects to the user's file socket.
+# the browser UI, HTTP Basic panel password for WebDAV clients, or a scoped API
+# token (`Authorization: Bearer <token>` or Basic `username:<token>`). It
+# checks the account ownership and token file scope (read methods need
+# files:read; mutating methods need files:write) before nginx connects to the
+# user's file socket.
 
 location = /v1/files/authorize {
     internal;
@@ -547,6 +552,7 @@ location = /v1/files/authorize {
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Original-URI $request_uri;
+    proxy_set_header X-Original-Method $request_method;
     proxy_set_header Cookie $http_cookie;
     proxy_set_header Authorization $http_authorization;
 }

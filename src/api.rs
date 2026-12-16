@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::http::{Request, Response};
 use crate::modes::{normalize_file, DATABASE_MODE};
 use crate::present;
-use crate::{control, domains, hosting, store, token};
+use crate::{control, domains, hosting, store, token, tokens};
 
 mod adminer;
 mod bandwidth_handlers;
@@ -27,6 +27,7 @@ mod openapi;
 mod package_handlers;
 mod routes;
 mod system_handlers;
+mod token_handlers;
 mod user_handlers;
 mod users;
 
@@ -47,11 +48,20 @@ const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
 use crate::system::{LOGIN_ATTEMPTS, LOGIN_IP_ATTEMPTS, LOGIN_WINDOW};
 const COOKIE_MAX_AGE: i64 = auth::ABSOLUTE_SECONDS;
 
+/// Access policy for one matched route (used when authenticating API tokens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteAccess {
+    Public,
+    SessionOnly,
+    Scope(tokens::Scope),
+}
+
 /// An authenticated request.
 struct Auth {
     user: User,
     csrf: Vec<u8>,
     token_hash: Vec<u8>,
+    api_token: Option<store::ApiToken>,
 }
 
 /// API failure with a client-safe shape.
@@ -114,6 +124,7 @@ pub struct App {
     config: Config,
     store: store::Store,
     dummy_hash: String,
+    access: RouteAccess,
 }
 
 impl App {
@@ -138,6 +149,7 @@ impl App {
             config,
             store,
             dummy_hash,
+            access: RouteAccess::Public,
         })
     }
 
@@ -153,6 +165,7 @@ impl App {
         let Some((route, params)) = routes::match_route(&request.method, &request.path) else {
             return Err(ApiError::not_found());
         };
+        self.access = required_access(route.handler, request);
         match route.handler {
             routes::Handler::Health => Ok(Response::json(200, json!({ "ok": true }))),
             routes::Handler::Openapi => Ok(Response {
@@ -166,6 +179,9 @@ impl App {
             routes::Handler::Logout => self.logout(request),
             routes::Handler::Me => self.me(request),
             routes::Handler::ChangePassword => self.change_password(request),
+            routes::Handler::ListApiTokens => self.list_api_tokens(request),
+            routes::Handler::CreateApiToken => self.create_api_token(request),
+            routes::Handler::RevokeApiToken => self.revoke_api_token(request, params[0]),
             routes::Handler::AdminerAuthorize => self.adminer_authorize(request),
             routes::Handler::FilesAuthorize => self.files_authorize(request),
             routes::Handler::Metrics => self.metrics(request),
@@ -332,7 +348,8 @@ impl App {
         Ok(PasswordOutcome::Invalid)
     }
 
-    /// Authenticate an `auth_request` call with a session cookie or Basic.
+    /// Authenticate an `auth_request` call with a session cookie, scoped API
+    /// token (Bearer or Basic password) or HTTP Basic panel password.
     fn authorize_request_user(&mut self, request: &Request) -> Result<User, ApiError> {
         if request.header("cookie").is_some() {
             match self.authenticate(request) {
@@ -340,6 +357,13 @@ impl App {
                 Err(error) if error.status == 401 => {}
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(raw) = request_bearer_token(request) {
+            return match self.authenticate_token(raw, None, now()) {
+                Ok(auth) => Ok(auth.user),
+                Err(error) if error.status == 401 => Err(ApiError::unauthenticated_basic()),
+                Err(error) => Err(error),
+            };
         }
         let Some(header) = request.header("authorization") else {
             return Err(ApiError::unauthenticated_basic());
@@ -361,6 +385,20 @@ impl App {
                 return Err(ApiError::unauthenticated_basic());
             }
         };
+        if tokens::looks_like_token(&password) {
+            let token_hash = tokens::hash(&password);
+            if let Some(token) = self
+                .store
+                .api_token_by_hash(&token_hash)
+                .map_err(ApiError::internal)?
+            {
+                return match self.finish_token_auth(token, Some(&key), now) {
+                    Ok(auth) => Ok(auth.user),
+                    Err(error) if error.status == 401 => Err(ApiError::unauthenticated_basic()),
+                    Err(error) => Err(error),
+                };
+            }
+        }
         match self
             .attempt_password(&key, &password, &ip, now)
             .map_err(|_| ApiError::unauthenticated_basic())?
@@ -394,6 +432,23 @@ impl App {
     }
 
     fn authenticate(&mut self, request: &Request) -> Result<Auth, ApiError> {
+        if let Some(raw) = request_bearer_token(request) {
+            return self.authenticate_token(raw, None, now());
+        }
+        if let Some(header) = request.header("authorization") {
+            if let Some((username, password)) = auth::parse_basic(header) {
+                if tokens::looks_like_token(&password) {
+                    let token_hash = tokens::hash(&password);
+                    if let Some(token) = self
+                        .store
+                        .api_token_by_hash(&token_hash)
+                        .map_err(ApiError::internal)?
+                    {
+                        return self.finish_token_auth(token, Some(&username), now());
+                    }
+                }
+            }
+        }
         let token = cookie(request, auth::SESSION_COOKIE).ok_or_else(ApiError::unauthenticated)?;
         if token.is_empty() || token.len() > 128 {
             return Err(ApiError::unauthenticated());
@@ -420,6 +475,73 @@ impl App {
             user: session.user,
             csrf: session.csrf,
             token_hash,
+            api_token: None,
+        })
+    }
+
+    fn authenticate_token(
+        &mut self,
+        raw: &str,
+        expected_username: Option<&str>,
+        now: i64,
+    ) -> Result<Auth, ApiError> {
+        if !tokens::looks_like_token(raw) {
+            return Err(ApiError::unauthenticated());
+        }
+        let token_hash = tokens::hash(raw);
+        let Some(token) = self
+            .store
+            .api_token_by_hash(&token_hash)
+            .map_err(ApiError::internal)?
+        else {
+            return Err(ApiError::unauthenticated());
+        };
+        self.finish_token_auth(token, expected_username, now)
+    }
+
+    fn finish_token_auth(
+        &mut self,
+        token: store::ApiToken,
+        expected_username: Option<&str>,
+        now: i64,
+    ) -> Result<Auth, ApiError> {
+        if token.expires_at.is_some_and(|expires_at| expires_at <= now) {
+            return Err(ApiError::unauthenticated());
+        }
+        let Some(user) = self.store.user(token.user_id).map_err(ApiError::internal)? else {
+            return Err(ApiError::unauthenticated());
+        };
+        if user.disabled || matches!(user.state.as_str(), "deleted" | "deleting") {
+            return Err(ApiError::unauthenticated());
+        }
+        if let Some(expected) = expected_username {
+            if login_key(expected).ok().as_deref() != Some(user.username.as_str()) {
+                return Err(ApiError::unauthenticated());
+            }
+        }
+        match self.access {
+            RouteAccess::Public => {}
+            RouteAccess::SessionOnly => {
+                return Err(ApiError::forbidden(
+                    "session authentication is required for this endpoint",
+                ));
+            }
+            RouteAccess::Scope(required) => {
+                if !tokens::allows(&token.scopes, required) {
+                    return Err(ApiError::forbidden(format!(
+                        "API token is missing required scope `{required}`"
+                    )));
+                }
+            }
+        }
+        self.store
+            .touch_api_token(token.id, now)
+            .map_err(ApiError::internal)?;
+        Ok(Auth {
+            user,
+            csrf: Vec::new(),
+            token_hash: Vec::new(),
+            api_token: Some(token),
         })
     }
 
@@ -468,6 +590,66 @@ impl App {
     /// Socket path used by `r3panel serve`.
     pub fn socket_path(&self) -> std::path::PathBuf {
         self.config.run_dir.join("api.sock")
+    }
+}
+
+/// Extract the token from an `Authorization: Bearer ...` header.
+fn request_bearer_token(request: &Request) -> Option<&str> {
+    let header = request.header("authorization")?;
+    let (scheme, rest) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    Some(rest.trim())
+}
+
+/// Required capability/authentication policy for one route.
+fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
+    use routes::Handler::*;
+    use tokens::Scope::*;
+    match handler {
+        Health | Openapi | Login | MetricsPrometheus => RouteAccess::Public,
+        Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
+            RouteAccess::SessionOnly
+        }
+        Me | GetUser | GetUserLimits | GetUserBandwidth | ListUserKeys | ListUserDatabases
+        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain => {
+            RouteAccess::Scope(AccountRead)
+        }
+        UserAction
+        | AddUserKey
+        | RemoveUserKey
+        | AddUserDatabase
+        | UpdateUserDatabase
+        | RemoveUserDatabase
+        | GetUserDatabasePassword
+        | RotateUserDatabasePassword
+        | AddDatabaseBackup
+        | RemoveDatabaseBackup
+        | AddCronJob
+        | UpdateCronJob
+        | RemoveCronJob
+        | CreateUserDomain
+        | UpdateUserDomain
+        | VerifyUserDomain
+        | DeleteUserDomain
+        | AdminerAuthorize => RouteAccess::Scope(AccountWrite),
+        FilesAuthorize => {
+            let method = request
+                .header("x-original-method")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase();
+            if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS" | "PROPFIND") {
+                RouteAccess::Scope(FilesRead)
+            } else {
+                RouteAccess::Scope(FilesWrite)
+            }
+        }
+        Metrics | Status | Audit | AuditLimit | Jobs | ListPackages | GetPackage | ListUsers
+        | GetUserRename => RouteAccess::Scope(AdminRead),
+        CreateUser | UpdateUser | RequestUserRename | AddPackage | UpdatePackage
+        | RemovePackage | SetUserPackage | UpdateUserLimits => RouteAccess::Scope(AdminWrite),
     }
 }
 
@@ -521,6 +703,9 @@ fn client_ip(request: &Request) -> String {
 }
 
 fn require_csrf(auth: &Auth, request: &Request) -> Result<(), ApiError> {
+    if auth.api_token.is_some() {
+        return Ok(());
+    }
     let value = request
         .header("x-csrf-token")
         .ok_or_else(|| ApiError::new(403, "csrf", "missing CSRF token"))?;
@@ -638,6 +823,11 @@ fn map_control(error: control::ControlError) -> ApiError {
         | control::ControlError::MissingDatabase(_)
         | control::ControlError::MissingBackup(_)
         | control::ControlError::MissingCron(_) => ApiError::not_found(),
+        control::ControlError::Token(error) => match error {
+            crate::tokens::TokenError::Limit => ApiError::new(409, "conflict", error.to_string()),
+            other => ApiError::bad(other.to_string()),
+        },
+        control::ControlError::MissingToken(_) => ApiError::not_found(),
     }
 }
 
@@ -663,6 +853,9 @@ fn map_store(error: store::StoreError) -> ApiError {
         }
         store::StoreError::PackageInUse(_) => {
             ApiError::new(409, "conflict", "package is assigned to users")
+        }
+        store::StoreError::DuplicateTokenName(_) => {
+            ApiError::new(409, "conflict", "API token name already exists")
         }
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")

@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 15);
-    assert_eq!(store.migrate().unwrap(), 15);
+    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 16);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 15);
+    assert_eq!(store.migrate().unwrap(), 16);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 15);
+    assert_eq!(store.migrate().unwrap(), 16);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -637,7 +637,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 15);
+    assert_eq!(store.migrate().unwrap(), 16);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -666,7 +666,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 15);
+    assert_eq!(store.migrate().unwrap(), 16);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -745,13 +745,93 @@ fn bandwidth_usage_cursor_and_state_roundtrip() {
 }
 
 #[test]
+fn v15_database_migrates_to_v16_with_api_tokens() {
+    let path = temp_db("migrate-v15");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 16);
+    let user = add(&mut store, "shop", 30_000);
+    let token = store
+        .add_api_token(
+            user.id,
+            "ci",
+            &crate::tokens::hash("r3t_test"),
+            "files:read",
+            None,
+            5,
+        )
+        .unwrap();
+    assert_eq!(store.api_tokens(user.id).unwrap(), vec![token]);
+}
+
+#[test]
+fn api_tokens_store_hashes_scopes_expiry_and_cascade() {
+    let mut store = open("api-tokens");
+    let user = add(&mut store, "shop", 30_000);
+    let secret = "r3t_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let hash = crate::tokens::hash(secret);
+    let token = store
+        .add_api_token(user.id, "ci", &hash, "files:read,files:write", Some(100), 5)
+        .unwrap();
+    assert_eq!(token.scopes, vec!["files:read", "files:write"]);
+    assert_eq!(token.expires_at, Some(100));
+    assert_eq!(store.api_token_by_hash(&hash).unwrap(), Some(token.clone()));
+    assert!(matches!(
+        store.add_api_token(
+            user.id,
+            "ci",
+            &crate::tokens::hash("other"),
+            "files:read",
+            None,
+            6
+        ),
+        Err(StoreError::DuplicateTokenName(name)) if name == "ci"
+    ));
+    store.touch_api_token(token.id, 50).unwrap();
+    assert_eq!(
+        store
+            .api_token_by_hash(&hash)
+            .unwrap()
+            .unwrap()
+            .last_used_at,
+        Some(50)
+    );
+    assert!(store.revoke_api_token(user.id, token.id).unwrap());
+    assert!(store.api_token_by_hash(&hash).unwrap().is_none());
+    assert!(store.api_tokens(user.id).unwrap().is_empty());
+    let token = store
+        .add_api_token(
+            user.id,
+            "keep",
+            &crate::tokens::hash("second"),
+            "files:read",
+            None,
+            7,
+        )
+        .unwrap();
+    store.remove(user.id).unwrap();
+    assert!(store
+        .api_token_by_hash(&crate::tokens::hash("second"))
+        .unwrap()
+        .is_none());
+    assert!(store.api_tokens(token.user_id).unwrap().is_empty());
+}
+
+#[test]
 fn snapshot_copies_state_to_a_new_file() {
     let mut store = open("snapshot");
     add(&mut store, "shop", 30_000);
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 15);
+    assert_eq!(copy.schema_version().unwrap(), 16);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

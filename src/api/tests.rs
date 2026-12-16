@@ -115,6 +115,54 @@ fn basic_header(name: &str, password: &str) -> String {
     format!("Basic {encoded}")
 }
 
+fn bearer(method: &str, path: &str, token: &str, body: Option<&str>) -> Request {
+    let mut request = request(method, path, body);
+    request
+        .headers
+        .push(("authorization".to_string(), format!("Bearer {token}")));
+    request
+}
+
+fn basic(method: &str, path: &str, name: &str, password: &str, extra: &[(&str, &str)]) -> Request {
+    let mut request = request(method, path, None);
+    request
+        .headers
+        .push(("authorization".to_string(), basic_header(name, password)));
+    for (key, value) in extra {
+        request
+            .headers
+            .push(((*key).to_string(), (*value).to_string()));
+    }
+    request
+}
+
+fn create_token(
+    app: &mut App,
+    cookie: &str,
+    csrf: &str,
+    name: &str,
+    scopes: &[&str],
+    expires_at: Option<i64>,
+) -> (i64, String) {
+    let mut body = json!({ "name": name, "scopes": scopes });
+    if let Some(expires_at) = expires_at {
+        body["expires_at"] = json!(expires_at);
+    }
+    let response = app.handle(authed(
+        "POST",
+        "/v1/auth/tokens",
+        cookie,
+        csrf,
+        Some(&body.to_string()),
+    ));
+    assert_eq!(response.status, 201, "{}", response.body);
+    let body = value(&response);
+    (
+        body["id"].as_i64().unwrap(),
+        body["token"].as_str().unwrap().to_string(),
+    )
+}
+
 fn test_key_line(name: &str) -> String {
     format!(
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX {name}"
@@ -927,6 +975,407 @@ fn basic_auth_shares_login_throttling() {
         format!("/files/{}/", admin.username),
     ));
     assert_eq!(app.handle(blocked).status, 401);
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn api_tokens_are_hashed_scoped_and_session_managed() {
+    let mut fixture = fixture("api-tokens");
+    let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let future = now() + 3600;
+
+    for body in [
+        json!({"name": "bad", "scopes": []}),
+        json!({"name": "bad", "scopes": ["root"]}),
+        json!({"name": "bad name", "scopes": ["files:read"]}),
+        json!({"name": "bad", "scopes": ["files:read"], "expires_at": now() - 1}),
+        json!({"name": "bad", "scopes": "files:read"}),
+    ] {
+        let response = app.handle(authed(
+            "POST",
+            "/v1/auth/tokens",
+            &alice_cookie,
+            &alice_csrf,
+            Some(&body.to_string()),
+        ));
+        assert_eq!(response.status, 400, "{body}: {}", response.body);
+    }
+
+    let created = app.handle(authed(
+        "POST",
+        "/v1/auth/tokens",
+        &alice_cookie,
+        &alice_csrf,
+        Some(
+            &json!({"name": "ci", "scopes": ["account:read", "files:read"], "expires_at": future})
+                .to_string(),
+        ),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let created = value(&created);
+    let token_id = created["id"].as_i64().unwrap();
+    let secret = created["token"].as_str().unwrap().to_string();
+    assert!(crate::tokens::looks_like_token(&secret));
+    assert_eq!(created["name"], json!("ci"));
+    assert_eq!(created["scopes"], json!(["account:read", "files:read"]));
+    assert_eq!(created["expires_at"], json!(future));
+    assert_eq!(created["last_used_at"], Value::Null);
+
+    let duplicate = app.handle(authed(
+        "POST",
+        "/v1/auth/tokens",
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"name":"ci","scopes":["files:read"]}"#),
+    ));
+    assert_eq!(duplicate.status, 409);
+
+    // Only a SHA-256 hash is persisted; list responses never expose it.
+    let stored_hash: Vec<u8> = rusqlite::Connection::open(fixture.root.join("state/state.db"))
+        .unwrap()
+        .query_row(
+            "SELECT token_hash FROM api_tokens WHERE id = ?1",
+            [token_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_hash, crate::tokens::hash(&secret));
+    assert_ne!(stored_hash.as_slice(), secret.as_bytes());
+    let listed = app.handle(authed("GET", "/v1/auth/tokens", &alice_cookie, "", None));
+    assert_eq!(listed.status, 200);
+    let listed = value(&listed);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert!(listed[0].get("token").is_none());
+    assert!(listed[0].get("token_hash").is_none());
+    assert_eq!(listed[0]["name"], json!("ci"));
+
+    // The token carries scopes but not session-only management/password powers.
+    let me = app.handle(bearer("GET", "/v1/auth/me", &secret, None));
+    assert_eq!(me.status, 200, "{}", me.body);
+    assert_eq!(value(&me)["user"]["username"], json!("alice"));
+    assert_eq!(value(&me)["csrf"], json!(""));
+    assert!(app.store.api_tokens(alice.id).unwrap()[0]
+        .last_used_at
+        .is_some());
+    assert_eq!(
+        app.handle(bearer(
+            "GET",
+            &format!("/v1/users/{}", alice.id),
+            &secret,
+            None
+        ))
+        .status,
+        200
+    );
+    assert_eq!(
+        app.handle(bearer(
+            "GET",
+            &format!("/v1/users/{}", bob.id),
+            &secret,
+            None
+        ))
+        .status,
+        403
+    );
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/status", &secret, None))
+            .status,
+        403
+    );
+    for (method, path, body) in [
+        (
+            "POST",
+            "/v1/auth/tokens",
+            Some(r#"{"name":"x","scopes":["files:read"]}"#),
+        ),
+        ("GET", "/v1/auth/tokens", None),
+        ("DELETE", &format!("/v1/auth/tokens/{token_id}"), None),
+        ("POST", "/v1/auth/logout", None),
+        (
+            "POST",
+            "/v1/auth/password",
+            Some(
+                r#"{"current_password":"correct horse battery","new_password":"alice new correct horse battery"}"#,
+            ),
+        ),
+        (
+            "POST",
+            &format!("/v1/users/{}/keys", alice.id),
+            Some(
+                r#"{"name":"k","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX k"}"#,
+            ),
+        ),
+    ] {
+        let response = app.handle(bearer(method, path, &secret, body));
+        assert_eq!(response.status, 403, "{method} {path}: {}", response.body);
+    }
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/auth/me", "r3t_invalid", None))
+            .status,
+        401
+    );
+
+    // account:write allows un-CSRF'd JSON mutations, including via Basic token.
+    let (write_id, write_secret) = create_token(
+        app,
+        &alice_cookie,
+        &alice_csrf,
+        "deploy",
+        &["account:write"],
+        None,
+    );
+    let key = app.handle(bearer(
+        "POST",
+        &format!("/v1/users/{}/keys", alice.id),
+        &write_secret,
+        Some(r#"{"name":"deploy","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMQGMOBDD8CX7sPw+jpllYLxVjEUUYDt6JElenNBXORX"}"#),
+    ));
+    assert_eq!(key.status, 201, "{}", key.body);
+    let mut basic_mutation = basic(
+        "POST",
+        &format!("/v1/users/{}/cron", alice.id),
+        "alice",
+        &write_secret,
+        &[],
+    );
+    let body = r#"{"schedule":"*/5 * * * *","command":"echo basic-token"}"#;
+    basic_mutation
+        .headers
+        .push(("content-length".to_string(), body.len().to_string()));
+    basic_mutation.body = body.as_bytes().to_vec();
+    assert_eq!(app.handle(basic_mutation).status, 201);
+
+    // Revocation is immediate, and expired/disabled owners are rejected.
+    let revoked = app.handle(authed(
+        "DELETE",
+        &format!("/v1/auth/tokens/{token_id}"),
+        &alice_cookie,
+        &alice_csrf,
+        None,
+    ));
+    assert_eq!(revoked.status, 200, "{}", revoked.body);
+    assert_eq!(revoked.status, 200);
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/auth/me", &secret, None))
+            .status,
+        401
+    );
+    let expired_secret = crate::tokens::new_token().unwrap();
+    app.store
+        .add_api_token(
+            alice.id,
+            "expired",
+            &crate::tokens::hash(&expired_secret),
+            "account:read",
+            Some(1),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/auth/me", &expired_secret, None))
+            .status,
+        401
+    );
+    let disabled_secret = crate::tokens::new_token().unwrap();
+    app.store
+        .add_api_token(
+            alice.id,
+            "disabled",
+            &crate::tokens::hash(&disabled_secret),
+            "account:read",
+            None,
+            now(),
+        )
+        .unwrap();
+    app.store.set_disabled("alice", true).unwrap();
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/auth/me", &disabled_secret, None))
+            .status,
+        401
+    );
+    let _ = (admin, write_id, bob);
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn file_tokens_enforce_read_write_scopes_and_basic_auth() {
+    let mut fixture = fixture("file-tokens");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+
+    let (_, read_token) = create_token(
+        app,
+        &alice_cookie,
+        &alice_csrf,
+        "read",
+        &["files:read"],
+        None,
+    );
+    let (_, write_token) = create_token(
+        app,
+        &alice_cookie,
+        &alice_csrf,
+        "write",
+        &["files:write"],
+        None,
+    );
+    let (_, account_write) = create_token(
+        app,
+        &alice_cookie,
+        &alice_csrf,
+        "db-admin",
+        &["account:write"],
+        None,
+    );
+    let alice_uri = format!("/files/{}/", alice.username);
+    let bob_uri = format!("/files/{}/", bob.username);
+
+    let auth = |token: &str| bearer("GET", "/v1/files/authorize", token, None);
+    let mut request = auth(&read_token);
+    request
+        .headers
+        .push(("x-original-method".to_string(), "GET".to_string()));
+    request
+        .headers
+        .push(("x-original-uri".to_string(), alice_uri.clone()));
+    assert_eq!(app.handle(request).status, 204);
+
+    let mut request = auth(&read_token);
+    request
+        .headers
+        .push(("x-original-method".to_string(), "PUT".to_string()));
+    request
+        .headers
+        .push(("x-original-uri".to_string(), alice_uri.clone()));
+    assert_eq!(app.handle(request).status, 403);
+
+    let mut request = auth(&write_token);
+    request
+        .headers
+        .push(("x-original-method".to_string(), "PUT".to_string()));
+    request
+        .headers
+        .push(("x-original-uri".to_string(), alice_uri.clone()));
+    assert_eq!(app.handle(request).status, 204);
+
+    let mut request = auth(&write_token);
+    request
+        .headers
+        .push(("x-original-method".to_string(), "PROPFIND".to_string()));
+    request
+        .headers
+        .push(("x-original-uri".to_string(), alice_uri.clone()));
+    assert_eq!(app.handle(request).status, 403);
+
+    let mut request = auth(&read_token);
+    request
+        .headers
+        .push(("x-original-method".to_string(), "GET".to_string()));
+    request
+        .headers
+        .push(("x-original-uri".to_string(), bob_uri.clone()));
+    assert_eq!(app.handle(request).status, 403);
+
+    // WebDAV clients use HTTP Basic with the token as password.
+    let mut request = basic(
+        "GET",
+        "/v1/files/authorize",
+        "alice",
+        &read_token,
+        &[("x-original-method", "GET"), ("x-original-uri", &alice_uri)],
+    );
+    assert_eq!(app.handle(request).status, 204);
+    request = basic(
+        "GET",
+        "/v1/files/authorize",
+        "alice",
+        &read_token,
+        &[("x-original-method", "PUT"), ("x-original-uri", &alice_uri)],
+    );
+    assert_eq!(app.handle(request).status, 403);
+    request = basic(
+        "GET",
+        "/v1/files/authorize",
+        "alice",
+        &write_token,
+        &[("x-original-method", "PUT"), ("x-original-uri", &alice_uri)],
+    );
+    assert_eq!(app.handle(request).status, 204);
+    request = basic(
+        "GET",
+        "/v1/files/authorize",
+        "alice",
+        &read_token,
+        &[("x-original-method", "GET"), ("x-original-uri", &bob_uri)],
+    );
+    assert_eq!(app.handle(request).status, 403);
+    request = basic(
+        "GET",
+        "/v1/files/authorize",
+        "bob",
+        &read_token,
+        &[("x-original-method", "GET"), ("x-original-uri", &bob_uri)],
+    );
+    assert_eq!(app.handle(request).status, 401);
+
+    // Adminer auth requires account:write for tokens.
+    let mut request = bearer("GET", "/v1/adminer/authorize", &read_token, None);
+    request.headers.push((
+        "x-original-uri".to_string(),
+        format!("/adminer/{}/", alice.username),
+    ));
+    assert_eq!(app.handle(request).status, 403);
+    let mut request = bearer("GET", "/v1/adminer/authorize", &account_write, None);
+    request.headers.push((
+        "x-original-uri".to_string(),
+        format!("/adminer/{}/", alice.username),
+    ));
+    assert_eq!(app.handle(request).status, 204);
+
+    // A root owner token inherits root checks within its scopes.
+    let (_, root_admin_read) = create_token(
+        app,
+        &root_cookie,
+        &root_csrf,
+        "root-read",
+        &["admin:read"],
+        None,
+    );
+    assert_eq!(
+        app.handle(bearer("GET", "/v1/status", &root_admin_read, None))
+            .status,
+        200
+    );
+    let denied = app.handle(bearer(
+        "POST",
+        "/v1/packages",
+        &root_admin_read,
+        Some(r#"{"name":"starter","default_php":"8.2"}"#),
+    ));
+    assert_eq!(denied.status, 403);
+    let (_, root_admin_write) = create_token(
+        app,
+        &root_cookie,
+        &root_csrf,
+        "root-write",
+        &["admin:write"],
+        None,
+    );
+    let created = app.handle(bearer(
+        "POST",
+        "/v1/packages",
+        &root_admin_write,
+        Some(r#"{"name":"starter","default_php":"8.2"}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
 }
 
 #[test]
@@ -2098,7 +2547,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(15));
+    assert_eq!(status_value["schema_version"], json!(16));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2185,7 +2634,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(15));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(16));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -2193,6 +2642,8 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/auth/logout",
         "/v1/auth/me",
         "/v1/auth/password",
+        "/v1/auth/tokens",
+        "/v1/auth/tokens/{token_id}",
         "/v1/adminer/authorize",
         "/v1/files/authorize",
         "/v1/metrics",
@@ -2237,7 +2688,10 @@ fn openapi_is_valid_and_covers_every_route() {
     }
     let metrics = &spec["paths"]["/v1/metrics"]["get"];
     let metrics_security = metrics.get("security").unwrap_or(&spec["security"]);
-    assert_eq!(metrics_security, &json!([{"cookieAuth": []}]));
+    assert_eq!(
+        metrics_security,
+        &json!([{"cookieAuth": []}, {"bearerAuth": []}])
+    );
     assert!(metrics["responses"].get("401").is_some());
     assert!(metrics["responses"].get("403").is_some());
     let prometheus = &spec["paths"]["/v1/metrics/prometheus"]["get"];
@@ -2420,7 +2874,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 19, "unexpected mutation request-body count");
+    assert_eq!(probed, 20, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2580,6 +3034,14 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         for (index, field) in optional.iter().enumerate() {
             let mut body = Map::new();
             let value = match (operation.as_str(), field.as_str()) {
+                ("createApiToken", _) => {
+                    body.insert("name".into(), json!(format!("opt{index}")));
+                    body.insert("scopes".into(), json!(["files:read"]));
+                    match field.as_str() {
+                        "expires_at" => json!(now + 3600),
+                        other => panic!("no optional probe value for createApiToken.{other}"),
+                    }
+                }
                 ("createUser", _) => {
                     body.insert("username".into(), json!(format!("opt{index}u")));
                     body.insert("password".into(), json!("opt correct horse battery"));
@@ -2721,6 +3183,9 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 null_body.insert(field.clone(), Value::Null);
                 if operation == "createUser" {
                     null_body.insert("username".into(), json!(format!("opt{index}un")));
+                }
+                if operation == "createApiToken" {
+                    null_body.insert("name".into(), json!(format!("optnull{index}")));
                 }
                 optional_probe_accepted(
                     app,

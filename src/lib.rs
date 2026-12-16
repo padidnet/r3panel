@@ -46,6 +46,7 @@ pub mod serve;
 pub mod store;
 pub mod system;
 pub mod token;
+pub mod tokens;
 pub mod tui;
 pub mod txt;
 

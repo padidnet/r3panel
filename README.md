@@ -65,6 +65,8 @@ r3panel database password shop 1
 r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 r3panel cron update shop 1 --timeout 120 --enable
+r3panel token add shop --name deploy --scope files:read --scope files:write
+r3panel token list shop            # scoped API tokens for automation
 r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
@@ -94,12 +96,18 @@ test against the generated OpenAPI document.
 `r3panel:r3panel-web`). nginx proxies `/v1/` from an operator-owned TLS host;
 there is no TCP listener in the panel. Logins use argon2id, hashed 256-bit
 session tokens, a `__Host-` cookie and a per-session CSRF token. Login failures
-are throttled per username and source address (IPv6 /64) in SQLite across restarts. Users manage only their own hosting
-account and can change their own password; `root` sees all, manages users and
-their resources, and can read aggregate throttle counters at `/v1/metrics`; the
-same identity-free counters are exported as Prometheus gauges at
-`/v1/metrics/prometheus`. Production cookies are `Secure`, so the API must be
-reached over HTTPS. The OpenAPI 3.0 document is served at `/v1/openapi.json`.
+are throttled per username and source address (IPv6 /64) in SQLite across
+restarts. Scoped API tokens (`r3panel token ...` or `/v1/auth/tokens` from a
+password session) are separate hashed `r3t_...` secrets for third-party
+automation: `Authorization: Bearer` for the JSON API and Basic
+`username:<token>` for Dufs/WebDAV file automation, with explicit
+`files:*`, `account:*` and `admin:*` scopes, optional expiry and immediate
+revocation. Users manage only their own hosting account and can change their
+own password; `root` sees all, manages users and their resources, and can read
+aggregate throttle counters at `/v1/metrics`; the same identity-free counters
+are exported as Prometheus gauges at `/v1/metrics/prometheus`. Production
+cookies are `Secure`, so the API must be reached over HTTPS. The OpenAPI 3.0
+document is served at `/v1/openapi.json`.
 
 `init` creates the panel directories and database, normalizes the modes of
 existing state, runtime, queue and user-root directories, and sets the
@@ -155,8 +163,10 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or package hierarchies, no plugin system, no multi-server
-orchestration, no Git-based deployment in v1, no public file CRUD API. Schema
-v15 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
+orchestration, no Git-based deployment in v1, no unauthenticated public file
+CRUD API. Schema v16 adds scoped hashed API tokens for third-party automation
+(including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v15
+adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
 packages with per-user overrides while keeping effective quota/inode/PHP values
 on the user row for helper compatibility. Schema v13 adds

@@ -10,8 +10,10 @@ we deliberately refuse to build.
 2. Panel user credentials and sessions.
 3. The host itself.
 
-By default the panel stores no database passwords, no API tokens and no
-certificates. Session tokens are stored hashed. Optional per-database password
+By default the panel stores no database passwords and no certificates. Session
+tokens and scoped API tokens are stored as SHA-256 hashes (API token secrets are
+256-bit random values and shown once at creation); token metadata includes
+name, scopes, optional expiry and last-used time. Optional per-database password
 users (ADR-046) store only ChaCha20-Poly1305 ciphertext in SQLite with a
 separate root-readable `0600` key; one-time OS password handoff files are
 transient under the root-helper path (ADR-048).
@@ -24,6 +26,7 @@ transient under the root-helper path (ADR-048).
 | A2 | compromised user application | code execution as the user uid |
 | A3 | authenticated panel user | operator API within their user assignments |
 | A4 | attacker with a stolen session | operator API as that user |
+| A4b | attacker with a stolen API token | scoped JSON API or Dufs/WebDAV access as the owning user within token scopes until revoked/expired |
 | A5 | local unprivileged process | read world-readable files, connect to world sockets |
 | A6 | supply chain | malicious crate, nginx/php-fpm update |
 | A7 | physical/disk access | read the database at rest |
@@ -37,7 +40,8 @@ r3panel → systemd (fixed units) → r3panel-helper (root, fixed argv)
 r3panel-helper → Unix users, user files, pool files, nginx map, sshd include, authorized-keys files, DB grants
 user code → MariaDB unix socket (identity = uid)
 SFTP client → sshd → user uid (chroot root, start directory /id)
-WebDAV/browser → nginx auth_request (cookie or Basic) → files.sock → user Dufs
+WebDAV/browser/automation → nginx auth_request (cookie/Basic/scoped token) → files.sock → user Dufs
+automation → nginx /v1/ → unix socket → r3panel (Bearer/Basic scoped API token)
 ```
 
 The panel has **no TCP listener** and no outbound network:
@@ -188,9 +192,16 @@ that user's database. That is the isolation boundary.
     external OS/home/database changes if the atomic state commit does not
     happen. Backup directories contain `secrets.key` and are never user-readable.
 14. Every generated file is validated before a reload, with the previous one kept.
-15. Panel passwords are argon2id; session tokens are stored as SHA-256 hashes;
-    the session cookie is `__Host-` and mutations require the CSRF token.
-    Password change re-checks the current password and revokes other sessions.
+15. Panel passwords are argon2id; session tokens and API tokens are stored as
+    SHA-256 hashes. The session cookie is `__Host-` and session mutations
+    require the CSRF token. Password change re-checks the current password and
+    revokes other sessions. API tokens have per-user labels, explicit scopes,
+    optional expiry and last-used metadata; token management/logout/password
+    change require a password session and never accept a token. Token
+    authentication skips CSRF only for `Authorization: Bearer`/Basic token
+    calls, enforces the owning account's normal authorization plus the required
+    route scope, rejects expired/revoked/disabled-owner tokens with 401, and
+    missing scopes with 403.
 16. User access is one assignment check; only the `root` role is global.
     Only root may create, update, disable or assign panel users. Login failure
     windows live in SQLite, so a restart does not reset them; the source-address
@@ -213,12 +224,14 @@ that user's database. That is the isolation boundary.
     numeric user id name); the file is deleted after success and never logged.
     With `ssh_password_auth = false` sshd stays key-only and no secret file is
     written.
-19. File access authorization accepts only a valid panel session cookie or
-    HTTP Basic panel credentials, applies the shared login throttle, and passes
-    the same user-assignment check before nginx connects to `files.sock`.
-    Credentials are stripped before Dufs. Dufs runs as the user uid and only
-    the private backend socket is user-reachable; `files.sock` is root-owned
-    group `r3panel-web` mode `0660`.
+19. File access authorization accepts only a valid panel session cookie, HTTP
+    Basic panel password, or scoped API token (`files:read` for
+    GET/HEAD/OPTIONS/PROPFIND, `files:write` for mutating methods), applies the
+    shared login throttle to password attempts, and passes the same
+    user-assignment and token-scope checks before nginx connects to
+    `files.sock`. Credentials are stripped before Dufs. Dufs runs as the user uid
+    and only the private backend socket is user-reachable; `files.sock` is
+    root-owned group `r3panel-web` mode `0660`.
 20. `stop` and `stopped` stop web/PHP and cron but intentionally leave SFTP and
     Dufs/WebDAV available. Only deletion disables the Dufs/socket units and
     removes the root-owned key file and sshd Match block.
@@ -252,6 +265,7 @@ that user's database. That is the isolation boundary.
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
+| Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
 | Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |

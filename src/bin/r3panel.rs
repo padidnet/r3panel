@@ -12,6 +12,8 @@ use r3panel::modes::{
 use r3panel::{config, control, domains, hosting, packages, present, secrets, store};
 #[path = "r3panel/system.rs"]
 mod sys;
+#[path = "r3panel/tokens.rs"]
+mod token;
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -61,6 +63,7 @@ Commands:
                                   manage recorded database backup metadata
   cron list|add|remove|enable|disable <user> ...
                                   manage the user's crontab entries
+  token list|add|revoke <user> ... manage scoped API tokens (secret shown once)
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
@@ -147,6 +150,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "key" => key(&config_path, &rest[1..]),
         "database" => database(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
+        "token" => token::run(&config_path, &rest[1..]),
         "serve" => {
             no_extra_args(&rest, 1, "usage: r3panel serve")?;
             r3panel::serve::serve(&config_path)

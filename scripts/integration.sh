@@ -224,6 +224,42 @@ test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
     "https://127.0.0.1:8443/files/$SHOP_USER/"
 
+log "scoped API tokens for JSON and Dufs/WebDAV automation"
+api POST "/v1/auth/tokens" '{"name":"files-auto","scopes":["files:read","files:write"]}' >/tmp/token-files.json
+FILES_TOKEN="$(jq -r .token /tmp/token-files.json)"
+FILES_TOKEN_ID="$(jq -r .id /tmp/token-files.json)"
+test "${#FILES_TOKEN}" = "68"
+api POST "/v1/auth/tokens" '{"name":"read-only","scopes":["account:read","files:read"]}' >/tmp/token-read.json
+READ_TOKEN="$(jq -r .token /tmp/token-read.json)"
+READ_TOKEN_ID="$(jq -r .id /tmp/token-read.json)"
+api GET "/v1/auth/tokens" >/tmp/tokens.json
+jq -e --arg name "files-auto" 'any(.[]; .name == $name and (.scopes | index("files:write"))) and all(.[]; has("token") | not)' /tmp/tokens.json >/dev/null
+# JSON API token auth uses Bearer and enforces scopes without CSRF.
+curl -sS -H "Host: $PANEL_HOST" -H "Authorization: Bearer $READ_TOKEN" \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID" >/tmp/token-me.json
+jq -e --argjson id "$SHOP_ID" '.username == "shop" and .id == $id' /tmp/token-me.json >/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H "Authorization: Bearer $READ_TOKEN" "https://127.0.0.1:8443/v1/status")" = "403"
+# Dufs HTTP API/WebDAV accepts Basic username:<token>; read/write scopes are
+# checked against the original HTTP method.
+curl -sS -u "shop:$FILES_TOKEN" -H "Host: $PANEL_HOST" -X PUT \
+    --data-binary 'token-dufs' -o /dev/null -w 'token dufs PUT %{http_code}\n' \
+    "https://127.0.0.1:8443/files/$SHOP_USER/token.txt"
+test "$(cat "/home/$SHOP_USER/token.txt")" = "token-dufs"
+test "$(curl -sS -u "shop:$FILES_TOKEN" -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/files/$SHOP_USER/token.txt")" = "token-dufs"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$READ_TOKEN" -H "Host: $PANEL_HOST" \
+    -X PUT --data-binary 'denied' "https://127.0.0.1:8443/files/$SHOP_USER/denied.txt")" = "403"
+test ! -e "/home/$SHOP_USER/denied.txt"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$READ_TOKEN" -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/files/$SHOP_USER/token.txt")" = "200"
+api DELETE "/v1/auth/tokens/$FILES_TOKEN_ID" >/tmp/token-revoke.json
+jq -e '.removed == true' /tmp/token-revoke.json >/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$FILES_TOKEN" -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/files/$SHOP_USER/token.txt")" = "401"
+api DELETE "/v1/auth/tokens/$READ_TOKEN_ID" >/dev/null
+rm -f "/home/$SHOP_USER/token.txt"
+
 log "Adminer wrapper auto-login against MariaDB"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
@@ -388,7 +424,7 @@ api GET "/v1/users/$SHOP_ID/bandwidth" >/tmp/bw-api-raised.json
 jq -e '.limit_mb == 100 and .limited == false' /tmp/bw-api-raised.json >/dev/null
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 15 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 16 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -399,7 +435,7 @@ r3panel --config "$CONFIG" metrics | grep -q 'r3panel_login_throttle_window_seco
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 15 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 16 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
