@@ -124,6 +124,11 @@ fn package_fields(quota_mb: u64) -> PackageFields {
         quota_mb,
         quota_inodes: 5000,
         bandwidth_mb: 20_000,
+        cpu_quota_percent: 100,
+        memory_limit_mb: 512,
+        io_weight: 100,
+        max_processes: 64,
+        bandwidth_rate_kbps: 256,
         max_domains: 4,
         max_databases: 4,
         max_ssh_keys: 4,
@@ -242,6 +247,7 @@ fn run_api() -> ApiRun {
         "/v1/packages",
         Some(json!({
             "name":"starter","quota_mb":1024,"quota_inodes":5000,"bandwidth_mb":20000,
+            "cpu_quota_percent":100,"memory_limit_mb":512,"io_weight":100,"max_processes":64,"bandwidth_rate_kbps":256,
             "max_domains":4,"max_databases":4,"max_ssh_keys":4,"max_cron_jobs":4,"default_php":"8.2"
         })),
     );
@@ -314,7 +320,9 @@ fn run_api() -> ApiRun {
         &csrf,
         "PATCH",
         &format!("/v1/users/{user_id}/limits"),
-        Some(json!({"quota_mb":2048,"quota_inodes":9000,"max_domains":2})),
+        Some(
+            json!({"quota_mb":2048,"quota_inodes":9000,"max_domains":2,"cpu_quota_percent":50,"memory_limit_mb":256,"io_weight":200,"max_processes":32,"bandwidth_rate_kbps":128}),
+        ),
     );
     expect_ok(status, &value, "api overrides");
     let (status, value) = api_request(
@@ -482,6 +490,16 @@ fn run_cli() -> (Fixture, Value, Value, Value) {
             "5000",
             "--bandwidth-mb",
             "20000",
+            "--cpu-quota-percent",
+            "100",
+            "--memory-limit-mb",
+            "512",
+            "--io-weight",
+            "100",
+            "--max-processes",
+            "64",
+            "--bandwidth-rate-kbps",
+            "256",
             "--max-domains",
             "4",
             "--max-databases",
@@ -535,6 +553,16 @@ fn run_cli() -> (Fixture, Value, Value, Value) {
             "9000",
             "--max-domains",
             "2",
+            "--cpu-quota-percent",
+            "50",
+            "--memory-limit-mb",
+            "256",
+            "--io-weight",
+            "200",
+            "--max-processes",
+            "32",
+            "--bandwidth-rate-kbps",
+            "128",
             "--json",
         ],
         None,
@@ -789,6 +817,11 @@ fn run_tui() -> Fixture {
                 quota_mb: Some(Some(2048)),
                 quota_inodes: Some(Some(9000)),
                 max_domains: Some(Some(2)),
+                cpu_quota_percent: Some(Some(50)),
+                memory_limit_mb: Some(Some(256)),
+                io_weight: Some(Some(200)),
+                max_processes: Some(Some(32)),
+                bandwidth_rate_kbps: Some(Some(128)),
                 ..Default::default()
             },
             clear_all: false,
@@ -1023,11 +1056,11 @@ fn snapshot(fixture: &Fixture) -> Value {
     .collect::<Vec<_>>();
     let packages = rows(
         &connection,
-        "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains, max_databases, max_ssh_keys, max_cron_jobs, default_php FROM packages ORDER BY id",
+        "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, cpu_quota_percent, memory_limit_mb, io_weight, max_processes, bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys, max_cron_jobs, default_php FROM packages ORDER BY id",
     );
     let overrides = rows(
         &connection,
-        "SELECT user_id, quota_mb, quota_inodes, bandwidth_mb, max_domains, max_databases, max_ssh_keys, max_cron_jobs, php FROM user_overrides ORDER BY user_id",
+        "SELECT user_id, quota_mb, quota_inodes, bandwidth_mb, cpu_quota_percent, memory_limit_mb, io_weight, max_processes, bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys, max_cron_jobs, php FROM user_overrides ORDER BY user_id",
     );
     let domains = rows(
         &connection,

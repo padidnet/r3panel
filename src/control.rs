@@ -513,6 +513,16 @@ pub struct OverridePatch {
     pub quota_inodes: Option<Option<u64>>,
     /// Set or clear bandwidth_mb override.
     pub bandwidth_mb: Option<Option<u64>>,
+    /// Set or clear cpu_quota_percent override.
+    pub cpu_quota_percent: Option<Option<u32>>,
+    /// Set or clear memory_limit_mb override.
+    pub memory_limit_mb: Option<Option<u64>>,
+    /// Set or clear io_weight override.
+    pub io_weight: Option<Option<u32>>,
+    /// Set or clear max_processes override.
+    pub max_processes: Option<Option<u32>>,
+    /// Set or clear bandwidth_rate_kbps override.
+    pub bandwidth_rate_kbps: Option<Option<u32>>,
     /// Set or clear max_domains override.
     pub max_domains: Option<Option<u32>>,
     /// Set or clear max_databases override.
@@ -553,6 +563,21 @@ pub fn update_user_overrides(
     }
     if let Some(value) = patch.bandwidth_mb {
         overrides.bandwidth_mb = value;
+    }
+    if let Some(value) = patch.cpu_quota_percent {
+        overrides.cpu_quota_percent = value;
+    }
+    if let Some(value) = patch.memory_limit_mb {
+        overrides.memory_limit_mb = value;
+    }
+    if let Some(value) = patch.io_weight {
+        overrides.io_weight = value;
+    }
+    if let Some(value) = patch.max_processes {
+        overrides.max_processes = value;
+    }
+    if let Some(value) = patch.bandwidth_rate_kbps {
+        overrides.bandwidth_rate_kbps = value;
     }
     if let Some(value) = patch.max_domains {
         overrides.max_domains = value;

@@ -1425,6 +1425,7 @@ fn password_change_keeps_current_session_and_revokes_others() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
 fn metrics_are_root_only_and_count_active_throttles() {
     let mut fixture = fixture("metrics");
     add_user(&mut fixture.app, "admin", "correct horse battery", "root");
@@ -1441,6 +1442,9 @@ fn metrics_are_root_only_and_count_active_throttles() {
             .login_ip_failed("203.0.113.5", now, LOGIN_WINDOW)
             .unwrap();
     }
+    app.store
+        .record_helper_run(10, 12, false, "probe failure")
+        .unwrap();
     let response = app.handle(authed("GET", "/v1/metrics", &root_cookie, "", None));
     assert_eq!(response.status, 200, "{}", response.body);
     let body = value(&response);
@@ -1450,6 +1454,18 @@ fn metrics_are_root_only_and_count_active_throttles() {
     assert_eq!(body["ip"]["tracked"], json!(1));
     assert_eq!(body["ip"]["blocked"], json!(1));
     assert_eq!(body["ip"]["failures"], json!(30));
+    assert_eq!(body["users"]["total"], json!(2));
+    assert_eq!(body["users"]["by_state"]["stopped"], json!(2));
+    assert_eq!(body["users"]["disabled"], json!(0));
+    assert_eq!(body["users"]["root"], json!(1));
+    assert_eq!(body["domains"]["total"], json!(0));
+    assert_eq!(body["helper"]["runs_total"], json!(1));
+    assert_eq!(body["helper"]["failures_total"], json!(1));
+    assert_eq!(body["helper"]["consecutive_failures"], json!(1));
+    assert_eq!(body["helper"]["last_success_at"], Value::Null);
+    assert_eq!(body["helper"]["last_error"], json!("probe failure"));
+    assert_eq!(body["helper"]["queue_pending"], json!(0));
+    assert_eq!(body["bandwidth"]["used_bytes"], json!(0));
     let (alice_cookie, _) = login(app, "alice", "correct horse battery");
     assert_eq!(
         app.handle(authed("GET", "/v1/metrics", &alice_cookie, "", None))
@@ -1464,6 +1480,19 @@ fn metrics_are_root_only_and_count_active_throttles() {
         "r3panel_login_throttle_tracked{scope=\"username\"} 2",
         "r3panel_login_throttle_blocked{scope=\"username\"} 1",
         "r3panel_login_throttle_failures{scope=\"ip\"} 30",
+        "r3panel_helper_runs_total 1",
+        "r3panel_helper_failures_total 1",
+        "r3panel_helper_consecutive_failures 1",
+        "r3panel_helper_last_success_timestamp_seconds 0",
+        "r3panel_users_total 2",
+        "r3panel_users{state=\"stopped\"} 2",
+        "r3panel_users_root 1",
+        "r3panel_domains_total 0",
+        "r3panel_domains{status=\"verified\"} 0",
+        "r3panel_bandwidth_used_bytes{period=",
+        "r3panel_bandwidth_limited_users 0",
+        "r3panel_api_requests_total{method=\"GET\",route=\"/v1/metrics\",status=\"200\"} 1",
+        "r3panel_api_request_failures_total{method=\"GET\",route=\"/v1/metrics\",status=\"403\"} 1",
     ] {
         assert!(prometheus.body.contains(line), "missing {line}");
     }
@@ -2547,7 +2576,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(16));
+    assert_eq!(status_value["schema_version"], json!(17));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2634,7 +2663,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(16));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(17));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -2747,6 +2776,11 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
                 quota_mb: 0,
                 quota_inodes: 0,
                 bandwidth_mb: 0,
+                cpu_quota_percent: 0,
+                memory_limit_mb: 0,
+                io_weight: 0,
+                max_processes: 0,
+                bandwidth_rate_kbps: 0,
                 max_domains: 0,
                 max_databases: 0,
                 max_ssh_keys: 0,
@@ -2924,6 +2958,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 quota_mb: 0,
                 quota_inodes: 0,
                 bandwidth_mb: 0,
+                cpu_quota_percent: 0,
+                memory_limit_mb: 0,
+                io_weight: 0,
+                max_processes: 0,
+                bandwidth_rate_kbps: 0,
                 max_domains: 0,
                 max_databases: 0,
                 max_ssh_keys: 0,
@@ -2941,6 +2980,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 quota_mb: 512,
                 quota_inodes: 1000,
                 bandwidth_mb: 1000,
+                cpu_quota_percent: 0,
+                memory_limit_mb: 0,
+                io_weight: 0,
+                max_processes: 0,
+                bandwidth_rate_kbps: 0,
                 max_domains: 1,
                 max_databases: 1,
                 max_ssh_keys: 1,
@@ -3131,6 +3175,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "quota_mb" => json!(1024),
                         "quota_inodes" => json!(2000),
                         "bandwidth_mb" => json!(5000),
+                        "cpu_quota_percent" => json!(100),
+                        "memory_limit_mb" => json!(512),
+                        "io_weight" => json!(100),
+                        "max_processes" => json!(64),
+                        "bandwidth_rate_kbps" => json!(256),
                         "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => {
                             json!(2)
                         }
@@ -3142,6 +3191,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "quota_mb" => json!(2048),
                     "quota_inodes" => json!(3000),
                     "bandwidth_mb" => json!(6000),
+                    "cpu_quota_percent" => json!(200),
+                    "memory_limit_mb" => json!(1024),
+                    "io_weight" => json!(200),
+                    "max_processes" => json!(128),
+                    "bandwidth_rate_kbps" => json!(512),
                     "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(3),
                     "default_php" => json!("8.2"),
                     other => panic!("no optional probe value for updatePackage.{other}"),
@@ -3150,6 +3204,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "quota_mb" => json!(256),
                     "quota_inodes" => json!(512),
                     "bandwidth_mb" => json!(1024),
+                    "cpu_quota_percent" => json!(50),
+                    "memory_limit_mb" => json!(256),
+                    "io_weight" => json!(200),
+                    "max_processes" => json!(32),
+                    "bandwidth_rate_kbps" => json!(128),
                     "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(2),
                     "php" => json!("8.3"),
                     "clear" => json!(true),

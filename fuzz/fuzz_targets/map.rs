@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
             "shop".to_string(),
             "public_html".to_string(),
             socket.clone(),
+            0,
         ));
     }
     if let Ok(rendered) = map::render_checked(&rows, &config) {

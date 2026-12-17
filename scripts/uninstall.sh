@@ -264,6 +264,11 @@ while IFS='|' read -r kind value extra; do
     fi
 done < "$LIST"
 
+# Remove helper-generated per-user resource slices.
+for slice in /etc/systemd/system/r3panel-user-*.slice; do
+    [ -e "$slice" ] || continue
+    rm -f -- "$slice"
+done
 if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi

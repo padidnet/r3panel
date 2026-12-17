@@ -64,6 +64,7 @@ state_dir       = /var/lib/r3panel
 user_root       = /home
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
+systemd_unit_dir = /etc/systemd/system
 id_base         = 30000
 php_pool_dir    = /etc/php/{version}/fpm/pool.d
 php_extension_dir =
@@ -163,11 +164,13 @@ The installer writes:
   `/var/log/nginx/r3panel-bandwidth.log` using `log_format r3panel_bandwidth`.
 - `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
   `files.conf`, and the initial `generated/tenants.map` (which maps
-  `$r3panel_bw_limit` to each user's over-limit marker).
+  `$r3panel_bw_limit` to each user's over-limit marker and `$r3panel_rate` to
+  the per-host response rate cap).
 - systemd units in `/etc/systemd/system/`: `r3panel.service`,
   `r3panel-helper.service`, `r3panel-helper-boot.service`,
   `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
-  `r3panel-files@.service` and `r3panel-files@.socket`.
+  `r3panel-files@.service`, `r3panel-files@.socket`, plus helper-generated
+  per-user resource slices `r3panel-user-<username>.slice`.
 
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
 at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir,
@@ -610,16 +613,23 @@ Endpoints:
 | `GET` | `/v1/files/authorize` | internal nginx `auth_request`; cookie, Basic password, or scoped API token (method-aware `files:read`/`files:write`) |
 | `GET` | `/v1/adminer/authorize` | internal nginx `auth_request`; cookie, Basic password, or token with `account:write` |
 
-`GET /v1/metrics` returns identity-free counters for the active window:
+`GET /v1/metrics` returns throttle counters plus operational metrics (root-only):
 
 ```json
 {"window_seconds":900,
  "username":{"limit":10,"tracked":2,"blocked":1,"failures":11},
- "ip":{"limit":30,"tracked":4,"blocked":1,"failures":37}}
+ "ip":{"limit":30,"tracked":4,"blocked":1,"failures":37},
+ "users":{"total":4,"by_state":{"running":2,"stopped":2},"disabled":0,"root":1},
+ "domains":{"total":2,"by_status":{"verified":2,"pending":0,"failing":0}},
+ "helper":{"queue_pending":0,"active_rename_jobs":0,"runs_total":12,
+           "failures_total":0,"consecutive_failures":0,
+           "last_started_at":1766000000,"last_finished_at":1766000000,
+           "last_success_at":1766000000,"last_error":""},
+ "bandwidth":{"period":"2026-12","used_bytes":1572864,"limited_users":0}}
 ```
 
 `GET /v1/metrics/prometheus` exports the same counters as Prometheus 0.0.4
-gauges, with a `scope="username|ip"` label:
+gauges/text, plus in-process API request counters:
 
 ```text
 r3panel_login_throttle_window_seconds 900
@@ -627,10 +637,35 @@ r3panel_login_throttle_limit{scope="username"} 10
 r3panel_login_throttle_tracked{scope="username"} 2
 r3panel_login_throttle_blocked{scope="username"} 1
 r3panel_login_throttle_failures{scope="ip"} 37
+r3panel_api_requests_total{method="GET",route="/v1/users/{user_id}",status="200"} 3
+r3panel_api_request_failures_total{method="GET",route="/v1/metrics",status="403"} 1
+r3panel_helper_queue_pending 0
+r3panel_helper_active_rename_jobs 0
+r3panel_helper_runs_total 12
+r3panel_helper_failures_total 0
+r3panel_helper_consecutive_failures 0
+r3panel_helper_last_success_timestamp_seconds 1766000000
+r3panel_helper_last_run_timestamp_seconds 1766000000
+r3panel_users_total 4
+r3panel_users{state="running"} 2
+r3panel_users{state="stopped"} 2
+r3panel_users_disabled 0
+r3panel_users_root 1
+r3panel_domains_total 2
+r3panel_domains{status="verified"} 2
+r3panel_domains{status="pending"} 0
+r3panel_domains{status="failing"} 0
+r3panel_bandwidth_used_bytes{period="2026-12"} 1572864
+r3panel_bandwidth_limited_users 0
 ```
 
-It is unauthenticated because it exposes only aggregate counts; restrict it at
-nginx with `allow`/`deny` or `auth_basic` if the panel host is not private.
+API counters are in-process (reset when `r3panel.service` restarts) and label
+only matched route pattern, method and status—never raw paths or usernames.
+Helper run/failure counters and timestamps are persisted in the `helper_state`
+SQLite row; queue/rename/user/domain/bandwidth gauges are read from live panel
+state. Prometheus is unauthenticated and exposes only aggregate counts plus
+route/status labels; restrict it at nginx with `allow`/`deny` or `auth_basic` if
+the panel host is not private.
 Prometheus scrape example:
 
 ```yaml
@@ -653,7 +688,7 @@ session tokens and API tokens are stored hashed (API token secrets are 256-bit
 random values). The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v16).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v17).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -668,7 +703,10 @@ and nullable `user_overrides`; effective quota/inode/PHP values stay on the
 user row for helper compatibility. Schema v15 adds monthly bandwidth usage,
 per-user warning/limit state and the helper's nginx log cursor. Schema v16 adds
 hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
-metadata. Upgrading older RC data requires recreating/migrating accounts.
+metadata. Schema v17 adds package/override resource-isolation columns
+(`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes`,
+`bandwidth_rate_kbps`) and the persistent `helper_state` observability row.
+Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
 
@@ -968,9 +1006,46 @@ Documented bandwidth product decisions:
   discard a short tail between the last helper tick and rotation; operators who
   need exact accounting should disable rotation for this dedicated log or run
   the helper before rotating it, and can lower the timer interval.
-- **Per-package policy overrides and Mbps speed shaping are deferred.** Policies
-  stay global in `r3panel.conf`, and `bandwidth_mb` is a monthly transfer
-  allowance rather than a traffic-shaping rate.
+- **Per-package HTTP response rate shaping is supported
+  (`bandwidth_rate_kbps` → nginx `limit_rate`); kernel/tc aggregate shaping is
+  deferred.** `bandwidth_mb` remains a monthly transfer allowance, not Mbps.
+  `notify` stays the default; `http_limit` is opt-in.
+
+### Resource isolation and HTTP rate shaping
+
+Packages and per-user overrides accept:
+
+| Field | Meaning |
+|---|---|
+| `cpu_quota_percent` | systemd `CPUQuota=` percent; `0` unlimited, `100` = one CPU core |
+| `memory_limit_mb` | systemd `MemoryMax=` for the per-user slice; `0` unlimited |
+| `io_weight` | systemd `IOWeight=` (1–10000); `0` leaves the system default |
+| `max_processes` | systemd `TasksMax=` for the per-user slice; `0` unlimited |
+| `bandwidth_rate_kbps` | nginx HTTP `limit_rate` per response in KiB/s; `0` unlimited |
+
+The helper writes root-owned `/etc/systemd/system/r3panel-user-<username>.slice`
+for each non-deleted user and places `r3panel-dufs@<username>.service` and
+`r3panel-files@<username>.service` in that slice. Limit changes enqueue assigned
+users; the helper rewrites the slice, runs `systemctl daemon-reload`, and
+restarts running per-user file units to apply cgroup limits live. Deleted users'
+slices are removed on delete and uninstall cleanup. PHP-FPM remains a shared
+per-version master bounded by its pool configuration, and cron remains the
+shared cron daemon bounded by per-job `timeout`/`ulimit`/memory limits; those
+shared services are not yet placed in per-user slices.
+
+`bandwidth_rate_kbps` is emitted as a numeric `$r3panel_rate` entry (bytes/s)
+in the generated nginx map and applied with `limit_rate $r3panel_rate;` in
+hosted-site static and PHP locations. It is a per-connection nginx cap, not
+kernel/tc aggregate shaping, so parallel connections can exceed the per-response
+rate. Example:
+
+```sh
+r3panel package add starter --quota-mb 2048 --bandwidth-mb 50000 \
+    --cpu-quota-percent 100 --memory-limit-mb 512 --io-weight 100 \
+    --max-processes 64 --bandwidth-rate-kbps 1024 --default-php 8.2
+r3panel user override shop --cpu-quota-percent 50 --memory-limit-mb 256 \
+    --max-processes 32 --bandwidth-rate-kbps 512
+```
 
 ## 16. Terminal UI and system reads
 

@@ -423,23 +423,58 @@ wait_for "site works after bandwidth limit raise" sh -c '
 api GET "/v1/users/$SHOP_ID/bandwidth" >/tmp/bw-api-raised.json
 jq -e '.limit_mb == 100 and .limited == false' /tmp/bw-api-raised.json >/dev/null
 
+log "per-user cgroup slice limits and nginx bandwidth shaping"
+r3panel --config "$CONFIG" package update starter \
+    --cpu-quota-percent 50 --memory-limit-mb 256 --io-weight 100 \
+    --max-processes 32 --bandwidth-rate-kbps 64 --json >/tmp/resource-package.json
+jq -e '.cpu_quota_percent == 50 and .memory_limit_mb == 256 and .io_weight == 100 and .max_processes == 32 and .bandwidth_rate_kbps == 64' \
+    /tmp/resource-package.json >/dev/null
+run_helper
+test -f /etc/systemd/system/r3panel-user-store.slice
+grep -q '^CPUQuota=50%$' /etc/systemd/system/r3panel-user-store.slice
+grep -q '^MemoryMax=256M$' /etc/systemd/system/r3panel-user-store.slice
+grep -q '^IOWeight=100$' /etc/systemd/system/r3panel-user-store.slice
+grep -q '^TasksMax=32$' /etc/systemd/system/r3panel-user-store.slice
+test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "r3panel-user-store.slice"
+wait_for "nginx rate map updated" grep -q "^$SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
+dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=128 2>/dev/null
+chown store:store /home/store/sites/shop/rate.bin
+chmod 0644 /home/store/sites/shop/rate.bin
+RATE_SPEED="$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/rate.bin -o /dev/null -w '%{speed_download}')"
+awk -v speed="$RATE_SPEED" 'BEGIN { exit !(speed > 0 && speed < 100000) }'
+echo "shaped download speed: $RATE_SPEED bytes/s"
+rm -f /home/store/sites/shop/rate.bin
+
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 16 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 17 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
 jq -e 'length > 0 and length <= 100 and any(.[]; .action == "package.create")' /tmp/audit-all.json >/dev/null
 r3panel --config "$CONFIG" metrics --json >/tmp/metrics.json
-jq -e '.window_seconds == 900 and .username.limit == 10 and .ip.limit == 30' /tmp/metrics.json >/dev/null
-r3panel --config "$CONFIG" metrics | grep -q 'r3panel_login_throttle_window_seconds 900'
+jq -e '.window_seconds == 900 and .username.limit == 10 and .ip.limit == 30 and .helper.runs_total >= 1 and .users.total >= 2 and has("domains") and has("bandwidth")' /tmp/metrics.json >/dev/null
+r3panel --config "$CONFIG" metrics >/tmp/metrics.prom
+grep -q 'r3panel_login_throttle_window_seconds 900' /tmp/metrics.prom
+grep -q 'r3panel_helper_runs_total ' /tmp/metrics.prom
+grep -q 'r3panel_users_total ' /tmp/metrics.prom
+grep -q 'r3panel_domains_total ' /tmp/metrics.prom
+grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 16 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 17 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs-api.json >/dev/null
+root_api GET /v1/metrics >/tmp/metrics-api.json
+jq -e '.helper.runs_total >= 1 and .helper.failures_total == 0 and .users.total >= 2 and .domains.total >= 1 and .bandwidth.used_bytes >= 2097152' /tmp/metrics-api.json >/dev/null
+curl -sS -H "Host: $PANEL_HOST" https://127.0.0.1:8443/v1/metrics/prometheus >/tmp/prometheus.txt
+grep -q 'r3panel_api_requests_total{' /tmp/prometheus.txt
+grep -q 'r3panel_helper_queue_pending ' /tmp/prometheus.txt
+grep -q 'r3panel_users{state="running"}' /tmp/prometheus.txt
+grep -q 'r3panel_domains{status="verified"}' /tmp/prometheus.txt
+grep -q 'r3panel_bandwidth_limited_users ' /tmp/prometheus.txt
 if r3panel --config "$CONFIG" tui </dev/null >/tmp/tui.out 2>/tmp/tui.err; then
     echo "tui unexpectedly ran without an interactive terminal" >&2
     exit 1
@@ -508,6 +543,7 @@ test ! -e /usr/local/libexec/r3panel-helper
 test ! -e /etc/r3panel/r3panel.conf
 test ! -e /etc/r3panel/install-manifest
 test ! -e /etc/systemd/system/r3panel.service
+test ! -e /etc/systemd/system/r3panel-user-store.slice
 test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php

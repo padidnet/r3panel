@@ -559,7 +559,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(16));
+    assert_eq!(status["schema_version"], json!(17));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture

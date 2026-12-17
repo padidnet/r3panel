@@ -121,11 +121,20 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             if filtered.len() > 1 {
                 return Err(USAGE.into());
             }
-            let snapshot = system::throttle_snapshot(&store, now()?)?;
+            let at = now()?;
+            let snapshot = system::throttle_snapshot(&store, at)?;
+            let operational = system::operational_metrics(&store, &config, at)?;
             if json {
-                print_json(present::throttle_metrics(&snapshot));
+                print_json(present::metrics(&snapshot, &operational));
             } else {
-                print!("{}", system::render_prometheus(&snapshot));
+                print!(
+                    "{}",
+                    system::render_prometheus(
+                        &snapshot,
+                        &operational,
+                        &r3panel::metrics::ApiMetrics::default()
+                    )
+                );
             }
             Ok(())
         }

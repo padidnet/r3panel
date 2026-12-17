@@ -3,6 +3,42 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.5.0 — 2026-12-17
+
+### Added
+
+- Observability metrics on existing JSON `/v1/metrics` and Prometheus
+  `/v1/metrics/prometheus` endpoints:
+  - in-process API request counters by matched route pattern, method and status,
+    plus API failure counters (4xx/5xx);
+  - persisted helper run/failure counters, consecutive failures and last
+    run/success timestamps (`helper_state`, schema v17);
+  - helper queue/active-rename gauges, user lifecycle-state gauges, domain
+    verification-status gauges and monthly bandwidth used/limited-user gauges.
+  JSON metrics remain root-only; Prometheus remains aggregate/label-bounded with
+  no raw paths/usernames/secrets.
+- Per-user resource isolation policy on packages and overrides:
+  - `cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes` generate
+    root-owned per-user systemd slices (`r3panel-user-<username>.slice`) applied
+    to the user's Dufs and files-proxy services; helper daemon-reloads and
+    restarts running file units on limit changes, and removes slices on
+    delete/uninstall;
+  - `bandwidth_rate_kbps` drives a generated nginx `$r3panel_rate` map and
+    `limit_rate` HTTP response shaping for hosted sites.
+- CLI/TUI/API/OpenAPI parity for new package/override fields, plus integration
+  rehearsal for live slice limits and shaped downloads.
+
+### Changed
+
+- Schema v17 adds resource-policy columns and the helper observability row;
+  existing schema v16 data migrates in place.
+
+### Documentation
+
+- Documented metrics semantics (API counters in-process, helper counters
+  persisted, public Prometheus boundaries), cgroup slice coverage and cleanup,
+  nginx rate-shaping limits, and the shared PHP-FPM/cron limitation.
+
 ## v0.4.0 — 2026-12-16
 
 ### Added

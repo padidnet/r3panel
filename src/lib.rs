@@ -33,6 +33,7 @@ pub mod hosting;
 pub mod http;
 pub mod keys;
 pub mod map;
+pub mod metrics;
 pub mod modes;
 pub mod names;
 pub mod os_password;

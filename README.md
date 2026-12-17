@@ -45,7 +45,9 @@ r3panel user delete shop --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
 r3panel user role shop user
-r3panel package add starter --quota-mb 2048 --max-domains 2 --default-php 8.2
+r3panel package add starter --quota-mb 2048 --max-domains 2 \
+    --cpu-quota-percent 100 --memory-limit-mb 512 --max-processes 64 \
+    --bandwidth-rate-kbps 1024 --default-php 8.2
 r3panel user add blog --package starter            # inherits package limits
 r3panel user package shop starter                   # preserve explicit overrides
 r3panel user override shop --quota-mb 4096          # per-user exception
@@ -70,7 +72,7 @@ r3panel token list shop            # scoped API tokens for automation
 r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
-r3panel metrics                    # Prometheus text; --json for counters
+r3panel metrics                    # Prometheus text; --json for throttle + operational counters
 r3panel jobs                       # queue ids and active rename jobs
 r3panel tui                        # local terminal UI over the same service layer
 
@@ -165,7 +167,10 @@ No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or package hierarchies, no plugin system, no multi-server
 orchestration, no Git-based deployment in v1, no unauthenticated public file
 CRUD API. Schema v16 adds scoped hashed API tokens for third-party automation
-(including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v15
+(including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v17
+adds package/override cgroup resource limits (`cpu_quota_percent`,
+`memory_limit_mb`, `io_weight`, `max_processes`), nginx HTTP rate shaping
+(`bandwidth_rate_kbps`), and persistent helper-run observability state; schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
 packages with per-user overrides while keeping effective quota/inode/PHP values

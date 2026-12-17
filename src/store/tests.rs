@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 16);
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 17);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 17);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 17);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -569,6 +569,11 @@ fn packages_and_user_overrides_roundtrip_with_delete_guard() {
         quota_mb: 1024,
         quota_inodes: 5000,
         bandwidth_mb: 20_000,
+        cpu_quota_percent: 0,
+        memory_limit_mb: 0,
+        io_weight: 0,
+        max_processes: 0,
+        bandwidth_rate_kbps: 0,
         max_domains: 1,
         max_databases: 1,
         max_ssh_keys: 1,
@@ -637,7 +642,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 17);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -645,6 +650,11 @@ fn v13_database_migrates_to_v14_with_packages() {
         quota_mb: 512,
         quota_inodes: 0,
         bandwidth_mb: 0,
+        cpu_quota_percent: 0,
+        memory_limit_mb: 0,
+        io_weight: 0,
+        max_processes: 0,
+        bandwidth_rate_kbps: 0,
         max_domains: 2,
         max_databases: 0,
         max_ssh_keys: 0,
@@ -666,7 +676,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 17);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -756,7 +766,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 16);
+    assert_eq!(store.migrate().unwrap(), 17);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -825,13 +835,71 @@ fn api_tokens_store_hashes_scopes_expiry_and_cascade() {
 }
 
 #[test]
+fn v16_database_migrates_to_v17_with_resource_limits_and_helper_state() {
+    let path = temp_db("migrate-v16");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 17);
+    let helper = store.helper_state().unwrap();
+    assert_eq!(helper.total_runs, 0);
+    store.record_helper_run(10, 12, true, "").unwrap();
+    store.record_helper_run(13, 14, false, "boom").unwrap();
+    let helper = store.helper_state().unwrap();
+    assert_eq!(helper.total_runs, 2);
+    assert_eq!(helper.total_failures, 1);
+    assert_eq!(helper.consecutive_failures, 1);
+    assert_eq!(helper.last_error, "boom");
+    assert_eq!(helper.last_success_at, Some(12));
+    let user = add(&mut store, "shop", 30_000);
+    let fields = PackageFields {
+        name: "limited".to_string(),
+        quota_mb: 512,
+        quota_inodes: 1000,
+        bandwidth_mb: 2000,
+        cpu_quota_percent: 75,
+        memory_limit_mb: 256,
+        io_weight: 100,
+        max_processes: 32,
+        bandwidth_rate_kbps: 128,
+        max_domains: 2,
+        max_databases: 2,
+        max_ssh_keys: 2,
+        max_cron_jobs: 2,
+        default_php: "8.2".to_string(),
+    };
+    let package = store.add_package(&fields, 1).unwrap();
+    assert_eq!(package.cpu_quota_percent, 75);
+    assert_eq!(package.bandwidth_rate_kbps, 128);
+    let overrides = UserOverrides {
+        cpu_quota_percent: Some(50),
+        memory_limit_mb: Some(128),
+        io_weight: Some(200),
+        max_processes: Some(16),
+        bandwidth_rate_kbps: Some(64),
+        ..UserOverrides::default()
+    };
+    store
+        .set_user_limits(user.id, Some(package.id), 512, 1000, "8.2", &overrides, 2)
+        .unwrap();
+    assert_eq!(store.user_overrides(user.id).unwrap(), overrides);
+}
+
+#[test]
 fn snapshot_copies_state_to_a_new_file() {
     let mut store = open("snapshot");
     add(&mut store, "shop", 30_000);
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 16);
+    assert_eq!(copy.schema_version().unwrap(), 17);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

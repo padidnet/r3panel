@@ -819,7 +819,11 @@
       "required": [
         "window_seconds",
         "username",
-        "ip"
+        "ip",
+        "users",
+        "domains",
+        "helper",
+        "bandwidth"
       ],
       "properties": {
         "window_seconds": {
@@ -830,6 +834,121 @@
         },
         "ip": {
           "$ref": "#/components/schemas/ThrottleCounters"
+        },
+        "users": {
+          "type": "object",
+          "required": [
+            "total",
+            "by_state",
+            "disabled",
+            "root"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "by_state": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "disabled": {
+              "type": "integer"
+            },
+            "root": {
+              "type": "integer"
+            }
+          }
+        },
+        "domains": {
+          "type": "object",
+          "required": [
+            "total",
+            "by_status"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "by_status": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "helper": {
+          "type": "object",
+          "required": [
+            "queue_pending",
+            "active_rename_jobs",
+            "runs_total",
+            "failures_total",
+            "consecutive_failures",
+            "last_started_at",
+            "last_finished_at",
+            "last_success_at",
+            "last_error"
+          ],
+          "properties": {
+            "queue_pending": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "active_rename_jobs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "runs_total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failures_total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "consecutive_failures": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "last_started_at": {
+              "type": "integer",
+              "nullable": true
+            },
+            "last_finished_at": {
+              "type": "integer",
+              "nullable": true
+            },
+            "last_success_at": {
+              "type": "integer",
+              "nullable": true
+            },
+            "last_error": {
+              "type": "string"
+            }
+          }
+        },
+        "bandwidth": {
+          "type": "object",
+          "required": [
+            "period",
+            "used_bytes",
+            "limited_users"
+          ],
+          "properties": {
+            "period": {
+              "type": "string"
+            },
+            "used_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limited_users": {
+              "type": "integer"
+            }
+          }
         }
       }
     },
@@ -1051,7 +1170,12 @@
         "max_cron_jobs",
         "default_php",
         "created_at",
-        "updated_at"
+        "updated_at",
+        "cpu_quota_percent",
+        "memory_limit_mb",
+        "io_weight",
+        "max_processes",
+        "bandwidth_rate_kbps"
       ],
       "properties": {
         "id": {
@@ -1096,6 +1220,29 @@
         },
         "updated_at": {
           "type": "integer"
+        },
+        "cpu_quota_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "memory_limit_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "io_weight": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "max_processes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_rate_kbps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
         }
       }
     },
@@ -1122,6 +1269,29 @@
         "bandwidth_mb": {
           "type": "integer",
           "minimum": 0
+        },
+        "cpu_quota_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "memory_limit_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "io_weight": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "max_processes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_rate_kbps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
         },
         "max_domains": {
           "type": "integer",
@@ -1163,6 +1333,29 @@
         "bandwidth_mb": {
           "type": "integer",
           "minimum": 0
+        },
+        "cpu_quota_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "memory_limit_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "io_weight": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "max_processes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bandwidth_rate_kbps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
         },
         "max_domains": {
           "type": "integer",
@@ -1234,6 +1427,34 @@
               "minimum": 0,
               "nullable": true
             },
+            "cpu_quota_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000,
+              "nullable": true
+            },
+            "memory_limit_mb": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "io_weight": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000,
+              "nullable": true
+            },
+            "max_processes": {
+              "type": "integer",
+              "minimum": 0,
+              "nullable": true
+            },
+            "bandwidth_rate_kbps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "nullable": true
+            },
             "max_domains": {
               "type": "integer",
               "minimum": 0,
@@ -1270,7 +1491,12 @@
             "max_databases",
             "max_ssh_keys",
             "max_cron_jobs",
-            "php"
+            "php",
+            "cpu_quota_percent",
+            "memory_limit_mb",
+            "io_weight",
+            "max_processes",
+            "bandwidth_rate_kbps"
           ],
           "properties": {
             "quota_mb": {
@@ -1284,6 +1510,29 @@
             "bandwidth_mb": {
               "type": "integer",
               "minimum": 0
+            },
+            "cpu_quota_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
+            "memory_limit_mb": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "io_weight": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000
+            },
+            "max_processes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "bandwidth_rate_kbps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
             },
             "max_domains": {
               "type": "integer",
@@ -1325,6 +1574,34 @@
         "bandwidth_mb": {
           "type": "integer",
           "minimum": 0,
+          "nullable": true
+        },
+        "cpu_quota_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "nullable": true
+        },
+        "memory_limit_mb": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "io_weight": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "nullable": true
+        },
+        "max_processes": {
+          "type": "integer",
+          "minimum": 0,
+          "nullable": true
+        },
+        "bandwidth_rate_kbps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
           "nullable": true
         },
         "max_domains": {

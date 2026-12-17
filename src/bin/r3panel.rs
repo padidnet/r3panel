@@ -693,12 +693,17 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             } else {
                 for package in packages {
                     println!(
-                        "{} {} quota_mb={} quota_inodes={} bandwidth_mb={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+                        "{} {} quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
                         package.id,
                         package.name,
                         package.quota_mb,
                         package.quota_inodes,
                         package.bandwidth_mb,
+                        package.cpu_quota_percent,
+                        package.memory_limit_mb,
+                        package.io_weight,
+                        package.max_processes,
+                        package.bandwidth_rate_kbps,
                         package.max_domains,
                         package.max_databases,
                         package.max_ssh_keys,
@@ -734,6 +739,17 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 quota_mb: existing.as_ref().map_or(0, |package| package.quota_mb),
                 quota_inodes: existing.as_ref().map_or(0, |package| package.quota_inodes),
                 bandwidth_mb: existing.as_ref().map_or(0, |package| package.bandwidth_mb),
+                cpu_quota_percent: existing
+                    .as_ref()
+                    .map_or(0, |package| package.cpu_quota_percent),
+                memory_limit_mb: existing
+                    .as_ref()
+                    .map_or(0, |package| package.memory_limit_mb),
+                io_weight: existing.as_ref().map_or(0, |package| package.io_weight),
+                max_processes: existing.as_ref().map_or(0, |package| package.max_processes),
+                bandwidth_rate_kbps: existing
+                    .as_ref()
+                    .map_or(0, |package| package.bandwidth_rate_kbps),
                 max_domains: existing.as_ref().map_or(0, |package| package.max_domains),
                 max_databases: existing.as_ref().map_or(0, |package| package.max_databases),
                 max_ssh_keys: existing.as_ref().map_or(0, |package| package.max_ssh_keys),
@@ -755,6 +771,11 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     "--quota-mb" => fields.quota_mb = value.parse()?,
                     "--quota-inodes" => fields.quota_inodes = value.parse()?,
                     "--bandwidth-mb" => fields.bandwidth_mb = value.parse()?,
+                    "--cpu-quota-percent" => fields.cpu_quota_percent = value.parse()?,
+                    "--memory-limit-mb" => fields.memory_limit_mb = value.parse()?,
+                    "--io-weight" => fields.io_weight = value.parse()?,
+                    "--max-processes" => fields.max_processes = value.parse()?,
+                    "--bandwidth-rate-kbps" => fields.bandwidth_rate_kbps = value.parse()?,
                     "--max-domains" => fields.max_domains = value.parse()?,
                     "--max-databases" => fields.max_databases = value.parse()?,
                     "--max-ssh-keys" => fields.max_ssh_keys = value.parse()?,
@@ -799,7 +820,7 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: package list | package add <name> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--default-php V] | package update <name|id> [options] | package remove <name|id>".into()),
+        _ => Err("usage: package list | package add <name> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--default-php V] | package update <name|id> [options] | package remove <name|id>".into()),
     }
 }
 

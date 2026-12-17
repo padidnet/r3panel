@@ -29,8 +29,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    auth, config, cron, databases, domains, hosting, keys, map, names, os_password, plan, queue,
-    quota, secrets, store, txt,
+    auth, config, cron, databases, domains, hosting, keys, map, names, os_password, packages, plan,
+    queue, quota, secrets, store, txt,
 };
 
 const USAGE: &str = "\
@@ -97,12 +97,20 @@ fn run(args: Vec<String>) -> Result<(), String> {
         &config.chpasswd_bin,
     );
 
-    match command.as_str() {
+    let started_at = now();
+    let result = match command.as_str() {
         "boot" => boot(&config, &store, &mut runner),
         "reconcile" => reconcile(&config, &mut store, &mut runner),
         "purge" => purge(&config, &mut store, &mut runner),
         other => Err(format!("unknown command `{other}`")),
+    };
+    let finished_at = now();
+    let ok = result.is_ok();
+    let error = result.as_ref().err().cloned().unwrap_or_default();
+    if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
+        eprintln!("r3panel-helper: failed to record helper state: {record_error}");
     }
+    result
 }
 
 /// Execute privileged commands. `mock` records commands instead of running
@@ -1121,6 +1129,7 @@ fn cleanup_committed_rename(
         runner.sql(&plan::database_drop_sql(&database.old_name))?;
     }
     runner.sql(&plan::database_account_drop_sql(&manifest.old_username))?;
+    sync_slices(config, store, runner)?;
     runner.exec(
         "systemctl",
         &[
@@ -1333,6 +1342,7 @@ fn reconcile(
 ) -> Result<(), String> {
     let mut verified = verified::Verified::open(&config.verified_db)?;
     let mut routing_changed = process_renames(config, store, runner)?;
+    sync_slices(config, store, runner)?;
     loop {
         let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
         if ids.is_empty() {
@@ -1366,8 +1376,10 @@ fn reconcile(
     if routing_changed || map_changed {
         reload_nginx(config, runner)?;
     }
+    sync_slices(config, store, runner)?;
     bandwidth_tally::sync(config, store, now())?;
-    purge(config, store, runner)
+    purge(config, store, runner)?;
+    sync_slices(config, store, runner)
 }
 
 /// Converge one tenant to its desired state. Returns whether routing changed.
@@ -1950,6 +1962,11 @@ fn sync_map(
         .into_iter()
         .map(|user| (user.id, user))
         .collect();
+    let mut rates = std::collections::HashMap::new();
+    for user in users.values() {
+        let effective = user_effective_limits(store, user)?;
+        rates.insert(user.id, effective.bandwidth_rate_kbps);
+    }
     let mut rows = Vec::new();
     for domain in store.domains().map_err(|error| error.to_string())? {
         if let Some(entry) = verified.get(&domain.host)? {
@@ -1959,11 +1976,13 @@ fn sync_map(
                 };
                 let socket =
                     names::domain_socket(&config.run_dir, &owner.username, &domain.php, &owner.php);
+                let rate_bytes = u64::from(rates.get(&owner.id).copied().unwrap_or(0)) * 1024;
                 rows.push((
                     domain.host,
                     owner.username.clone(),
                     domain.web_path.clone(),
                     socket.display().to_string(),
+                    rate_bytes,
                 ));
             }
         }
@@ -1976,6 +1995,102 @@ fn sync_map(
     map::write(&config.nginx_map, &content)
         .map_err(|error| format!("{}: {error}", config.nginx_map.display()))?;
     Ok(true)
+}
+
+fn user_effective_limits(
+    store: &store::Store,
+    user: &store::User,
+) -> Result<packages::EffectiveLimits, String> {
+    let package = match user.package_id {
+        Some(id) => store.package_by_id(id).map_err(|error| error.to_string())?,
+        None => None,
+    };
+    let overrides = store
+        .user_overrides(user.id)
+        .map_err(|error| error.to_string())?;
+    Ok(packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    ))
+}
+
+fn sync_slices(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    trusted_directory(&config.systemd_unit_dir, !cfg!(test))?;
+    let mut desired = std::collections::BTreeMap::new();
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state == "deleted" {
+            continue;
+        }
+        let effective = user_effective_limits(store, &user)?;
+        desired.insert(
+            user.username.clone(),
+            (
+                plan::slice_unit_name(&user.username),
+                plan::slice_unit(&user.username, &effective),
+                user.state.clone(),
+            ),
+        );
+    }
+    let mut changed = Vec::new();
+    let mut changed_extras_reload = false;
+    for (username, (filename, content, state)) in &desired {
+        let path = config.systemd_unit_dir.join(filename);
+        if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+            continue;
+        }
+        let temporary = path.with_extension("slice.tmp");
+        fs::write(&temporary, content.as_bytes())
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if state == "running" {
+            changed.push(username.clone());
+        } else {
+            // Record that the slice file changed so daemon-reload still runs.
+            changed_extras_reload = true;
+        }
+    }
+    let mut removed = false;
+    let desired_names: std::collections::BTreeSet<&str> =
+        desired.values().map(|(name, _, _)| name.as_str()).collect();
+    for entry in fs::read_dir(&config.systemd_unit_dir)
+        .map_err(|error| format!("{}: {error}", config.systemd_unit_dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("unit dir: {error}"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with("r3panel-user-")
+            && name.ends_with(".slice")
+            && !desired_names.contains(name)
+        {
+            fs::remove_file(entry.path())
+                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+            removed = true;
+        }
+    }
+    if changed.is_empty() && !removed && !changed_extras_reload {
+        return Ok(());
+    }
+    runner.exec("systemctl", &["daemon-reload".to_string()])?;
+    for username in changed {
+        for unit in [
+            names::dufs_service(&username),
+            names::files_proxy_service(&username),
+        ] {
+            runner.exec_ok("systemctl", &["try-restart".into(), unit]);
+        }
+    }
+    Ok(())
 }
 
 fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), String> {

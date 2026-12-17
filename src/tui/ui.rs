@@ -303,6 +303,17 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
                             o.max_domains, o.max_databases, o.max_ssh_keys, o.max_cron_jobs
                         ),
                     ),
+                    field(
+                        "resources",
+                        format!(
+                            "cpu={}% mem={}M io={} tasks={} rate={}KiB/s",
+                            e.cpu_quota_percent,
+                            e.memory_limit_mb,
+                            e.io_weight,
+                            e.max_processes,
+                            e.bandwidth_rate_kbps
+                        ),
+                    ),
                 ]
             }))
             .collect::<Vec<_>>()
@@ -381,6 +392,14 @@ fn render_packages(frame: &mut Frame, area: Rect, state: &TuiState) {
                 field("quota_mb", package.quota_mb.to_string()),
                 field("quota_inodes", package.quota_inodes.to_string()),
                 field("bandwidth_mb", package.bandwidth_mb.to_string()),
+                field("cpu_quota_percent", package.cpu_quota_percent.to_string()),
+                field("memory_limit_mb", package.memory_limit_mb.to_string()),
+                field("io_weight", package.io_weight.to_string()),
+                field("max_processes", package.max_processes.to_string()),
+                field(
+                    "bandwidth_rate_kbps",
+                    package.bandwidth_rate_kbps.to_string(),
+                ),
                 field("max_domains", package.max_domains.to_string()),
                 field("max_databases", package.max_databases.to_string()),
                 field("max_ssh_keys", package.max_ssh_keys.to_string()),
@@ -1049,7 +1068,7 @@ mod tests {
         Data {
             status: Status {
                 version: "0.2.0".to_string(),
-                schema_version: 16,
+                schema_version: 17,
                 state_dir: "/var/lib/r3panel".to_string(),
                 user_root: "/home".to_string(),
                 run_dir: "/run/r3panel".to_string(),
@@ -1108,6 +1127,11 @@ mod tests {
                 quota_mb: 1024,
                 quota_inodes: 5000,
                 bandwidth_mb: 20_000,
+                cpu_quota_percent: 0,
+                memory_limit_mb: 0,
+                io_weight: 0,
+                max_processes: 0,
+                bandwidth_rate_kbps: 0,
                 max_domains: 2,
                 max_databases: 2,
                 max_ssh_keys: 2,
@@ -1227,6 +1251,11 @@ mod tests {
                     quota_mb: 2048,
                     quota_inodes: 5000,
                     bandwidth_mb: 20_000,
+                    cpu_quota_percent: 0,
+                    memory_limit_mb: 0,
+                    io_weight: 0,
+                    max_processes: 0,
+                    bandwidth_rate_kbps: 0,
                     max_domains: 2,
                     max_databases: 2,
                     max_ssh_keys: 2,
@@ -1301,7 +1330,7 @@ mod tests {
         let state = TuiState::new(sample_data());
         let screen = draw(&state);
         assert!(screen.contains("r3panel 0.2.0"));
-        assert!(screen.contains("schema v16"));
+        assert!(screen.contains("schema v17"));
         assert!(screen.contains("1:Dashboard"));
         assert!(screen.contains("9:Jobs"));
         assert!(screen.contains("2 total / 1 running / 1 stopped"));

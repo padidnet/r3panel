@@ -193,7 +193,10 @@ that user's database. That is the isolation boundary.
     happen. Backup directories contain `secrets.key` and are never user-readable.
 14. Every generated file is validated before a reload, with the previous one kept.
 15. Panel passwords are argon2id; session tokens and API tokens are stored as
-    SHA-256 hashes. The session cookie is `__Host-` and session mutations
+    SHA-256 hashes. Observability metrics expose aggregate counts only:
+    JSON metrics are root-only; public Prometheus output uses matched route
+    patterns/status and aggregate user/domain/bandwidth/helper counters, never
+    usernames, hostnames, raw paths or secrets. The session cookie is `__Host-` and session mutations
     require the CSRF token. Password change re-checks the current password and
     revokes other sessions. API tokens have per-user labels, explicit scopes,
     optional expiry and last-used metadata; token management/logout/password
@@ -234,7 +237,11 @@ that user's database. That is the isolation boundary.
     root-owned group `r3panel-web` mode `0660`.
 20. `stop` and `stopped` stop web/PHP and cron but intentionally leave SFTP and
     Dufs/WebDAV available. Only deletion disables the Dufs/socket units and
-    removes the root-owned key file and sshd Match block.
+    removes the root-owned key file and sshd Match block. Generated per-user
+    resource slices are root-owned systemd files written only by the helper;
+    package/override values are validated numeric limits and removed on
+    delete/uninstall. Hosted-site HTTP response rates are shaped by a generated
+    numeric nginx map (`limit_rate`), not by panel-authored directives.
 21. Panel and helper audit key additions/removals and helper lifecycle actions;
     helper-generated sshd config is validated with `sshd -t` before reload and
     rolled back if validation fails.
@@ -261,13 +268,13 @@ that user's database. That is the isolation boundary.
 | Panel compromise exposes users | high (accepted) | small codebase, no network, opt-in encrypted DB secrets only; reveal/rotate require authorization and are audited |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
-| Noisy neighbours on shared FPM masters | medium (accepted) | per-pool limits, host cgroup; documented trade-off |
+| Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and per-user systemd slice limits for Dufs/files units, HTTP `limit_rate` shaping; PHP-FPM/cron shared-daemon slice isolation remains future work |
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
-| Cron storms / PHP workers | medium | cgroups, pool limits, one unit per job |
+| Cron storms / PHP workers | medium | pool limits, per-user slice CPU/memory/IO/process limits for per-user services, per-job `timeout`/`ulimit`, one unit per job; PHP-FPM/cron shared-daemon slice isolation remains future work |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |

@@ -309,6 +309,11 @@ impl Operation {
                 "quota_mb",
                 "quota_inodes",
                 "bandwidth_mb",
+                "cpu_quota_percent",
+                "memory_limit_mb",
+                "io_weight",
+                "max_processes",
+                "bandwidth_rate_kbps",
                 "max_domains",
                 "max_databases",
                 "max_ssh_keys",
@@ -321,6 +326,11 @@ impl Operation {
                 "quota_mb",
                 "quota_inodes",
                 "bandwidth_mb",
+                "cpu_quota_percent",
+                "memory_limit_mb",
+                "io_weight",
+                "max_processes",
+                "bandwidth_rate_kbps",
                 "max_domains",
                 "max_databases",
                 "max_ssh_keys",
@@ -334,6 +344,11 @@ impl Operation {
                 "quota_mb",
                 "quota_inodes",
                 "bandwidth_mb",
+                "cpu_quota_percent",
+                "memory_limit_mb",
+                "io_weight",
+                "max_processes",
+                "bandwidth_rate_kbps",
                 "max_domains",
                 "max_databases",
                 "max_ssh_keys",
@@ -514,6 +529,11 @@ fn sample_data() -> Data {
             quota_mb: 1024,
             quota_inodes: 5000,
             bandwidth_mb: 20_000,
+            cpu_quota_percent: 100,
+            memory_limit_mb: 512,
+            io_weight: 100,
+            max_processes: 64,
+            bandwidth_rate_kbps: 0,
             max_domains: 4,
             max_databases: 4,
             max_ssh_keys: 4,
@@ -1033,7 +1053,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 36, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 37, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template
@@ -1117,6 +1137,7 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
         "shop".to_string(),
         "public_html".to_string(),
         "/run/r3panel/shop/web.sock".to_string(),
+        0,
     )];
     let rendered = crate::map::render(&rows, &config);
     let rendered_vars: BTreeSet<String> = rendered

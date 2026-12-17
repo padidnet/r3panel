@@ -16,12 +16,14 @@ fn fixture(name: &str) -> Fixture {
     fs::create_dir_all(root.join("pools/8.5")).unwrap();
     fs::create_dir_all(root.join("nginx")).unwrap();
     fs::create_dir_all(root.join("keys")).unwrap();
+    fs::create_dir_all(root.join("systemd")).unwrap();
     let config = config::Config {
         state_dir: root.join("state"),
         run_dir: root.join("run"),
         user_root: root.join("homes"),
         php_pool_dir: root.join("pools/{version}").display().to_string(),
         nginx_map: root.join("nginx/tenants.map"),
+        systemd_unit_dir: root.join("systemd"),
         authorized_keys_dir: root.join("keys"),
         sshd_config: root.join("nginx/sshd.conf"),
         verified_db: root.join("verified/verified.db"),
@@ -376,6 +378,106 @@ fn dns_verification_routes_a_host_to_its_web_path() {
     assert!(map.contains("shop.example.com"));
     let expected_root = names::home(&fixture.config.user_root, &user.username).join("sites/shop");
     assert!(map.contains(&format!("shop.example.com {};", expected_root.display())));
+}
+
+#[test]
+fn per_user_slice_and_rate_map_apply_package_limits_and_cleanup() {
+    let mut fixture = fixture("resource-limits");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    let token = "c".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
+        .unwrap();
+    let fields = r3panel::packages::PackageFields {
+        name: "limited".to_string(),
+        quota_mb: 0,
+        quota_inodes: 0,
+        bandwidth_mb: 0,
+        cpu_quota_percent: 75,
+        memory_limit_mb: 512,
+        io_weight: 200,
+        max_processes: 64,
+        bandwidth_rate_kbps: 128,
+        max_domains: 0,
+        max_databases: 0,
+        max_ssh_keys: 0,
+        max_cron_jobs: 0,
+        default_php: "8.2".to_string(),
+    };
+    let package = fixture.store.add_package(&fields, 1).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            Some(package.id),
+            0,
+            0,
+            "8.2",
+            &r3panel::packages::UserOverrides::default(),
+            2,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.mock_output = Some(("dig".to_string(), format!("\"r3panel-verify={token}\"")));
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let slice = fixture
+        .config
+        .systemd_unit_dir
+        .join(plan::slice_unit_name(&user.username));
+    let content = fs::read_to_string(&slice).unwrap();
+    assert!(content.contains("CPUQuota=75%"));
+    assert!(content.contains("MemoryMax=512M"));
+    assert!(content.contains("IOWeight=200"));
+    assert!(content.contains("TasksMax=64"));
+    assert!(runner.log.iter().any(|line| line.contains("daemon-reload")));
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(
+        map.contains("shop.example.com 131072;"),
+        "rate map missing shaped rate: {map}"
+    );
+
+    // Updating limits for a running user rewrites the slice and restarts its
+    // per-user file units so the new cgroup settings are applied live.
+    let mut updated = fields.clone();
+    updated.cpu_quota_percent = 25;
+    updated.memory_limit_mb = 128;
+    updated.max_processes = 16;
+    updated.bandwidth_rate_kbps = 64;
+    fixture
+        .store
+        .update_package(package.id, &updated, 3)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let content = fs::read_to_string(&slice).unwrap();
+    assert!(content.contains("CPUQuota=25%"));
+    assert!(content.contains("MemoryMax=128M"));
+    assert!(content.contains("TasksMax=16"));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("try-restart r3panel-dufs@shop.service")));
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("shop.example.com 65536;"));
+
+    // Deleting the user removes the generated slice at the end of reconcile.
+    fixture
+        .store
+        .set_state(user.id, hosting::State::Deleting, 3)
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(!slice.exists());
+    assert_eq!(
+        fixture.store.user(user.id).unwrap().unwrap().state,
+        "deleted"
+    );
 }
 
 #[test]
@@ -1084,6 +1186,11 @@ fn bandwidth_package(fixture: &mut Fixture, bandwidth_mb: u64) -> r3panel::packa
         quota_mb: 0,
         quota_inodes: 0,
         bandwidth_mb,
+        cpu_quota_percent: 0,
+        memory_limit_mb: 0,
+        io_weight: 0,
+        max_processes: 0,
+        bandwidth_rate_kbps: 0,
         max_domains: 0,
         max_databases: 0,
         max_ssh_keys: 0,

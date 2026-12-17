@@ -21,7 +21,7 @@ user start <username|id> | user stop <username|id> | user delete <username|id> -
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
 user display-name <username> <label> | user role <username> <root|user> | user bandwidth <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
-user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
+user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
 
 fn only_json_tail(args: &[String], used: usize, usage: &str) -> Result<(), Box<dyn Error>> {
@@ -430,10 +430,15 @@ fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), B
             .unwrap_or("none");
         println!("package {package}");
         println!(
-            "effective quota_mb={} quota_inodes={} bandwidth_mb={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+            "effective quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
             view.effective.quota_mb,
             view.effective.quota_inodes,
             view.effective.bandwidth_mb,
+            view.effective.cpu_quota_percent,
+            view.effective.memory_limit_mb,
+            view.effective.io_weight,
+            view.effective.max_processes,
+            view.effective.bandwidth_rate_kbps,
             view.effective.max_domains,
             view.effective.max_databases,
             view.effective.max_ssh_keys,
@@ -442,10 +447,15 @@ fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), B
         );
         let o = &view.overrides;
         println!(
-            "overrides quota_mb={:?} quota_inodes={:?} bandwidth_mb={:?} max_domains={:?} max_databases={:?} max_ssh_keys={:?} max_cron_jobs={:?} php={:?}",
+            "overrides quota_mb={:?} quota_inodes={:?} bandwidth_mb={:?} cpu_quota_percent={:?} memory_limit_mb={:?} io_weight={:?} max_processes={:?} bandwidth_rate_kbps={:?} max_domains={:?} max_databases={:?} max_ssh_keys={:?} max_cron_jobs={:?} php={:?}",
             o.quota_mb,
             o.quota_inodes,
             o.bandwidth_mb,
+            o.cpu_quota_percent,
+            o.memory_limit_mb,
+            o.io_weight,
+            o.max_processes,
+            o.bandwidth_rate_kbps,
             o.max_domains,
             o.max_databases,
             o.max_ssh_keys,
@@ -516,6 +526,11 @@ fn user_override(
             "--quota-mb" => patch.quota_mb = Some(Some(value()?.parse()?)),
             "--quota-inodes" => patch.quota_inodes = Some(Some(value()?.parse()?)),
             "--bandwidth-mb" => patch.bandwidth_mb = Some(Some(value()?.parse()?)),
+            "--cpu-quota-percent" => patch.cpu_quota_percent = Some(Some(value()?.parse()?)),
+            "--memory-limit-mb" => patch.memory_limit_mb = Some(Some(value()?.parse()?)),
+            "--io-weight" => patch.io_weight = Some(Some(value()?.parse()?)),
+            "--max-processes" => patch.max_processes = Some(Some(value()?.parse()?)),
+            "--bandwidth-rate-kbps" => patch.bandwidth_rate_kbps = Some(Some(value()?.parse()?)),
             "--max-domains" => patch.max_domains = Some(Some(value()?.parse()?)),
             "--max-databases" => patch.max_databases = Some(Some(value()?.parse()?)),
             "--max-ssh-keys" => patch.max_ssh_keys = Some(Some(value()?.parse()?)),
@@ -524,6 +539,11 @@ fn user_override(
             "--clear-quota-mb" => patch.quota_mb = Some(None),
             "--clear-quota-inodes" => patch.quota_inodes = Some(None),
             "--clear-bandwidth-mb" => patch.bandwidth_mb = Some(None),
+            "--clear-cpu-quota-percent" => patch.cpu_quota_percent = Some(None),
+            "--clear-memory-limit-mb" => patch.memory_limit_mb = Some(None),
+            "--clear-io-weight" => patch.io_weight = Some(None),
+            "--clear-max-processes" => patch.max_processes = Some(None),
+            "--clear-bandwidth-rate-kbps" => patch.bandwidth_rate_kbps = Some(None),
             "--clear-max-domains" => patch.max_domains = Some(None),
             "--clear-max-databases" => patch.max_databases = Some(None),
             "--clear-max-ssh-keys" => patch.max_ssh_keys = Some(None),

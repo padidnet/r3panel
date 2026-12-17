@@ -125,6 +125,7 @@ pub struct App {
     store: store::Store,
     dummy_hash: String,
     access: RouteAccess,
+    api_metrics: crate::metrics::ApiMetrics,
 }
 
 impl App {
@@ -150,15 +151,22 @@ impl App {
             store,
             dummy_hash,
             access: RouteAccess::Public,
+            api_metrics: crate::metrics::ApiMetrics::default(),
         })
     }
 
     /// Handle one request.
     pub fn handle(&mut self, request: Request) -> Response {
-        match self.route(&request) {
+        let route = routes::match_route(&request.method, &request.path)
+            .map(|(route, _)| route.path)
+            .unwrap_or("unmatched");
+        let response = match self.route(&request) {
             Ok(response) => response,
             Err(error) => error.response(),
-        }
+        };
+        self.api_metrics
+            .record(&request.method, route, response.status);
+        response
     }
 
     fn route(&mut self, request: &Request) -> Result<Response, ApiError> {

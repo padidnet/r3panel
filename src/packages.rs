@@ -39,6 +39,12 @@ impl std::error::Error for PackageError {}
 
 /// Maximum accepted count/bandwidth limit.
 pub const MAX_LIMIT: u64 = 1_000_000_000;
+/// Maximum CPU quota percentage (100 cores).
+pub const MAX_CPU_QUOTA_PERCENT: u32 = 10_000;
+/// Maximum systemd IO weight.
+pub const MAX_IO_WEIGHT: u32 = 10_000;
+/// Maximum HTTP rate cap in KiB/s.
+pub const MAX_BANDWIDTH_RATE_KBPS: u32 = 1_000_000;
 
 /// A hosting package definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +59,16 @@ pub struct Package {
     pub quota_inodes: u64,
     /// Monthly bandwidth allowance in MiB (`0` unlimited).
     pub bandwidth_mb: u64,
+    /// CPU quota in percent (`0` unlimited; 100 = one core).
+    pub cpu_quota_percent: u32,
+    /// Per-user slice memory limit in MiB (`0` unlimited).
+    pub memory_limit_mb: u64,
+    /// Per-user slice IO weight (`0` system default, otherwise 1-10000).
+    pub io_weight: u32,
+    /// Per-user slice process/task limit (`0` unlimited).
+    pub max_processes: u32,
+    /// HTTP response rate cap in KiB/s (`0` unlimited).
+    pub bandwidth_rate_kbps: u32,
     /// Maximum domains (`0` unlimited).
     pub max_domains: u32,
     /// Maximum databases (`0` unlimited).
@@ -80,6 +96,16 @@ pub struct PackageFields {
     pub quota_inodes: u64,
     /// Monthly bandwidth MiB.
     pub bandwidth_mb: u64,
+    /// CPU quota in percent (`0` unlimited).
+    pub cpu_quota_percent: u32,
+    /// Per-user slice memory limit in MiB (`0` unlimited).
+    pub memory_limit_mb: u64,
+    /// Per-user slice IO weight (`0` system default, otherwise 1-10000).
+    pub io_weight: u32,
+    /// Per-user slice process/task limit (`0` unlimited).
+    pub max_processes: u32,
+    /// HTTP response rate cap in KiB/s (`0` unlimited).
+    pub bandwidth_rate_kbps: u32,
     /// Maximum domains.
     pub max_domains: u32,
     /// Maximum databases.
@@ -101,6 +127,16 @@ pub struct UserOverrides {
     pub quota_inodes: Option<u64>,
     /// Monthly bandwidth override.
     pub bandwidth_mb: Option<u64>,
+    /// CPU quota override.
+    pub cpu_quota_percent: Option<u32>,
+    /// Per-user slice memory override.
+    pub memory_limit_mb: Option<u64>,
+    /// Per-user slice IO weight override.
+    pub io_weight: Option<u32>,
+    /// Per-user slice process/task override.
+    pub max_processes: Option<u32>,
+    /// HTTP response rate cap override.
+    pub bandwidth_rate_kbps: Option<u32>,
     /// Domain count override.
     pub max_domains: Option<u32>,
     /// Database count override.
@@ -119,6 +155,11 @@ impl UserOverrides {
         self.quota_mb.is_none()
             && self.quota_inodes.is_none()
             && self.bandwidth_mb.is_none()
+            && self.cpu_quota_percent.is_none()
+            && self.memory_limit_mb.is_none()
+            && self.io_weight.is_none()
+            && self.max_processes.is_none()
+            && self.bandwidth_rate_kbps.is_none()
             && self.max_domains.is_none()
             && self.max_databases.is_none()
             && self.max_ssh_keys.is_none()
@@ -136,6 +177,16 @@ pub struct EffectiveLimits {
     pub quota_inodes: u64,
     /// Effective monthly bandwidth MiB.
     pub bandwidth_mb: u64,
+    /// Effective CPU quota percent.
+    pub cpu_quota_percent: u32,
+    /// Effective memory limit MiB.
+    pub memory_limit_mb: u64,
+    /// Effective IO weight.
+    pub io_weight: u32,
+    /// Effective max processes.
+    pub max_processes: u32,
+    /// Effective HTTP response rate cap in KiB/s.
+    pub bandwidth_rate_kbps: u32,
     /// Effective max domains.
     pub max_domains: u32,
     /// Effective max databases.
@@ -179,6 +230,15 @@ pub fn validate_fields(fields: &PackageFields) -> Result<PackageFields, PackageE
         .map_err(|_| PackageError::Limit("quota_mb"))?
         .megabytes;
     let quota_inodes = validate_limit("quota_inodes", fields.quota_inodes)?;
+    if fields.cpu_quota_percent > MAX_CPU_QUOTA_PERCENT {
+        return Err(PackageError::Limit("cpu_quota_percent"));
+    }
+    if fields.io_weight > MAX_IO_WEIGHT {
+        return Err(PackageError::Limit("io_weight"));
+    }
+    if fields.bandwidth_rate_kbps > MAX_BANDWIDTH_RATE_KBPS {
+        return Err(PackageError::Limit("bandwidth_rate_kbps"));
+    }
     hosting::validate_php(&fields.default_php)
         .map_err(|_| PackageError::Php(fields.default_php.clone()))?;
     Ok(PackageFields {
@@ -186,6 +246,15 @@ pub fn validate_fields(fields: &PackageFields) -> Result<PackageFields, PackageE
         quota_mb,
         quota_inodes,
         bandwidth_mb: validate_limit("bandwidth_mb", fields.bandwidth_mb)?,
+        cpu_quota_percent: fields.cpu_quota_percent,
+        memory_limit_mb: validate_limit("memory_limit_mb", fields.memory_limit_mb)?,
+        io_weight: fields.io_weight,
+        max_processes: u32::try_from(validate_limit(
+            "max_processes",
+            u64::from(fields.max_processes),
+        )?)
+        .map_err(|_| PackageError::Limit("max_processes"))?,
+        bandwidth_rate_kbps: fields.bandwidth_rate_kbps,
         max_domains: u32::try_from(validate_limit(
             "max_domains",
             u64::from(fields.max_domains),
@@ -225,6 +294,27 @@ pub fn validate_overrides(overrides: &mut UserOverrides) -> Result<(), PackageEr
     if let Some(value) = overrides.bandwidth_mb {
         overrides.bandwidth_mb = Some(validate_limit("bandwidth_mb", value)?);
     }
+    if let Some(value) = overrides.cpu_quota_percent {
+        if value > MAX_CPU_QUOTA_PERCENT {
+            return Err(PackageError::Limit("cpu_quota_percent"));
+        }
+    }
+    if let Some(value) = overrides.memory_limit_mb {
+        overrides.memory_limit_mb = Some(validate_limit("memory_limit_mb", value)?);
+    }
+    if let Some(value) = overrides.io_weight {
+        if value > MAX_IO_WEIGHT {
+            return Err(PackageError::Limit("io_weight"));
+        }
+    }
+    if let Some(value) = overrides.max_processes {
+        validate_limit("max_processes", u64::from(value))?;
+    }
+    if let Some(value) = overrides.bandwidth_rate_kbps {
+        if value > MAX_BANDWIDTH_RATE_KBPS {
+            return Err(PackageError::Limit("bandwidth_rate_kbps"));
+        }
+    }
     for (field, value) in [
         ("max_domains", &mut overrides.max_domains),
         ("max_databases", &mut overrides.max_databases),
@@ -262,6 +352,26 @@ pub fn resolve(
             .bandwidth_mb
             .or_else(|| package.map(|package| package.bandwidth_mb))
             .unwrap_or(0),
+        cpu_quota_percent: overrides
+            .cpu_quota_percent
+            .or_else(|| package.map(|package| package.cpu_quota_percent))
+            .unwrap_or(0),
+        memory_limit_mb: overrides
+            .memory_limit_mb
+            .or_else(|| package.map(|package| package.memory_limit_mb))
+            .unwrap_or(0),
+        io_weight: overrides
+            .io_weight
+            .or_else(|| package.map(|package| package.io_weight))
+            .unwrap_or(0),
+        max_processes: overrides
+            .max_processes
+            .or_else(|| package.map(|package| package.max_processes))
+            .unwrap_or(0),
+        bandwidth_rate_kbps: overrides
+            .bandwidth_rate_kbps
+            .or_else(|| package.map(|package| package.bandwidth_rate_kbps))
+            .unwrap_or(0),
         max_domains: overrides
             .max_domains
             .or_else(|| package.map(|package| package.max_domains))
@@ -297,6 +407,11 @@ mod tests {
             quota_mb: 2048,
             quota_inodes: 100_000,
             bandwidth_mb: 50_000,
+            cpu_quota_percent: 100,
+            memory_limit_mb: 512,
+            io_weight: 100,
+            max_processes: 64,
+            bandwidth_rate_kbps: 0,
             max_domains: 5,
             max_databases: 5,
             max_ssh_keys: 5,
@@ -318,6 +433,11 @@ mod tests {
             quota_mb: 1024,
             quota_inodes: 0,
             bandwidth_mb: 0,
+            cpu_quota_percent: 50,
+            memory_limit_mb: 256,
+            io_weight: 100,
+            max_processes: 32,
+            bandwidth_rate_kbps: 1024,
             max_domains: 1,
             max_databases: 2,
             max_ssh_keys: 3,
@@ -338,6 +458,11 @@ mod tests {
         assert_eq!(limits.quota_mb, 2048);
         assert_eq!(limits.max_domains, 5);
         assert_eq!(limits.php, "8.2");
+        assert_eq!(limits.cpu_quota_percent, 100);
+        assert_eq!(limits.memory_limit_mb, 512);
+        assert_eq!(limits.io_weight, 100);
+        assert_eq!(limits.max_processes, 64);
+        assert_eq!(limits.bandwidth_rate_kbps, 0);
         let overrides = UserOverrides {
             quota_mb: Some(4096),
             max_domains: Some(20),

@@ -32,6 +32,11 @@ pub fn package(package: &crate::packages::Package) -> Value {
         "quota_mb": package.quota_mb,
         "quota_inodes": package.quota_inodes,
         "bandwidth_mb": package.bandwidth_mb,
+        "cpu_quota_percent": package.cpu_quota_percent,
+        "memory_limit_mb": package.memory_limit_mb,
+        "io_weight": package.io_weight,
+        "max_processes": package.max_processes,
+        "bandwidth_rate_kbps": package.bandwidth_rate_kbps,
         "max_domains": package.max_domains,
         "max_databases": package.max_databases,
         "max_ssh_keys": package.max_ssh_keys,
@@ -52,6 +57,11 @@ pub fn user_limits(view: &crate::control::UserLimitView) -> Value {
             "quota_mb": overrides.quota_mb,
             "quota_inodes": overrides.quota_inodes,
             "bandwidth_mb": overrides.bandwidth_mb,
+            "cpu_quota_percent": overrides.cpu_quota_percent,
+            "memory_limit_mb": overrides.memory_limit_mb,
+            "io_weight": overrides.io_weight,
+            "max_processes": overrides.max_processes,
+            "bandwidth_rate_kbps": overrides.bandwidth_rate_kbps,
             "max_domains": overrides.max_domains,
             "max_databases": overrides.max_databases,
             "max_ssh_keys": overrides.max_ssh_keys,
@@ -62,6 +72,11 @@ pub fn user_limits(view: &crate::control::UserLimitView) -> Value {
             "quota_mb": view.effective.quota_mb,
             "quota_inodes": view.effective.quota_inodes,
             "bandwidth_mb": view.effective.bandwidth_mb,
+            "cpu_quota_percent": view.effective.cpu_quota_percent,
+            "memory_limit_mb": view.effective.memory_limit_mb,
+            "io_weight": view.effective.io_weight,
+            "max_processes": view.effective.max_processes,
+            "bandwidth_rate_kbps": view.effective.bandwidth_rate_kbps,
             "max_domains": view.effective.max_domains,
             "max_databases": view.effective.max_databases,
             "max_ssh_keys": view.effective.max_ssh_keys,
@@ -136,6 +151,44 @@ pub fn api_token_created(created: &crate::control::CreatedApiToken) -> Value {
     let mut value = api_token(&created.record);
     value["token"] = json!(created.token);
     value
+}
+
+/// Combined throttle and operational metrics for the JSON metrics endpoint.
+pub fn metrics(
+    throttle: &crate::system::ThrottleSnapshot,
+    operational: &crate::system::OperationalMetrics,
+) -> Value {
+    json!({
+        "window_seconds": throttle.window,
+        "username": throttle_counters(throttle.users, throttle.users_limit),
+        "ip": throttle_counters(throttle.ips, throttle.ips_limit),
+        "users": {
+            "total": operational.users_total,
+            "by_state": operational.users_by_state,
+            "disabled": operational.users_disabled,
+            "root": operational.users_root,
+        },
+        "domains": {
+            "total": operational.domains_total,
+            "by_status": operational.domains_by_status,
+        },
+        "helper": {
+            "queue_pending": operational.queue_pending,
+            "active_rename_jobs": operational.active_rename_jobs,
+            "runs_total": operational.helper.total_runs,
+            "failures_total": operational.helper.total_failures,
+            "consecutive_failures": operational.helper.consecutive_failures,
+            "last_started_at": operational.helper.last_started_at,
+            "last_finished_at": operational.helper.last_finished_at,
+            "last_success_at": operational.helper.last_success_at,
+            "last_error": operational.helper.last_error,
+        },
+        "bandwidth": {
+            "period": operational.bandwidth_period,
+            "used_bytes": operational.bandwidth_used_bytes,
+            "limited_users": operational.bandwidth_limited_users,
+        },
+    })
 }
 
 /// One audit record.

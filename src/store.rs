@@ -33,7 +33,8 @@ const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
 const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
 const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
 const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
+const SCHEMA_VERSION: i64 = 17;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +234,25 @@ pub struct ApiToken {
     pub last_used_at: Option<i64>,
 }
 
+/// Persistent helper-run observability state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperState {
+    /// Start timestamp of the latest helper invocation.
+    pub last_started_at: Option<i64>,
+    /// Finish timestamp of the latest helper invocation.
+    pub last_finished_at: Option<i64>,
+    /// Finish timestamp of the latest successful invocation.
+    pub last_success_at: Option<i64>,
+    /// Latest failure detail (bounded, never secrets).
+    pub last_error: String,
+    /// Consecutive failed invocations.
+    pub consecutive_failures: i64,
+    /// Total invocations.
+    pub total_runs: i64,
+    /// Total failed invocations.
+    pub total_failures: i64,
+}
+
 /// One immutable audit record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
@@ -399,6 +419,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V14)?;
             self.conn.execute_batch(SCHEMA_V15)?;
             self.conn.execute_batch(SCHEMA_V16)?;
+            self.conn.execute_batch(SCHEMA_V17)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -459,6 +480,10 @@ impl Store {
         }
         if version == 15 {
             self.conn.execute_batch(SCHEMA_V16)?;
+            version = 16;
+        }
+        if version == 16 {
+            self.conn.execute_batch(SCHEMA_V17)?;
         }
         self.schema_version()
     }
@@ -575,9 +600,10 @@ impl Store {
     /// List all packages ordered by name.
     pub fn packages(&self) -> Result<Vec<Package>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
-                    max_databases, max_ssh_keys, max_cron_jobs, default_php,
-                    created_at, updated_at
+            "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
                FROM packages ORDER BY name",
         )?;
         let rows = statement.query_map([], row_to_package)?;
@@ -593,10 +619,11 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
-                        max_databases, max_ssh_keys, max_cron_jobs, default_php,
-                        created_at, updated_at
-                   FROM packages WHERE id = ?1",
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
+               FROM packages WHERE id = ?1",
                 params![id],
                 row_to_package,
             )
@@ -608,10 +635,11 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
-                        max_databases, max_ssh_keys, max_cron_jobs, default_php,
-                        created_at, updated_at
-                   FROM packages WHERE name = ?1",
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
+               FROM packages WHERE name = ?1",
                 params![name],
                 row_to_package,
             )
@@ -622,15 +650,21 @@ impl Store {
     pub fn add_package(&mut self, fields: &PackageFields, now: i64) -> Result<Package, StoreError> {
         let inserted = self.conn.execute(
             "INSERT INTO packages
-                 (name, quota_mb, quota_inodes, bandwidth_mb, max_domains,
-                  max_databases, max_ssh_keys, max_cron_jobs, default_php,
-                  created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                 (name, quota_mb, quota_inodes, bandwidth_mb,
+                  cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                  bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                  max_cron_jobs, default_php, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
             params![
                 fields.name,
                 fields.quota_mb as i64,
                 fields.quota_inodes as i64,
                 fields.bandwidth_mb as i64,
+                i64::from(fields.cpu_quota_percent),
+                fields.memory_limit_mb as i64,
+                i64::from(fields.io_weight),
+                i64::from(fields.max_processes),
+                i64::from(fields.bandwidth_rate_kbps),
                 i64::from(fields.max_domains),
                 i64::from(fields.max_databases),
                 i64::from(fields.max_ssh_keys),
@@ -662,15 +696,22 @@ impl Store {
         let updated = self.conn.execute(
             "UPDATE packages
                 SET name = ?1, quota_mb = ?2, quota_inodes = ?3,
-                    bandwidth_mb = ?4, max_domains = ?5, max_databases = ?6,
-                    max_ssh_keys = ?7, max_cron_jobs = ?8, default_php = ?9,
-                    updated_at = ?10
-              WHERE id = ?11",
+                    bandwidth_mb = ?4, cpu_quota_percent = ?5,
+                    memory_limit_mb = ?6, io_weight = ?7, max_processes = ?8,
+                    bandwidth_rate_kbps = ?9, max_domains = ?10, max_databases = ?11,
+                    max_ssh_keys = ?12, max_cron_jobs = ?13, default_php = ?14,
+                    updated_at = ?15
+              WHERE id = ?16",
             params![
                 fields.name,
                 fields.quota_mb as i64,
                 fields.quota_inodes as i64,
                 fields.bandwidth_mb as i64,
+                i64::from(fields.cpu_quota_percent),
+                fields.memory_limit_mb as i64,
+                i64::from(fields.io_weight),
+                i64::from(fields.max_processes),
+                i64::from(fields.bandwidth_rate_kbps),
                 i64::from(fields.max_domains),
                 i64::from(fields.max_databases),
                 i64::from(fields.max_ssh_keys),
@@ -714,7 +755,9 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                "SELECT quota_mb, quota_inodes, bandwidth_mb,
+                        cpu_quota_percent, memory_limit_mb, io_weight,
+                        max_processes, bandwidth_rate_kbps, max_domains,
                         max_databases, max_ssh_keys, max_cron_jobs, php
                    FROM user_overrides WHERE user_id = ?1",
                 params![user_id],
@@ -723,11 +766,16 @@ impl Store {
                         quota_mb: row.get::<_, Option<i64>>(0)?.map(|v| v as u64),
                         quota_inodes: row.get::<_, Option<i64>>(1)?.map(|v| v as u64),
                         bandwidth_mb: row.get::<_, Option<i64>>(2)?.map(|v| v as u64),
-                        max_domains: row.get::<_, Option<i64>>(3)?.map(|v| v as u32),
-                        max_databases: row.get::<_, Option<i64>>(4)?.map(|v| v as u32),
-                        max_ssh_keys: row.get::<_, Option<i64>>(5)?.map(|v| v as u32),
-                        max_cron_jobs: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
-                        php: row.get(7)?,
+                        cpu_quota_percent: row.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                        memory_limit_mb: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                        io_weight: row.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                        max_processes: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
+                        bandwidth_rate_kbps: row.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+                        max_domains: row.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+                        max_databases: row.get::<_, Option<i64>>(9)?.map(|v| v as u32),
+                        max_ssh_keys: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+                        max_cron_jobs: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+                        php: row.get(12)?,
                     })
                 },
             )
@@ -773,13 +821,20 @@ impl Store {
         } else {
             tx.execute(
                 "INSERT INTO user_overrides
-                     (user_id, quota_mb, quota_inodes, bandwidth_mb, max_domains,
+                     (user_id, quota_mb, quota_inodes, bandwidth_mb,
+                      cpu_quota_percent, memory_limit_mb, io_weight,
+                      max_processes, bandwidth_rate_kbps, max_domains,
                       max_databases, max_ssh_keys, max_cron_jobs, php)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(user_id) DO UPDATE SET
                      quota_mb = excluded.quota_mb,
                      quota_inodes = excluded.quota_inodes,
                      bandwidth_mb = excluded.bandwidth_mb,
+                     cpu_quota_percent = excluded.cpu_quota_percent,
+                     memory_limit_mb = excluded.memory_limit_mb,
+                     io_weight = excluded.io_weight,
+                     max_processes = excluded.max_processes,
+                     bandwidth_rate_kbps = excluded.bandwidth_rate_kbps,
                      max_domains = excluded.max_domains,
                      max_databases = excluded.max_databases,
                      max_ssh_keys = excluded.max_ssh_keys,
@@ -790,6 +845,11 @@ impl Store {
                     overrides.quota_mb.map(|v| v as i64),
                     overrides.quota_inodes.map(|v| v as i64),
                     overrides.bandwidth_mb.map(|v| v as i64),
+                    overrides.cpu_quota_percent.map(i64::from),
+                    overrides.memory_limit_mb.map(|v| v as i64),
+                    overrides.io_weight.map(i64::from),
+                    overrides.max_processes.map(i64::from),
+                    overrides.bandwidth_rate_kbps.map(i64::from),
                     overrides.max_domains.map(i64::from),
                     overrides.max_databases.map(i64::from),
                     overrides.max_ssh_keys.map(i64::from),
@@ -1611,6 +1671,55 @@ impl Store {
         Ok(())
     }
 
+    /// Read persistent helper-run observability state.
+    pub fn helper_state(&self) -> Result<HelperState, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT last_started_at, last_finished_at, last_success_at, last_error,
+                        consecutive_failures, total_runs, total_failures
+                   FROM helper_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok(HelperState {
+                        last_started_at: row.get(0)?,
+                        last_finished_at: row.get(1)?,
+                        last_success_at: row.get(2)?,
+                        last_error: row.get(3)?,
+                        consecutive_failures: row.get(4)?,
+                        total_runs: row.get(5)?,
+                        total_failures: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Record one helper invocation outcome for metrics.
+    pub fn record_helper_run(
+        &mut self,
+        started_at: i64,
+        finished_at: i64,
+        ok: bool,
+        error: &str,
+    ) -> Result<(), StoreError> {
+        let bounded: String = error.chars().take(512).collect();
+        self.conn.execute(
+            "UPDATE helper_state
+                SET last_started_at = ?1,
+                    last_finished_at = ?2,
+                    last_success_at = CASE WHEN ?3 THEN ?2 ELSE last_success_at END,
+                    last_error = CASE WHEN ?3 THEN '' ELSE ?4 END,
+                    consecutive_failures = CASE WHEN ?3 THEN 0 ELSE consecutive_failures + 1 END,
+                    total_runs = total_runs + 1,
+                    total_failures = total_failures + CASE WHEN ?3 THEN 0 ELSE 1 END
+              WHERE id = 1",
+            params![started_at, finished_at, ok, bounded],
+        )?;
+        Ok(())
+    }
+
     /// Write a consistent SQLite snapshot of panel state to `path`.
     pub fn snapshot_to(&self, path: &Path) -> Result<(), StoreError> {
         let escaped = path
@@ -2024,13 +2133,18 @@ fn row_to_package(row: &Row<'_>) -> rusqlite::Result<Package> {
         quota_mb: row.get::<_, i64>(2)? as u64,
         quota_inodes: row.get::<_, i64>(3)? as u64,
         bandwidth_mb: row.get::<_, i64>(4)? as u64,
-        max_domains: row.get::<_, i64>(5)? as u32,
-        max_databases: row.get::<_, i64>(6)? as u32,
-        max_ssh_keys: row.get::<_, i64>(7)? as u32,
-        max_cron_jobs: row.get::<_, i64>(8)? as u32,
-        default_php: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        cpu_quota_percent: row.get::<_, i64>(5)? as u32,
+        memory_limit_mb: row.get::<_, i64>(6)? as u64,
+        io_weight: row.get::<_, i64>(7)? as u32,
+        max_processes: row.get::<_, i64>(8)? as u32,
+        bandwidth_rate_kbps: row.get::<_, i64>(9)? as u32,
+        max_domains: row.get::<_, i64>(10)? as u32,
+        max_databases: row.get::<_, i64>(11)? as u32,
+        max_ssh_keys: row.get::<_, i64>(12)? as u32,
+        max_cron_jobs: row.get::<_, i64>(13)? as u32,
+        default_php: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
     })
 }
 

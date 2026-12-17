@@ -224,6 +224,11 @@ const B_PACKAGE: &[&str] = &[
     "quota_mb",
     "quota_inodes",
     "bandwidth_mb",
+    "cpu_quota_percent",
+    "memory_limit_mb",
+    "io_weight",
+    "max_processes",
+    "bandwidth_rate_kbps",
     "max_domains",
     "max_databases",
     "max_ssh_keys",
@@ -236,6 +241,11 @@ const B_OVERRIDES: &[&str] = &[
     "quota_mb",
     "quota_inodes",
     "bandwidth_mb",
+    "cpu_quota_percent",
+    "memory_limit_mb",
+    "io_weight",
+    "max_processes",
+    "bandwidth_rate_kbps",
     "max_domains",
     "max_databases",
     "max_ssh_keys",
@@ -800,8 +810,18 @@ fn field_default(
         ),
         (
             SetUserOverrides,
-            "quota_mb" | "quota_inodes" | "bandwidth_mb" | "max_domains" | "max_databases"
-            | "max_ssh_keys" | "max_cron_jobs",
+            "quota_mb"
+            | "quota_inodes"
+            | "bandwidth_mb"
+            | "cpu_quota_percent"
+            | "memory_limit_mb"
+            | "io_weight"
+            | "max_processes"
+            | "bandwidth_rate_kbps"
+            | "max_domains"
+            | "max_databases"
+            | "max_ssh_keys"
+            | "max_cron_jobs",
         ) => text(key, String::new(), "empty keep, clear or -, number"),
         (SetUserOverrides, "php") => text("PHP", String::new(), "empty keep, clear or -, version"),
         (SetUserOverrides, "clear") => bool_field("Clear all overrides", false, "true/false"),
@@ -824,6 +844,31 @@ fn field_default(
             "Bandwidth MiB",
             package.map_or_else(|| "0".to_string(), |p| p.bandwidth_mb.to_string()),
             "0 = unlimited",
+        ),
+        (AddPackage | UpdatePackage, "cpu_quota_percent") => text(
+            "CPU quota %",
+            package.map_or_else(|| "0".to_string(), |p| p.cpu_quota_percent.to_string()),
+            "0 = unlimited, 100 = one core",
+        ),
+        (AddPackage | UpdatePackage, "memory_limit_mb") => text(
+            "Memory limit MiB",
+            package.map_or_else(|| "0".to_string(), |p| p.memory_limit_mb.to_string()),
+            "0 = unlimited",
+        ),
+        (AddPackage | UpdatePackage, "io_weight") => text(
+            "IO weight",
+            package.map_or_else(|| "0".to_string(), |p| p.io_weight.to_string()),
+            "0 default or 1-10000",
+        ),
+        (AddPackage | UpdatePackage, "max_processes") => text(
+            "Max processes",
+            package.map_or_else(|| "0".to_string(), |p| p.max_processes.to_string()),
+            "0 = unlimited",
+        ),
+        (AddPackage | UpdatePackage, "bandwidth_rate_kbps") => text(
+            "Rate KiB/s",
+            package.map_or_else(|| "0".to_string(), |p| p.bandwidth_rate_kbps.to_string()),
+            "0 = unlimited HTTP shaping",
         ),
         (AddPackage | UpdatePackage, "max_domains") => text(
             "Max domains",
@@ -1233,6 +1278,17 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 quota_mb: optional_override_u64(v("quota_mb"), "quota_mb")?,
                 quota_inodes: optional_override_u64(v("quota_inodes"), "quota_inodes")?,
                 bandwidth_mb: optional_override_u64(v("bandwidth_mb"), "bandwidth_mb")?,
+                cpu_quota_percent: optional_override_u32(
+                    v("cpu_quota_percent"),
+                    "cpu_quota_percent",
+                )?,
+                memory_limit_mb: optional_override_u64(v("memory_limit_mb"), "memory_limit_mb")?,
+                io_weight: optional_override_u32(v("io_weight"), "io_weight")?,
+                max_processes: optional_override_u32(v("max_processes"), "max_processes")?,
+                bandwidth_rate_kbps: optional_override_u32(
+                    v("bandwidth_rate_kbps"),
+                    "bandwidth_rate_kbps",
+                )?,
                 max_domains: optional_override_u32(v("max_domains"), "max_domains")?,
                 max_databases: optional_override_u32(v("max_databases"), "max_databases")?,
                 max_ssh_keys: optional_override_u32(v("max_ssh_keys"), "max_ssh_keys")?,
@@ -1243,6 +1299,11 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 && patch.quota_mb.is_none()
                 && patch.quota_inodes.is_none()
                 && patch.bandwidth_mb.is_none()
+                && patch.cpu_quota_percent.is_none()
+                && patch.memory_limit_mb.is_none()
+                && patch.io_weight.is_none()
+                && patch.max_processes.is_none()
+                && patch.bandwidth_rate_kbps.is_none()
                 && patch.max_domains.is_none()
                 && patch.max_databases.is_none()
                 && patch.max_ssh_keys.is_none()
@@ -1264,6 +1325,11 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 quota_mb: default_u64(v("quota_mb"), "quota_mb")?,
                 quota_inodes: default_u64(v("quota_inodes"), "quota_inodes")?,
                 bandwidth_mb: default_u64(v("bandwidth_mb"), "bandwidth_mb")?,
+                cpu_quota_percent: default_u32(v("cpu_quota_percent"), "cpu_quota_percent")?,
+                memory_limit_mb: default_u64(v("memory_limit_mb"), "memory_limit_mb")?,
+                io_weight: default_u32(v("io_weight"), "io_weight")?,
+                max_processes: default_u32(v("max_processes"), "max_processes")?,
+                bandwidth_rate_kbps: default_u32(v("bandwidth_rate_kbps"), "bandwidth_rate_kbps")?,
                 max_domains: default_u32(v("max_domains"), "max_domains")?,
                 max_databases: default_u32(v("max_databases"), "max_databases")?,
                 max_ssh_keys: default_u32(v("max_ssh_keys"), "max_ssh_keys")?,

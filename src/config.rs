@@ -21,6 +21,8 @@ pub struct Config {
     pub run_dir: PathBuf,
     /// nginx map include written by the panel. Data only, never directives.
     pub nginx_map: PathBuf,
+    /// Root-owned systemd unit directory used by the helper for per-user slices.
+    pub systemd_unit_dir: PathBuf,
     /// First tenant id; the id is also the Unix uid.
     pub id_base: i64,
     /// php-fpm pool directory; `{version}` is replaced.
@@ -94,6 +96,7 @@ impl Default for Config {
             user_root: PathBuf::from("/home"),
             run_dir: PathBuf::from("/run/r3panel"),
             nginx_map: PathBuf::from("/etc/nginx/r3panel/generated/tenants.map"),
+            systemd_unit_dir: PathBuf::from("/etc/systemd/system"),
             id_base: 30_000,
             php_pool_dir: "/etc/php/{version}/fpm/pool.d".to_string(),
             php_extension_dir: String::new(),
@@ -197,6 +200,7 @@ impl Config {
                 "user_root" => config.user_root = absolute(key, value)?,
                 "run_dir" => config.run_dir = absolute(key, value)?,
                 "nginx_map" => config.nginx_map = absolute(key, value)?,
+                "systemd_unit_dir" => config.systemd_unit_dir = absolute(key, value)?,
                 "php_pool_dir" => {
                     config.php_pool_dir = absolute(key, value)?.to_string_lossy().into_owned()
                 }

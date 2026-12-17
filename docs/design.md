@@ -1041,11 +1041,12 @@ the non-disruptive default; warnings remain audit/API/CLI/TUI only with no
 outbound mail; `/files/` WebDAV/file access stays available under `http_limit`
 as an authenticated recovery path; accounting is best-effort rather than
 billing-grade because standard log rotation can drop a sub-tick tail; and
-per-package policies plus Mbps speed shaping are deferred. Rejected: kernel/tc
-speed shaping (different feature), counting unattributable host traffic, putting
-log parsing or root-owned log access in the panel, full account suspension as
-the default, and treating "warn" as an email feature when the product has no
-mail sender.
+per-package HTTP response rate shaping is implemented via a generated nginx
+`limit_rate` map while kernel/tc aggregate shaping remains deferred. Rejected:
+kernel/tc speed shaping for the minimal product, counting unattributable host
+traffic, putting log parsing or root-owned log access in the panel, full
+account suspension as the default, and treating "warn" as an email feature when
+the product has no mail sender.
 
 ## ADR-055 — Schema v15 bandwidth accounting tables
 
@@ -1082,3 +1083,36 @@ store inside Dufs, anonymous file API, full-access-only tokens (cPanel account
 tokens are account-scoped/full-access and WHM adds ACLs; the scoped model is
 minimal for third-party automation), JWT/stateless tokens (revocation and scope
 drift), and allowing tokens to manage tokens or passwords.
+
+## ADR-057 — Aggregate observability and persistent helper state
+
+Prometheus and JSON metrics extend the existing throttle counters instead of
+adding a monitoring service. The unprivileged API keeps in-process counters by
+matched route pattern, method and status (no raw paths/usernames) and exposes
+them on the existing `/v1/metrics/prometheus` endpoint; root JSON `/v1/metrics`
+remains shared with the CLI. The helper records each invocation outcome
+(`total_runs`, `failures_total`, `consecutive_failures`, last run/success
+timestamps and bounded error text) in the schema-v17 `helper_state` singleton,
+while queue, active-rename, user-state, domain-status and monthly bandwidth
+gauges are derived from existing panel state. No new dependency, metrics daemon
+or database is introduced. Rejected: Prometheus client crates, per-request
+persistent SQLite writes for API metrics, and high-cardinality raw-path/user
+labels.
+
+## ADR-058 — Per-user systemd slices and nginx HTTP rate shaping
+
+Per-user resource policy lives in the existing package/override model as
+`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes` and
+`bandwidth_rate_kbps` (schema v17). The helper owns root-only generation of
+`/etc/systemd/system/r3panel-user-<username>.slice`; per-user Dufs and files
+proxy units reference that slice via `Slice=r3panel-user-%i.slice`. Slice
+updates daemon-reload and try-restart running per-user file units; deletion and
+uninstall remove stale slice files. PHP-FPM remains the shared per-version
+master and cron remains the shared cron daemon for now, bounded by their
+existing pool and per-job limits; assigning those shared services per-user is
+explicit future work rather than duplicating php-fpm/cron daemons in this
+minimal slice. `bandwidth_rate_kbps` becomes a numeric `$r3panel_rate` entry in
+the helper-generated nginx map and `limit_rate $r3panel_rate;` in hosted-site
+locations; it is intentionally a per-connection HTTP cap, not kernel/tc
+aggregate shaping. Rejected: manual cgroupfs writes outside systemd, per-user
+php-fpm daemons in this step, and kernel/tc traffic control.

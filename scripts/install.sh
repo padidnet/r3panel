@@ -407,6 +407,7 @@ map $host $r3panel_root { default "/nonexistent"; }
 map $host $r3panel_socket { default ""; }
 map $host $r3panel_ready { default ""; }
 map $host $r3panel_bw_limit { default ""; }
+map $host $r3panel_rate { default 0; }
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/site.conf 0644 root:root <<'__R3PANEL_EOF__'
 # Static r3panel site block.
@@ -447,6 +448,7 @@ location / {
     if ($r3panel_known = 0) { return 421; }
     if (!-f $r3panel_ready) { return 503; }
     if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
     try_files $uri $uri/ =404;
     error_page 404 = /index.php?$query_string;
 }
@@ -455,6 +457,7 @@ location ~ \.php$ {
     if ($r3panel_known = 0) { return 421; }
     if (!-f $r3panel_ready) { return 503; }
     if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
     try_files $uri =404;
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
@@ -764,6 +767,7 @@ After=local-fs.target
 Type=simple
 User=%i
 Group=%i
+Slice=r3panel-user-%i.slice
 EnvironmentFile=/etc/r3panel/files.env
 # Dufs does not accept systemd LISTEN_FDS. It binds the user-private backend
 # socket; the public /run/r3panel/%i/files.sock is owned by the socket unit and
@@ -808,6 +812,7 @@ Wants=r3panel-dufs@%i.service
 Type=simple
 User=%i
 Group=%i
+Slice=r3panel-user-%i.slice
 EnvironmentFile=/etc/r3panel/files.env
 ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30s "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock"'
 
@@ -938,6 +943,7 @@ state_dir       = /var/lib/r3panel
 user_root       = /home
 run_dir         = /run/r3panel
 nginx_map       = /etc/nginx/r3panel/generated/tenants.map
+systemd_unit_dir = /etc/systemd/system
 id_base         = 30000
 
 php_pool_dir    = /etc/php/{version}/fpm/pool.d

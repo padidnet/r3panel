@@ -1,5 +1,6 @@
 //! Shared read-only system and statistics operations for CLI, TUI and API.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,6 +27,35 @@ pub struct ThrottleSnapshot {
     pub ips: ThrottleCounters,
     /// Per-IP limit.
     pub ips_limit: u32,
+}
+
+/// Operational metrics shared by the JSON metrics endpoint and CLI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OperationalMetrics {
+    /// Total user rows.
+    pub users_total: usize,
+    /// Users grouped by lifecycle state.
+    pub users_by_state: BTreeMap<String, usize>,
+    /// Disabled users.
+    pub users_disabled: usize,
+    /// Root-role users.
+    pub users_root: usize,
+    /// Total domain bindings.
+    pub domains_total: usize,
+    /// Domains grouped by advisory verification status.
+    pub domains_by_status: BTreeMap<String, usize>,
+    /// Current UTC month for bandwidth accounting.
+    pub bandwidth_period: String,
+    /// Total bytes attributed this month.
+    pub bandwidth_used_bytes: u64,
+    /// Users currently gated by the HTTP-only bandwidth limit.
+    pub bandwidth_limited_users: i64,
+    /// Pending helper queue requests.
+    pub queue_pending: usize,
+    /// Active rename maintenance jobs.
+    pub active_rename_jobs: usize,
+    /// Persistent helper-run state.
+    pub helper: store::HelperState,
 }
 
 /// Overall panel status.
@@ -218,6 +248,42 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
     })
 }
 
+/// Read operational metrics for users, domains, bandwidth, queue and helper.
+pub fn operational_metrics(
+    store: &store::Store,
+    config: &config::Config,
+    now: i64,
+) -> Result<OperationalMetrics, SystemError> {
+    let users = store.users()?;
+    let mut users_by_state = BTreeMap::new();
+    for user in &users {
+        *users_by_state.entry(user.state.clone()).or_insert(0) += 1;
+    }
+    let domains = store.domains()?;
+    let mut domains_by_status = BTreeMap::new();
+    for domain in &domains {
+        *domains_by_status.entry(domain.status.clone()).or_insert(0) += 1;
+    }
+    let period = bandwidth::current_period(now);
+    let (bandwidth_used_bytes, bandwidth_limited_users) = store.bandwidth_summary(&period)?;
+    let queue_pending = queue::pending(&config.run_dir)?.len();
+    let active_rename_jobs = store.active_rename_jobs()?.len();
+    Ok(OperationalMetrics {
+        users_total: users.len(),
+        users_by_state,
+        users_disabled: users.iter().filter(|user| user.disabled).count(),
+        users_root: users.iter().filter(|user| user.role == "root").count(),
+        domains_total: domains.len(),
+        domains_by_status,
+        bandwidth_period: period,
+        bandwidth_used_bytes,
+        bandwidth_limited_users,
+        queue_pending,
+        active_rename_jobs,
+        helper: store.helper_state()?,
+    })
+}
+
 /// Read aggregate login-throttle metrics for the current window.
 pub fn throttle_snapshot(store: &store::Store, now: i64) -> Result<ThrottleSnapshot, SystemError> {
     let cutoff = now - LOGIN_WINDOW;
@@ -284,8 +350,13 @@ pub fn user_bandwidth(
     })
 }
 
-/// Render throttle counters in Prometheus 0.0.4 text format.
-pub fn render_prometheus(snapshot: &ThrottleSnapshot) -> String {
+/// Render throttle, API, helper, user, domain and bandwidth metrics in
+/// Prometheus 0.0.4 text format.
+pub fn render_prometheus(
+    snapshot: &ThrottleSnapshot,
+    operational: &OperationalMetrics,
+    api: &crate::metrics::ApiMetrics,
+) -> String {
     let mut out = String::new();
     out.push_str("# HELP r3panel_login_throttle_window_seconds Login throttle window.\n");
     out.push_str("# TYPE r3panel_login_throttle_window_seconds gauge\n");
@@ -309,7 +380,149 @@ pub fn render_prometheus(snapshot: &ThrottleSnapshot) -> String {
     out.push_str("# TYPE r3panel_login_throttle_failures gauge\n");
     counter_line(&mut out, "failures", "username", snapshot.users.failures);
     counter_line(&mut out, "failures", "ip", snapshot.ips.failures);
+
+    out.push_str(
+        "# HELP r3panel_api_requests_total API requests by method, matched route and status.\n",
+    );
+    out.push_str("# TYPE r3panel_api_requests_total counter\n");
+    for row in api.rows() {
+        let labels = format!(
+            "method=\"{}\",route=\"{}\",status=\"{}\"",
+            escape_label(&row.method),
+            escape_label(&row.route),
+            row.status
+        );
+        out.push_str(&format!(
+            "r3panel_api_requests_total{{{labels}}} {}\n",
+            row.count
+        ));
+    }
+    out.push_str("# HELP r3panel_api_request_failures_total API requests with status >= 400.\n");
+    out.push_str("# TYPE r3panel_api_request_failures_total counter\n");
+    for row in api.rows().into_iter().filter(|row| row.status >= 400) {
+        let labels = format!(
+            "method=\"{}\",route=\"{}\",status=\"{}\"",
+            escape_label(&row.method),
+            escape_label(&row.route),
+            row.status
+        );
+        out.push_str(&format!(
+            "r3panel_api_request_failures_total{{{labels}}} {}\n",
+            row.count
+        ));
+    }
+
+    out.push_str("# HELP r3panel_helper_queue_pending Pending helper queue requests.\n");
+    out.push_str("# TYPE r3panel_helper_queue_pending gauge\n");
+    out.push_str(&format!(
+        "r3panel_helper_queue_pending {}\n",
+        operational.queue_pending
+    ));
+    out.push_str("# HELP r3panel_helper_active_rename_jobs Active rename maintenance jobs.\n");
+    out.push_str("# TYPE r3panel_helper_active_rename_jobs gauge\n");
+    out.push_str(&format!(
+        "r3panel_helper_active_rename_jobs {}\n",
+        operational.active_rename_jobs
+    ));
+    out.push_str("# HELP r3panel_helper_runs_total Total helper invocations.\n");
+    out.push_str("# TYPE r3panel_helper_runs_total counter\n");
+    out.push_str(&format!(
+        "r3panel_helper_runs_total {}\n",
+        operational.helper.total_runs
+    ));
+    out.push_str("# HELP r3panel_helper_failures_total Total failed helper invocations.\n");
+    out.push_str("# TYPE r3panel_helper_failures_total counter\n");
+    out.push_str(&format!(
+        "r3panel_helper_failures_total {}\n",
+        operational.helper.total_failures
+    ));
+    out.push_str("# HELP r3panel_helper_consecutive_failures Consecutive failed helper runs.\n");
+    out.push_str("# TYPE r3panel_helper_consecutive_failures gauge\n");
+    out.push_str(&format!(
+        "r3panel_helper_consecutive_failures {}\n",
+        operational.helper.consecutive_failures
+    ));
+    out.push_str(
+        "# HELP r3panel_helper_last_success_timestamp_seconds Last successful helper run.\n",
+    );
+    out.push_str("# TYPE r3panel_helper_last_success_timestamp_seconds gauge\n");
+    out.push_str(&format!(
+        "r3panel_helper_last_success_timestamp_seconds {}\n",
+        operational.helper.last_success_at.unwrap_or(0)
+    ));
+    out.push_str("# HELP r3panel_helper_last_run_timestamp_seconds Last helper finish time.\n");
+    out.push_str("# TYPE r3panel_helper_last_run_timestamp_seconds gauge\n");
+    out.push_str(&format!(
+        "r3panel_helper_last_run_timestamp_seconds {}\n",
+        operational.helper.last_finished_at.unwrap_or(0)
+    ));
+
+    out.push_str("# HELP r3panel_users_total Total hosting users.\n");
+    out.push_str("# TYPE r3panel_users_total gauge\n");
+    out.push_str(&format!(
+        "r3panel_users_total {}\n",
+        operational.users_total
+    ));
+    out.push_str("# HELP r3panel_users Users by lifecycle state.\n");
+    out.push_str("# TYPE r3panel_users gauge\n");
+    for state in [
+        "starting", "running", "stopping", "stopped", "deleting", "deleted", "error",
+    ] {
+        out.push_str(&format!(
+            "r3panel_users{{state=\"{state}\"}} {}\n",
+            operational.users_by_state.get(state).copied().unwrap_or(0)
+        ));
+    }
+    out.push_str("# HELP r3panel_users_disabled Disabled panel users.\n");
+    out.push_str("# TYPE r3panel_users_disabled gauge\n");
+    out.push_str(&format!(
+        "r3panel_users_disabled {}\n",
+        operational.users_disabled
+    ));
+    out.push_str("# HELP r3panel_users_root Root-role panel users.\n");
+    out.push_str("# TYPE r3panel_users_root gauge\n");
+    out.push_str(&format!("r3panel_users_root {}\n", operational.users_root));
+
+    out.push_str("# HELP r3panel_domains_total Total domain bindings.\n");
+    out.push_str("# TYPE r3panel_domains_total gauge\n");
+    out.push_str(&format!(
+        "r3panel_domains_total {}\n",
+        operational.domains_total
+    ));
+    out.push_str("# HELP r3panel_domains Domains by advisory verification status.\n");
+    out.push_str("# TYPE r3panel_domains gauge\n");
+    for status in ["verified", "pending", "failing"] {
+        out.push_str(&format!(
+            "r3panel_domains{{status=\"{status}\"}} {}\n",
+            operational
+                .domains_by_status
+                .get(status)
+                .copied()
+                .unwrap_or(0)
+        ));
+    }
+
+    out.push_str("# HELP r3panel_bandwidth_used_bytes Current-month attributed bytes.\n");
+    out.push_str("# TYPE r3panel_bandwidth_used_bytes gauge\n");
+    out.push_str(&format!(
+        "r3panel_bandwidth_used_bytes{{period=\"{}\"}} {}\n",
+        escape_label(&operational.bandwidth_period),
+        operational.bandwidth_used_bytes
+    ));
+    out.push_str("# HELP r3panel_bandwidth_limited_users Users gated by HTTP bandwidth limit.\n");
+    out.push_str("# TYPE r3panel_bandwidth_limited_users gauge\n");
+    out.push_str(&format!(
+        "r3panel_bandwidth_limited_users {}\n",
+        operational.bandwidth_limited_users
+    ));
     out
+}
+
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 fn counter_line(out: &mut String, metric: &str, scope: &str, value: i64) {
