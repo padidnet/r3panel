@@ -437,17 +437,24 @@ grep -q '^IOWeight=100$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^TasksMax=32$' /etc/systemd/system/r3panel-user-store.slice
 test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "r3panel-user-store.slice"
 wait_for "nginx rate map updated" grep -q " $SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
-dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=64 2>/dev/null
+echo "nginx version: $(nginx -v 2>&1)"
+echo "--- tenants.map"; cat /etc/nginx/r3panel/generated/tenants.map
+echo "--- nginx -T excerpt"
+nginx -T 2>&1 | grep -n -E 'listen 80|server_name|location |limit_rate|r3panel_rate|include /etc/nginx/r3panel' | head -80 || true
+echo "--- nginx log"
+journalctl -u nginx -n 30 --no-pager 2>&1 || true
+dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=128 2>/dev/null
 chown store:store /home/store/sites/shop/rate.bin
 chmod 0644 /home/store/sites/shop/rate.bin
 # nginx reload is asynchronous: old workers can briefly serve requests with the
 # previous (unshaped) map, so retry until a new worker enforces the cap.
 RATE_OK=0
 for rate_attempt in 1 2 3 4 5 6 7 8 9 10; do
-    RATE_RESULT="$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/rate.bin -o /dev/null -w '%{http_code} %{speed_download}')"
+    RATE_RESULT="$(curl -sS -D /tmp/rate.headers -H "Host: $SITE_HOST" http://127.0.0.1/rate.bin -o /tmp/rate.out -w '%{http_code} %{speed_download}')"
     RATE_STATUS="${RATE_RESULT%% *}"
     RATE_SPEED="${RATE_RESULT#* }"
-    echo "shaped download attempt $rate_attempt: $RATE_RESULT"
+    echo "shaped download attempt $rate_attempt: $RATE_RESULT bytes=$(wc -c </tmp/rate.out)"
+    if [ "$rate_attempt" -eq 1 ]; then cat /tmp/rate.headers; fi
     test "$RATE_STATUS" = 200
     if awk -v speed="$RATE_SPEED" 'BEGIN { exit !(speed > 0 && speed < 100000) }'; then
         RATE_OK=1
