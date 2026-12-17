@@ -431,23 +431,31 @@ jq -e '.cpu_quota_percent == 50 and .memory_limit_mb == 256 and .io_weight == 10
     /tmp/resource-package.json >/dev/null
 run_helper
 test -f /etc/systemd/system/r3panel-user-store.slice
-sed -n '1,20p' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^CPUQuota=50%$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^MemoryMax=256M$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^IOWeight=100$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^TasksMax=32$' /etc/systemd/system/r3panel-user-store.slice
-SLICE_VALUE="$(systemctl show r3panel-dufs@store.service -p Slice --value || true)"
-echo "dufs slice: $SLICE_VALUE"
-test "$SLICE_VALUE" = "r3panel-user-store.slice"
+test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "r3panel-user-store.slice"
 wait_for "nginx rate map updated" grep -q " $SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
-grep "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map || true
-dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=128 2>/dev/null
+dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=64 2>/dev/null
 chown store:store /home/store/sites/shop/rate.bin
 chmod 0644 /home/store/sites/shop/rate.bin
-RATE_RESULT="$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/rate.bin -o /dev/null -w '%{http_code} %{speed_download}')"
-echo "shaped download result: $RATE_RESULT"
-RATE_SPEED="${RATE_RESULT#* }"
-awk -v speed="$RATE_SPEED" 'BEGIN { exit !(speed > 0 && speed < 100000) }'
+# nginx reload is asynchronous: old workers can briefly serve requests with the
+# previous (unshaped) map, so retry until a new worker enforces the cap.
+RATE_OK=0
+for rate_attempt in 1 2 3 4 5 6 7 8 9 10; do
+    RATE_RESULT="$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/rate.bin -o /dev/null -w '%{http_code} %{speed_download}')"
+    RATE_STATUS="${RATE_RESULT%% *}"
+    RATE_SPEED="${RATE_RESULT#* }"
+    echo "shaped download attempt $rate_attempt: $RATE_RESULT"
+    test "$RATE_STATUS" = 200
+    if awk -v speed="$RATE_SPEED" 'BEGIN { exit !(speed > 0 && speed < 100000) }'; then
+        RATE_OK=1
+        break
+    fi
+    sleep 1
+done
+test "$RATE_OK" -eq 1
 rm -f /home/store/sites/shop/rate.bin
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
