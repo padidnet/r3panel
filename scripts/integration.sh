@@ -436,7 +436,7 @@ grep -q '^MemoryMax=256M$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^IOWeight=100$' /etc/systemd/system/r3panel-user-store.slice
 grep -q '^TasksMax=32$' /etc/systemd/system/r3panel-user-store.slice
 test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "r3panel-user-store.slice"
-wait_for "nginx rate map updated" grep -q "^$SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
+wait_for "nginx rate map updated" grep -q " $SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
 dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=128 2>/dev/null
 chown store:store /home/store/sites/shop/rate.bin
 chmod 0644 /home/store/sites/shop/rate.bin
