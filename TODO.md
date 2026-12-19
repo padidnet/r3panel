@@ -29,9 +29,9 @@ each item is a concrete change, not a framework.
 
 ## Next — release/deploy the standard slice change
 
-- [ ] Run full `./scripts/ci.sh` and GitHub CI (including real integration).
-- [ ] Tag/release `v0.6.0` and verify release checksums.
-- [ ] Upgrade the test server preserving config and verify live `user-<uid>.slice`
+- [x] Run full `./scripts/ci.sh` and GitHub CI (including real integration).
+- [x] Tag/release `v0.6.0` and verify release checksums.
+- [x] Upgrade the test server preserving config and verify live `user-<uid>.slice`
       limits, legacy slice cleanup, helper metrics, and uninstall behavior.
 
 ## Follow-ups — only when required
