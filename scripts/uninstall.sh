@@ -264,9 +264,16 @@ while IFS='|' read -r kind value extra; do
     fi
 done < "$LIST"
 
-# Remove helper-generated per-user resource slices.
+# Remove helper-generated per-user resource drop-ins and legacy slices.
+for dir in /etc/systemd/system/user-*.slice.d \
+    /etc/systemd/system/r3panel-dufs@*.service.d \
+    /etc/systemd/system/r3panel-files@*.service.d; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    rm -f -- "$dir/50-r3panel.conf" "$dir/50-r3panel.conf.tmp"
+    rmdir -- "$dir" 2>/dev/null || true
+done
 for slice in /etc/systemd/system/r3panel-user-*.slice; do
-    [ -e "$slice" ] || continue
+    [ -e "$slice" ] || [ -L "$slice" ] || continue
     rm -f -- "$slice"
 done
 if command -v systemctl >/dev/null 2>&1; then

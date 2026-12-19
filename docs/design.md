@@ -1099,20 +1099,31 @@ or database is introduced. Rejected: Prometheus client crates, per-request
 persistent SQLite writes for API metrics, and high-cardinality raw-path/user
 labels.
 
-## ADR-058 — Per-user systemd slices and nginx HTTP rate shaping
+## ADR-058 — Standard systemd user-slice drop-ins and nginx HTTP rate shaping
 
 Per-user resource policy lives in the existing package/override model as
 `cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes` and
-`bandwidth_rate_kbps` (schema v17). The helper owns root-only generation of
-`/etc/systemd/system/r3panel-user-<username>.slice`; per-user Dufs and files
-proxy units reference that slice via `Slice=r3panel-user-%i.slice`. Slice
-updates daemon-reload and try-restart running per-user file units; deletion and
-uninstall remove stale slice files. PHP-FPM remains the shared per-version
-master and cron remains the shared cron daemon for now, bounded by their
-existing pool and per-job limits; assigning those shared services per-user is
-explicit future work rather than duplicating php-fpm/cron daemons in this
-minimal slice. `bandwidth_rate_kbps` becomes a numeric `$r3panel_rate` entry in
-the helper-generated nginx map and `limit_rate $r3panel_rate;` in hosted-site
+`bandwidth_rate_kbps` (schema v17). The panel stores only validated numeric
+policy. The helper owns root-only generation of the standard systemd per-user
+slice drop-in `/etc/systemd/system/user-<uid>.slice.d/50-r3panel.conf`; it does
+not invent a custom slice namespace. Numeric UID is the stable identity, so a
+username rename leaves the slice and policy path unchanged. `MemoryMax` is
+paired with `MemorySwapMax=0` so swap cannot bypass the memory ceiling.
+
+Per-user Dufs and files-proxy units receive small root-owned per-instance
+drop-ins with `[Service] Slice=user-<uid>.slice`; the installed templates stay
+free of custom slice names. The helper uses one `systemctl daemon-reload` per
+reconcile and try-restarts only units whose `Slice=` drop-in changed. Limit
+changes rewrite or remove the slice drop-in; deleting a user or uninstalling
+removes only r3panel-owned `50-r3panel.conf` files and legacy v0.5.0
+`r3panel-user-*.slice` files, leaving unrelated operator drop-ins untouched.
+Because systemd-logind places PAM sessions in `user-<uid>.slice`, SSH/SFTP
+sessions share the same slice on standard Debian/Ubuntu systemd hosts without a
+custom session wrapper. PHP-FPM remains the shared per-version master and cron
+remains the shared cron daemon for now, bounded by their existing pool and
+per-job limits; those shared services are not yet placed in per-user slices.
+`bandwidth_rate_kbps` becomes a numeric `$r3panel_rate` entry in the
+helper-generated nginx map and `limit_rate $r3panel_rate;` in hosted-site
 locations; it is intentionally a per-connection HTTP cap, not kernel/tc
-aggregate shaping. Rejected: manual cgroupfs writes outside systemd, per-user
-php-fpm daemons in this step, and kernel/tc traffic control.
+aggregate shaping. Rejected: custom slice names, manual cgroupfs writes outside
+systemd, per-user php-fpm daemons in this step, and kernel/tc traffic control.

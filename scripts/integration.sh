@@ -430,12 +430,28 @@ r3panel --config "$CONFIG" package update starter \
 jq -e '.cpu_quota_percent == 50 and .memory_limit_mb == 256 and .io_weight == 100 and .max_processes == 32 and .bandwidth_rate_kbps == 64' \
     /tmp/resource-package.json >/dev/null
 run_helper
-test -f /etc/systemd/system/r3panel-user-store.slice
-grep -q '^CPUQuota=50%$' /etc/systemd/system/r3panel-user-store.slice
-grep -q '^MemoryMax=256M$' /etc/systemd/system/r3panel-user-store.slice
-grep -q '^IOWeight=100$' /etc/systemd/system/r3panel-user-store.slice
-grep -q '^TasksMax=32$' /etc/systemd/system/r3panel-user-store.slice
-test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "r3panel-user-store.slice"
+SLICE_FILE="/etc/systemd/system/user-$SHOP_ID.slice.d/50-r3panel.conf"
+test -f "$SLICE_FILE"
+grep -q '^CPUQuota=50%$' "$SLICE_FILE"
+grep -q '^MemoryMax=256M$' "$SLICE_FILE"
+grep -q '^MemorySwapMax=0$' "$SLICE_FILE"
+grep -q '^IOWeight=100$' "$SLICE_FILE"
+grep -q '^TasksMax=32$' "$SLICE_FILE"
+test ! -e /etc/systemd/system/r3panel-user-store.slice
+DUFS_DROPIN="/etc/systemd/system/r3panel-dufs@store.service.d/50-r3panel.conf"
+FILES_DROPIN="/etc/systemd/system/r3panel-files@store.service.d/50-r3panel.conf"
+grep -q "^Slice=user-$SHOP_ID.slice$" "$DUFS_DROPIN"
+grep -q "^Slice=user-$SHOP_ID.slice$" "$FILES_DROPIN"
+test "$(systemctl show r3panel-dufs@store.service -p Slice --value)" = "user-$SHOP_ID.slice"
+DUFS_PID="$(systemctl show r3panel-dufs@store.service -p MainPID --value)"
+test -n "$DUFS_PID" && test "$DUFS_PID" != 0
+grep -q "/user.slice/user-$SHOP_ID.slice/" "/proc/$DUFS_PID/cgroup"
+SLICE_CGROUP="/sys/fs/cgroup/user.slice/user-$SHOP_ID.slice"
+test -f "$SLICE_CGROUP/cpu.max"
+grep -q '^50000 100000$' "$SLICE_CGROUP/cpu.max"
+grep -q '^268435456$' "$SLICE_CGROUP/memory.max"
+grep -q '^0$' "$SLICE_CGROUP/memory.swap.max"
+grep -q '^32$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map updated" grep -q " $SITE_HOST 65536;" /etc/nginx/r3panel/generated/tenants.map
 dd if=/dev/zero of=/home/store/sites/shop/rate.bin bs=1024 count=128 2>/dev/null
 chown store:store /home/store/sites/shop/rate.bin
@@ -557,6 +573,12 @@ test ! -e /etc/r3panel/r3panel.conf
 test ! -e /etc/r3panel/install-manifest
 test ! -e /etc/systemd/system/r3panel.service
 test ! -e /etc/systemd/system/r3panel-user-store.slice
+test ! -e "/etc/systemd/system/user-$SHOP_ID.slice.d/50-r3panel.conf"
+test ! -e /etc/systemd/system/r3panel-dufs@store.service.d/50-r3panel.conf
+test ! -e /etc/systemd/system/r3panel-files@store.service.d/50-r3panel.conf
+test ! -d "/etc/systemd/system/user-$SHOP_ID.slice.d"
+test ! -d /etc/systemd/system/r3panel-dufs@store.service.d
+test ! -d /etc/systemd/system/r3panel-files@store.service.d
 test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php

@@ -767,7 +767,6 @@ After=local-fs.target
 Type=simple
 User=%i
 Group=%i
-Slice=r3panel-user-%i.slice
 EnvironmentFile=/etc/r3panel/files.env
 # Dufs does not accept systemd LISTEN_FDS. It binds the user-private backend
 # socket; the public /run/r3panel/%i/files.sock is owned by the socket unit and
@@ -812,7 +811,6 @@ Wants=r3panel-dufs@%i.service
 Type=simple
 User=%i
 Group=%i
-Slice=r3panel-user-%i.slice
 EnvironmentFile=/etc/r3panel/files.env
 ExecStart=/bin/sh -c 'exec /usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=30s "$R3PANEL_RUN_DIR/%i/dufs/dufs.sock"'
 

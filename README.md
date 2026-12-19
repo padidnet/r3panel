@@ -159,6 +159,7 @@ cargo build --release --target x86_64-unknown-linux-musl
 - [docs/deployment.md](docs/deployment.md) — install/uninstall, configuration, TLS, API and operations guide.
 - [docs/security.md](docs/security.md) — threat model, privilege surface, invariants.
 - [docs/audit.md](docs/audit.md) — invariant-to-code map, attack-class checklist, findings log.
+- [TODO.md](TODO.md) — focused resource-isolation and operational follow-ups.
 - [CHANGELOG.md](CHANGELOG.md) — release notes and compatibility notes.
 
 ## Non-goals
@@ -168,8 +169,9 @@ resellers or package hierarchies, no plugin system, no multi-server
 orchestration, no Git-based deployment in v1, no unauthenticated public file
 CRUD API. Schema v16 adds scoped hashed API tokens for third-party automation
 (including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v17
-adds package/override cgroup resource limits (`cpu_quota_percent`,
-`memory_limit_mb`, `io_weight`, `max_processes`), nginx HTTP rate shaping
+adds package/override resource limits under systemd's standard
+`user-<uid>.slice` (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`,
+`max_processes`), nginx HTTP rate shaping
 (`bandwidth_rate_kbps`), and persistent helper-run observability state; schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

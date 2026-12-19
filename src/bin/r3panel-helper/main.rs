@@ -2023,74 +2023,153 @@ fn sync_slices(
     runner: &mut Runner,
 ) -> Result<(), String> {
     trusted_directory(&config.systemd_unit_dir, !cfg!(test))?;
-    let mut desired = std::collections::BTreeMap::new();
+    let mut desired_slice = std::collections::BTreeMap::new();
+    let mut desired_unit = std::collections::BTreeMap::new();
     for user in store.users().map_err(|error| error.to_string())? {
         if user.state == "deleted" {
             continue;
         }
+        let uid = u32::try_from(user.id)
+            .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
         let effective = user_effective_limits(store, &user)?;
-        desired.insert(
-            user.username.clone(),
-            (
-                plan::slice_unit_name(&user.username),
-                plan::slice_unit(&user.username, &effective),
-                user.state.clone(),
-            ),
-        );
-    }
-    let mut changed = Vec::new();
-    let mut changed_extras_reload = false;
-    for (username, (filename, content, state)) in &desired {
-        let path = config.systemd_unit_dir.join(filename);
-        if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
-            continue;
+        if let Some(content) = plan::slice_dropin(&effective) {
+            desired_slice.insert(plan::slice_dropin_dir(uid), content);
         }
-        let temporary = path.with_extension("slice.tmp");
-        fs::write(&temporary, content.as_bytes())
-            .map_err(|error| format!("{}: {error}", temporary.display()))?;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
-            .map_err(|error| format!("{}: {error}", temporary.display()))?;
-        fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-        if state == "running" {
-            changed.push(username.clone());
-        } else {
-            // Record that the slice file changed so daemon-reload still runs.
-            changed_extras_reload = true;
+        let content = plan::unit_slice_dropin(uid);
+        for unit in [
+            names::dufs_service(&user.username),
+            names::files_proxy_service(&user.username),
+        ] {
+            desired_unit.insert(plan::unit_dropin_dir(&unit), (unit, content.clone()));
         }
     }
-    let mut removed = false;
-    let desired_names: std::collections::BTreeSet<&str> =
-        desired.values().map(|(name, _, _)| name.as_str()).collect();
+
+    let mut changed = false;
+    let mut restart = std::collections::BTreeSet::new();
+    for (dir, content) in &desired_slice {
+        if write_resource_dropin(config, dir, content)? {
+            changed = true;
+        }
+    }
+    for (dir, (unit, content)) in &desired_unit {
+        if write_resource_dropin(config, dir, content)? {
+            changed = true;
+            restart.insert(unit.clone());
+        }
+    }
+
     for entry in fs::read_dir(&config.systemd_unit_dir)
         .map_err(|error| format!("{}: {error}", config.systemd_unit_dir.display()))?
     {
         let entry = entry.map_err(|error| format!("unit dir: {error}"))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
             continue;
         };
-        if name.starts_with("r3panel-user-")
-            && name.ends_with(".slice")
-            && !desired_names.contains(name)
-        {
-            fs::remove_file(entry.path())
-                .map_err(|error| format!("{}: {error}", entry.path().display()))?;
-            removed = true;
+        let path = entry.path();
+        if name.starts_with("r3panel-user-") && name.ends_with(".slice") {
+            if remove_owned_file(&path)? {
+                changed = true;
+            }
+            continue;
         }
+        let stale = if is_slice_dropin_dir(name) {
+            !desired_slice.contains_key(name)
+        } else if is_unit_dropin_dir(name) {
+            !desired_unit.contains_key(name)
+        } else {
+            false
+        };
+        if !stale {
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        if !metadata.file_type().is_dir() {
+            continue;
+        }
+        trusted_directory(&path, !cfg!(test))?;
+        let removed_conf = remove_owned_file(&path.join(plan::RESOURCE_DROPIN))?;
+        let removed_tmp = remove_owned_file(&path.join(plan::RESOURCE_DROPIN_TMP))?;
+        if removed_conf || removed_tmp {
+            changed = true;
+        }
+        let _ = fs::remove_dir(&path);
     }
-    if changed.is_empty() && !removed && !changed_extras_reload {
+
+    if !changed {
         return Ok(());
     }
     runner.exec("systemctl", &["daemon-reload".to_string()])?;
-    for username in changed {
-        for unit in [
-            names::dufs_service(&username),
-            names::files_proxy_service(&username),
-        ] {
-            runner.exec_ok("systemctl", &["try-restart".into(), unit]);
-        }
+    for unit in restart {
+        runner.exec_ok("systemctl", &["try-restart".into(), unit]);
     }
     Ok(())
+}
+
+fn is_slice_dropin_dir(name: &str) -> bool {
+    let Some(id) = name
+        .strip_prefix("user-")
+        .and_then(|rest| rest.strip_suffix(".slice.d"))
+    else {
+        return false;
+    };
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_unit_dropin_dir(name: &str) -> bool {
+    (name.starts_with("r3panel-dufs@") || name.starts_with("r3panel-files@"))
+        && name.ends_with(".service.d")
+}
+
+fn remove_owned_file(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_dir() {
+                return Err(format!("{}: expected a generated file", path.display()));
+            }
+            fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn write_resource_dropin(
+    config: &config::Config,
+    dir_name: &str,
+    content: &str,
+) -> Result<bool, String> {
+    let dir = config.systemd_unit_dir.join(dir_name);
+    if !dir.is_dir() {
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+                    .map_err(|error| format!("{}: {error}", dir.display()))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    trusted_directory(&dir, !cfg!(test))?;
+    let path = dir.join(plan::RESOURCE_DROPIN);
+    match fs::read_to_string(&path) {
+        Ok(current) if current == content => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let temporary = dir.join(plan::RESOURCE_DROPIN_TMP);
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(true)
 }
 
 fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), String> {

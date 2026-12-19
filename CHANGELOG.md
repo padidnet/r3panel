@@ -3,6 +3,38 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.6.0 — 2026-12-19
+
+### Changed
+
+- Replaced custom helper-generated `r3panel-user-<username>.slice` units with
+  systemd's standard per-user slice drop-ins:
+  - `/etc/systemd/system/user-<uid>.slice.d/50-r3panel.conf` carries
+    `CPUQuota`, `MemoryMax` (+ `MemorySwapMax=0`), `IOWeight` and `TasksMax`
+    using the stable numeric UID, so username renames do not move limits.
+  - `r3panel-dufs@<username>.service` and `r3panel-files@<username>.service`
+    receive small root-owned per-instance drop-ins setting
+    `Slice=user-<uid>.slice`; installed unit templates no longer hard-code a
+    custom slice.
+  - Clearing all slice limits removes the slice drop-in; deleted users' drop-ins
+    are removed. Reconcile and uninstall prune legacy v0.5.0 custom slice files
+    and remove only r3panel-owned `50-r3panel.conf` files/empty generated
+    directories, leaving unrelated operator drop-ins untouched.
+  - Helper runs one `systemctl daemon-reload` per changed reconcile and
+    try-restarts only per-user file units whose `Slice=` drop-in changed.
+  - Standard `user-<uid>.slice` means SSH/SFTP sessions managed by
+    `pam_systemd` share the same limits automatically on standard systemd hosts.
+    Shared PHP-FPM masters and cron jobs remain outside the per-user slice and
+    are documented as such.
+- Integration now asserts the generated drop-ins, legacy slice removal, Dufs
+  process cgroup membership, kernel cgroup v2 values (`cpu.max`, `memory.max`,
+  `memory.swap.max`, `pids.max`) and uninstall cleanup.
+
+### Documentation
+
+- Updated deployment, design, security and audit documentation plus added
+  `TODO.md` with the follow-up isolation backlog.
+
 ## v0.5.0 — 2026-12-17
 
 ### Added

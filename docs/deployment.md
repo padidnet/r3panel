@@ -170,7 +170,9 @@ The installer writes:
   `r3panel-helper.service`, `r3panel-helper-boot.service`,
   `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
   `r3panel-files@.service`, `r3panel-files@.socket`, plus helper-generated
-  per-user resource slices `r3panel-user-<username>.slice`.
+  root-owned drop-ins `user-<uid>.slice.d/50-r3panel.conf` and per-user
+  `r3panel-dufs@<username>.service.d/50-r3panel.conf` /
+  `r3panel-files@<username>.service.d/50-r3panel.conf`.
 
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
 at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir,
@@ -1023,15 +1025,33 @@ Packages and per-user overrides accept:
 | `max_processes` | systemd `TasksMax=` for the per-user slice; `0` unlimited |
 | `bandwidth_rate_kbps` | nginx HTTP `limit_rate` per response in KiB/s; `0` unlimited |
 
-The helper writes root-owned `/etc/systemd/system/r3panel-user-<username>.slice`
-for each non-deleted user and places `r3panel-dufs@<username>.service` and
-`r3panel-files@<username>.service` in that slice. Limit changes enqueue assigned
-users; the helper rewrites the slice, runs `systemctl daemon-reload`, and
-restarts running per-user file units to apply cgroup limits live. Deleted users'
-slices are removed on delete and uninstall cleanup. PHP-FPM remains a shared
-per-version master bounded by its pool configuration, and cron remains the
-shared cron daemon bounded by per-job `timeout`/`ulimit`/memory limits; those
-shared services are not yet placed in per-user slices.
+The helper writes one root-owned drop-in per user with non-zero limits at
+`/etc/systemd/system/user-<uid>.slice.d/50-r3panel.conf`. It uses systemd's
+standard per-user slice name derived from the stable numeric `users.id` UID, so
+renaming a username never renames the slice or its policy file. `MemoryMax` is
+paired with `MemorySwapMax=0` so the memory ceiling cannot be bypassed through
+swap. A user with every slice field set to `0` has no generated slice drop-in.
+
+The static Dufs/files templates do not hard-code a custom slice. The helper
+writes per-instance drop-ins at
+`/etc/systemd/system/r3panel-dufs@<username>.service.d/50-r3panel.conf` and
+`/etc/systemd/system/r3panel-files@<username>.service.d/50-r3panel.conf`
+containing `[Service] Slice=user-<uid>.slice`. Limit changes enqueue assigned
+users; the helper rewrites or removes drop-ins, runs one `systemctl
+daemon-reload`, and restarts only running per-user file units whose `Slice=`
+drop-in changed (initial creation, migration, or rename). Deleted users'
+drop-ins are removed on delete and uninstall cleanup; legacy v0.5.0
+`r3panel-user-<username>.slice` files are pruned during reconcile and uninstall.
+The helper only removes its own `50-r3panel.conf` file and an empty generated
+directory; unrelated operator drop-ins are left untouched.
+
+On hosts with `pam_systemd` (standard on Debian/Ubuntu systemd installs), SSH/SFTP
+sessions and the per-user manager already run in the same standard
+`user-<uid>.slice`, so the drop-in limits apply to them without custom session
+wrappers. PHP-FPM remains a shared per-version master bounded by its pool
+configuration, and cron remains the shared cron daemon bounded by per-job
+`timeout`/`ulimit`/memory limits; those shared services are not yet placed in
+per-user slices.
 
 `bandwidth_rate_kbps` is emitted as a numeric `$r3panel_rate` entry (bytes/s)
 in the generated nginx map and applied with `limit_rate $r3panel_rate;` in

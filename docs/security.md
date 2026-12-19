@@ -237,11 +237,14 @@ that user's database. That is the isolation boundary.
     root-owned group `r3panel-web` mode `0660`.
 20. `stop` and `stopped` stop web/PHP and cron but intentionally leave SFTP and
     Dufs/WebDAV available. Only deletion disables the Dufs/socket units and
-    removes the root-owned key file and sshd Match block. Generated per-user
-    resource slices are root-owned systemd files written only by the helper;
-    package/override values are validated numeric limits and removed on
-    delete/uninstall. Hosted-site HTTP response rates are shaped by a generated
-    numeric nginx map (`limit_rate`), not by panel-authored directives.
+    removes the root-owned key file and sshd Match block. Resource limits are
+    root-owned generated drop-ins under the standard `user-<uid>.slice.d/` and
+    per-user unit `.service.d/` directories, written only by the helper from
+    validated numeric package/override values; the helper removes only its own
+    `50-r3panel.conf` files (and empty generated directories), leaves unrelated
+    operator drop-ins intact, and prunes legacy custom slices. Hosted-site HTTP
+    response rates are shaped by a generated numeric nginx map (`limit_rate`),
+    not by panel-authored directives.
 21. Panel and helper audit key additions/removals and helper lifecycle actions;
     helper-generated sshd config is validated with `sshd -t` before reload and
     rolled back if validation fails.
@@ -268,13 +271,13 @@ that user's database. That is the isolation boundary.
 | Panel compromise exposes users | high (accepted) | small codebase, no network, opt-in encrypted DB secrets only; reveal/rotate require authorization and are audited |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
-| Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and per-user systemd slice limits for Dufs/files units, HTTP `limit_rate` shaping; PHP-FPM/cron shared-daemon slice isolation remains future work |
+| Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files units and PAM sessions, HTTP `limit_rate` shaping; PHP-FPM/cron shared-daemon slice isolation remains future work |
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
-| Cron storms / PHP workers | medium | pool limits, per-user slice CPU/memory/IO/process limits for per-user services, per-job `timeout`/`ulimit`, one unit per job; PHP-FPM/cron shared-daemon slice isolation remains future work |
+| Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files and PAM sessions, per-job `timeout`/`ulimit`; PHP-FPM/cron shared-daemon slice isolation remains future work |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |

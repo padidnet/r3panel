@@ -21,7 +21,8 @@ pub struct Config {
     pub run_dir: PathBuf,
     /// nginx map include written by the panel. Data only, never directives.
     pub nginx_map: PathBuf,
-    /// Root-owned systemd unit directory used by the helper for per-user slices.
+    /// Root-owned systemd unit directory used by the helper for per-user slice
+    /// and unit drop-ins.
     pub systemd_unit_dir: PathBuf,
     /// First tenant id; the id is also the Unix uid.
     pub id_base: i64,
