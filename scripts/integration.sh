@@ -293,8 +293,11 @@ rm -f "$LOG"
 # systemd unit inside the user's standard slice.
 wait_for "cron dispatcher starts job" sh -c "test -f '$LOG' && grep -q 'start job' '$LOG'"
 CRON_UNIT="r3panel-cron-$SHOP_ID-$JOB_ID.service"
-test "$(systemctl show "$CRON_UNIT" -p Slice --value)" = "user-$SHOP_ID.slice"
-CRON_PID="$(systemctl show "$CRON_UNIT" -p MainPID --value)"
+CRON_SLICE="$(systemctl show "$CRON_UNIT" -p Slice --value 2>&1 || true)"
+CRON_PID="$(systemctl show "$CRON_UNIT" -p MainPID --value 2>&1 || true)"
+echo "cron unit $CRON_UNIT slice=$CRON_SLICE pid=$CRON_PID"
+echo "cron cgroup: $(cat "/proc/$CRON_PID/cgroup" 2>/dev/null || true)"
+test "$CRON_SLICE" = "user-$SHOP_ID.slice"
 test -n "$CRON_PID" && test "$CRON_PID" != 0
 grep -q "/user.slice/user-$SHOP_ID.slice/" "/proc/$CRON_PID/cgroup"
 wait_for "cron log output" grep -q 'cron-ok' "$LOG"
