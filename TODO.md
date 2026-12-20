@@ -34,27 +34,40 @@ each item is a concrete change, not a framework.
 - [x] Upgrade the test server preserving config and verify live `user-<uid>.slice`
       limits, legacy slice cleanup, helper metrics, and uninstall behavior.
 
-## Follow-ups — only when required
+## Done in v0.7.0 — cron slice dispatch and live isolation verification
 
-- [ ] **Cron coverage:** move cron job execution out of `cron.service` into
-      `user-<uid>.slice` using a minimal fixed dispatcher/transient systemd unit
-      (one root-owned cron include; no per-job unit files). Until then, keep cron
-      explicitly documented as outside the per-user slice.
-- [ ] **PHP-FPM coverage:** shared per-version masters cannot isolate workers per
-      user with cgroups. Decide between keeping the current shared-master model
-      (with pool limits and honest docs) and an optional isolated tier running a
-      root-owned PHP-FPM master per user/used-version inside `user-<uid>.slice`.
-      Do not make per-user masters the default for dense hosts.
-- [ ] **Optional backend capability reporting:** if a second enforcement backend
-      is added (for example a licensed CloudLinux LVE host), expose configured
-      backend/capabilities and per-field support through status/OpenAPI, with
-      backend-specific validation. Keep the default stock-Linux systemd backend
-      untouched and dependency-free.
-- [ ] **Live limit-change integration assertion:** extend integration to change
-      limits a second time on an active slice and assert the kernel cgroup values
-      update after reconcile, plus clearing a limit removes the kernel cap.
-- [ ] **SSH/SFTP slice assertion:** verify in integration that a PAM/logind SFTP
-      session joins `user-<uid>.slice` on supported hosts.
-- [ ] **Fleet scaling:** keep one r3panel per host and shard tenants across hosts
-      for large fleets; no multi-server orchestrator or per-user PHP master fleet
-      inside the panel.
+- [x] **Cron coverage:** removed tenant command execution from `cron.service`;
+      helper renders one root-owned `/etc/cron.d/r3panel` include and fixed
+      `systemd-run` transient units (`r3panel-cron-<uid>-<job>.service`) inside
+      `user-<uid>.slice` as the tenant uid, with no per-job persistent unit
+      files and no duplicate active runs.
+- [x] Root-owned per-job wrappers keep `timeout(1)`, `ulimit -v` and logs;
+      boot/reconcile recreate wrappers and include; stop/delete/rename and
+      uninstall clean up schedule state; first include creation clears legacy
+      per-user crontabs.
+- [x] Add `cron_include` and `systemd_run_bin` config keys with installer,
+      parser, docs-template and parity updates (39 keys).
+- [x] **Live limit-change assertion:** integration now changes limits a second
+      time on the active slice, checks kernel `cpu.max`/`memory.max`/`pids.max`,
+      then clears all limits, removes the slice drop-in, and checks the kernel
+      controls return to `max`.
+- [x] **SSH/SFTP slice assertion:** integration holds an SFTP session open and
+      verifies its server process cgroup is under `user-<uid>.slice`.
+- [x] **PHP-FPM decision:** keep shared per-version PHP-FPM masters with
+      per-user pools as the dense-host default; no per-user PHP masters in core,
+      no fake full-PHP guarantee. Stronger isolation is external (CloudLinux LVE,
+      containers/VMs, or separate hosts). Recorded in ADR-059.
+- [x] **Backend capability reporting decision:** the only built-in backend is
+      the stock-Linux systemd backend; no backend switch/config framework or
+      status/OpenAPI capability surface is added until a second backend exists.
+      Current coverage is stated explicitly in docs and audit.
+- [x] **Fleet scaling:** keep r3panel a single-host local control plane; scale
+      dense fleets by sharding tenants across independently managed hosts rather
+      than adding multi-server orchestration or per-user PHP masters to core.
+
+## Next — release/deploy v0.7.0
+
+- [ ] Run full `./scripts/ci.sh` and GitHub CI (including real integration).
+- [ ] Tag/release `v0.7.0` and verify release checksums.
+- [ ] Upgrade the test server preserving config and verify cron slice dispatch,
+      live limit update/clear, SFTP slice membership and helper metrics.

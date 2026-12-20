@@ -152,8 +152,9 @@ api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/verify" >/tmp/verify.json
 api POST "/v1/users/$SHOP_ID/databases" '{"name":"shopdb","password_user":true}' >/tmp/db.json
 DB_ID="$(jq -r .id /tmp/db.json)"
 api POST "/v1/users/$SHOP_ID/cron" \
-    '{"schedule":"* * * * *","command":"echo cron-ok","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
+    '{"schedule":"* * * * *","command":"echo cron-ok; sleep 3","timeout_seconds":5,"memory_mb":64}' >/tmp/cron.json
 JOB_ID="$(jq -r .id /tmp/cron.json)"
+export JOB_ID
 
 wait_for "domain verified and routed" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf domain list --json |
@@ -169,7 +170,9 @@ test "${#DB_PASSWORD}" = 64
 wait_for "password database user created" sh -c '
   MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
     -e "USE shop_shopdb" >/dev/null 2>&1'
-wait_for "crontab installed" sh -c "crontab -u $SHOP_USER -l 2>/dev/null | grep -q '/run/r3panel/$SHOP_USER/cron/$JOB_ID'"
+wait_for "root cron dispatcher include installed" sh -c '
+  grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel &&
+  grep -q "/run/r3panel/$SHOP_USER/cron/$JOB_ID" /etc/cron.d/r3panel'
 
 CUSTOM_WEB="/home/$SHOP_USER/sites/shop"
 test -d "$CUSTOM_WEB"
@@ -279,15 +282,23 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies
     "https://127.0.0.1:8443/adminer/$SHOP_USER/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
 grep -q "shop_shopdb" /tmp/adminer-db.html
 
-log "per-job cron wrapper, limits and log file"
+log "per-job cron wrapper, root dispatcher, limits, slice and log file"
 CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"
 test -f "$CRON_SCRIPT"
 grep -q 'ulimit -v 65536' "$CRON_SCRIPT"
 grep -q 'timeout.*5' "$CRON_SCRIPT"
-runuser -u "$SHOP_USER" -- /bin/sh "$CRON_SCRIPT"
 LOG="/home/$SHOP_USER/logs/cron/$JOB_ID.log"
+rm -f "$LOG"
+# The next minute tick executes the root cron include, which starts a transient
+# systemd unit inside the user's standard slice.
+wait_for "cron dispatcher starts job" sh -c "test -f '$LOG' && grep -q 'start job' '$LOG'"
+CRON_UNIT="r3panel-cron-$SHOP_ID-$JOB_ID.service"
+test "$(systemctl show "$CRON_UNIT" -p Slice --value)" = "user-$SHOP_ID.slice"
+CRON_PID="$(systemctl show "$CRON_UNIT" -p MainPID --value)"
+test -n "$CRON_PID" && test "$CRON_PID" != 0
+grep -q "/user.slice/user-$SHOP_ID.slice/" "/proc/$CRON_PID/cgroup"
 wait_for "cron log output" grep -q 'cron-ok' "$LOG"
-grep -q 'start job' "$LOG"
+grep -q 'exit 0 job' "$LOG"
 
 log "boot convergence restores runtime dirs/ready before php-fpm/nginx"
 systemctl stop nginx php8.2-fpm "r3panel-files@$SHOP_USER.socket" "r3panel-dufs@$SHOP_USER.service"
@@ -299,7 +310,7 @@ wait_for "site works after boot convergence" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 
-log "stop keeps file/DB access and clears crontab"
+log "stop keeps file/DB access and clears cron schedule"
 api POST "/v1/users/$SHOP_ID/actions" '{"action":"stop"}' >/dev/null
 wait_for "user stopped" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
@@ -307,8 +318,12 @@ wait_for "user stopped" sh -c '
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)" = "503"
 test "$(curl -sS -o /dev/null -w '%{http_code}' -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/$SHOP_USER/")" = "200"
 test -S "/run/r3panel/$SHOP_USER/files.sock"
+if grep -q "/run/r3panel/$SHOP_USER/cron/$JOB_ID" /etc/cron.d/r3panel; then
+    echo "cron dispatcher still contains job after stop" >&2
+    exit 1
+fi
 if crontab -u "$SHOP_USER" -l 2>/dev/null | grep -q "$CRON_SCRIPT"; then
-    echo "crontab still contains job after stop" >&2
+    echo "legacy crontab still contains job after stop" >&2
     exit 1
 fi
 $MYSQL_BIN --protocol=socket -uroot -e 'USE shop_shopdb' >/dev/null
@@ -361,6 +376,9 @@ api POST "/v1/users/$SHOP_ID/actions" '{"action":"start"}' >/dev/null
 wait_for "renamed user running" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user list --json |
   jq -e '\''any(.[]; (.id|tostring) == env.SHOP_ID and .username == "store" and .state == "running")'\'' >/dev/null'
+wait_for "cron dispatcher follows rename" sh -c '
+  grep -q -- "--uid=store --gid=store" /etc/cron.d/r3panel &&
+  grep -q "/run/r3panel/store/cron/$JOB_ID" /etc/cron.d/r3panel'
 test -f /etc/php/8.2/fpm/pool.d/store.conf
 test ! -e /etc/php/8.2/fpm/pool.d/shop.conf
 RENAMED_WEB="/home/store/sites/shop"
@@ -474,6 +492,35 @@ done
 test "$RATE_OK" -eq 1
 rm -f /home/store/sites/shop/rate.bin
 
+log "live standard slice limit update and clear"
+r3panel --config "$CONFIG" package update starter \
+    --cpu-quota-percent 25 --memory-limit-mb 128 --io-weight 200 \
+    --max-processes 16 --bandwidth-rate-kbps 32 --json >/tmp/resource-update.json
+jq -e '.cpu_quota_percent == 25 and .memory_limit_mb == 128 and .io_weight == 200 and .max_processes == 16 and .bandwidth_rate_kbps == 32' \
+    /tmp/resource-update.json >/dev/null
+run_helper
+grep -q '^CPUQuota=25%$' "$SLICE_FILE"
+grep -q '^MemoryMax=128M$' "$SLICE_FILE"
+grep -q '^IOWeight=200$' "$SLICE_FILE"
+grep -q '^TasksMax=16$' "$SLICE_FILE"
+grep -q '^25000 100000$' "$SLICE_CGROUP/cpu.max"
+grep -q '^134217728$' "$SLICE_CGROUP/memory.max"
+grep -q '^16$' "$SLICE_CGROUP/pids.max"
+wait_for "nginx rate map updated to 32 KiB/s" grep -q " $SITE_HOST 32768;" /etc/nginx/r3panel/generated/tenants.map
+
+r3panel --config "$CONFIG" package update starter \
+    --cpu-quota-percent 0 --memory-limit-mb 0 --io-weight 0 \
+    --max-processes 0 --bandwidth-rate-kbps 0 --json >/tmp/resource-clear.json
+jq -e '.cpu_quota_percent == 0 and .memory_limit_mb == 0 and .io_weight == 0 and .max_processes == 0 and .bandwidth_rate_kbps == 0' \
+    /tmp/resource-clear.json >/dev/null
+run_helper
+test ! -e "$SLICE_FILE"
+grep -q '^max ' "$SLICE_CGROUP/cpu.max"
+grep -q '^max$' "$SLICE_CGROUP/memory.max"
+grep -q '^max$' "$SLICE_CGROUP/memory.swap.max"
+grep -q '^max$' "$SLICE_CGROUP/pids.max"
+wait_for "nginx rate map cleared" sh -c "! grep -q ' $SITE_HOST [1-9][0-9]*;' /etc/nginx/r3panel/generated/tenants.map"
+
 r3panel --config "$CONFIG" status --json >/tmp/status.json
 jq -e '.schema_version == 17 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
@@ -532,6 +579,35 @@ wait_for "SFTP password authentication" sh -c '
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
     -o PreferredAuthentications=password -o PubkeyAuthentication=no \
     store@127.0.0.1 2>/dev/null | grep -q "/"'
+
+# Keep one SFTP session open and verify PAM/logind placed its server process
+# in the tenant's standard user slice.
+SFTP_FIFO=/tmp/r3panel-sftp-fifo
+rm -f "$SFTP_FIFO"
+mkfifo "$SFTP_FIFO"
+sshpass -p "$SHOP_PASSWORD" sftp \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+    store@127.0.0.1 <"$SFTP_FIFO" >/tmp/sftp-session.out 2>&1 &
+SFTP_CLIENT_PID=$!
+exec 3>"$SFTP_FIFO"
+printf 'pwd\n' >&3
+wait_for "SFTP session enters user slice" sh -c '
+  for pid in $(pgrep -u store 2>/dev/null); do
+    cmd=$(tr "\0" " " < "/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$cmd" in
+      *sshd*|*sftp*)
+        if grep -q "/user.slice/user-$SHOP_ID.slice/" "/proc/$pid/cgroup" 2>/dev/null; then
+          exit 0
+        fi
+        ;;
+    esac
+  done
+  exit 1'
+exec 3>&-
+wait "$SFTP_CLIENT_PID" || true
+rm -f "$SFTP_FIFO"
+
 ssh-keygen -q -t ed25519 -N "" -f /tmp/r3panel-sftp-key
 PUBLIC_KEY="$(cat /tmp/r3panel-sftp-key.pub)"
 api POST "/v1/users/$SHOP_ID/keys" \
@@ -579,6 +655,7 @@ test ! -e /etc/systemd/system/r3panel-files@store.service.d/50-r3panel.conf
 test ! -d "/etc/systemd/system/user-$SHOP_ID.slice.d"
 test ! -d /etc/systemd/system/r3panel-dufs@store.service.d
 test ! -d /etc/systemd/system/r3panel-files@store.service.d
+test ! -e /etc/cron.d/r3panel
 test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php

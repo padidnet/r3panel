@@ -42,7 +42,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | **MariaDB** | user databases | unix socket |
 | **OpenSSH** | user SFTP over `internal-sftp`, parent chroot | root daemon, user session uid |
 | **Dufs** | per-user web file manager and WebDAV over a Unix socket | user uid, always-on `r3panel-dufs@<username>.service` |
-| **cron** | per-user crontabs written by the helper from SQLite | user uid |
+| **cron** | root cron include dispatches transient systemd units from SQLite | user uid inside `user-<uid>.slice` |
 | **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
 
@@ -203,7 +203,7 @@ read-only role remains an additive future change.
 | Unix user / group | `<username>` | `shop` |
 | database | `<username>_<suffix>` | `shop_db` |
 | database user | `<username>` | `shop` |
-| crontab | `crontab -u <username>` | `crontab -u shop` |
+| cron schedule | `/etc/cron.d/r3panel` root dispatcher line + `/run/r3panel/<username>/cron/<job>` wrapper | `--unit=r3panel-cron-30000-1`, `--slice=user-30000.slice` |
 | Dufs service | `r3panel-dufs@<username>.service` | `r3panel-dufs@shop.service` |
 | files proxy | `r3panel-files@<username>.socket` / `.service` | `r3panel-files@shop.socket` |
 | PHP pool | `<pool_dir>/<username>.conf` | `/etc/php/8.2/fpm/pool.d/shop.conf` |
@@ -256,15 +256,27 @@ The operator CLI surface is broader (`r3panel help`); lifecycle commands include
 `user display-name`, package/override management, database backups, domains,
 keys, cron, system reads and the local TUI.
 
-## Scheduler and crontabs
+## Scheduler and cron dispatch
 
-cPanel-like cron jobs are real per-user crontabs managed by the standard `cron`
-daemon. Jobs live in SQLite (`cron_jobs`); the helper validates schedule and
-command again and writes the crontab with `crontab -u <username> -`. Running
-users get their enabled jobs; stopped users have an empty crontab and deletion
-removes it. Commands run as the user uid, never root, and `%` is escaped for
-crontab syntax. The old `r3panel-cron@` timer running `cron.php` was removed.
-Long-running polling daemons are not a shared-hosting model; use cron/webhooks.
+The standard `cron` daemon remains the scheduler, but it no longer executes
+tenant commands directly under `cron.service`. Jobs live in SQLite
+(`cron_jobs`); the helper validates schedule, command, timeout and memory again
+and renders one root-owned include at `/etc/cron.d/r3panel`
+(`cron_include`). Each enabled job line invokes `systemd-run` (`systemd_run_bin`)
+with a fixed argv: a unique transient unit
+`r3panel-cron-<uid>-<job-id>.service`, `Slice=user-<uid>.slice`, the tenant
+username/group, working directory and `HOME`/`USER`/`LOGNAME`, and the
+root-owned wrapper at `/run/r3panel/<username>/cron/<job-id>` executed through
+`/bin/sh`. The command runs as the owning uid, never root. Running users get
+their enabled jobs; stopped users' lines are removed and deletion cleans them
+up. The transient unit name prevents overlapping runs, `--collect` forgets
+completed units, and the wrapper keeps `timeout(1)`, `ulimit -v` and
+`/home/<username>/logs/cron/<job-id>.log` timestamps. When the include first
+appears the helper clears legacy per-user crontabs; `/run` wrappers and the
+include are reconciled after boot and every convergence. `%` in configured
+paths is escaped for cron syntax, and only validated numeric/user fields enter
+the fixed root line. Long-running polling daemons are not a shared-hosting
+model; use cron/webhooks or an external worker.
 
 ## Domains
 
@@ -522,10 +534,11 @@ a TCP connection. Rejected: a localhost TCP port.
 systemd owns the panel/helper timers and units (`r3panel-helper.timer`,
 `r3panel-helper.service`, `r3panel-helper-boot.service`, queue path and the
 per-user Dufs/files instances) with `NoNewPrivileges`, memory limits and strict
-filesystem/network sandboxing. User cron jobs were later moved to real per-user
-crontabs (ADR-044) rather than a systemd template per user, while keeping the
-sandboxed helper model. Rejected: an in-process scheduler, an unsandboxed
-shared cron daemon.
+filesystem/network sandboxing. Cron remains a scheduler only and dispatches
+each job through a fixed transient systemd unit inside the user's standard
+slice (ADR-044, ADR-059), while keeping the sandboxed helper model. Rejected:
+an in-process scheduler, running tenant commands directly in the shared cron
+daemon's cgroup, and an unsandboxed shared daemon.
 
 ## ADR-005 — One uid per user
 
@@ -883,14 +896,21 @@ namespace expectation), one MariaDB account per database (unix_socket identity
 is the uid), storing passwords. Phase 2 adds optional per-database password
 users on top of this baseline.
 
-## ADR-044 — Real per-user crontabs through the cron daemon
+## ADR-044 — Root cron dispatcher launches transient units in the user slice
 
-Cron jobs are stored in SQLite and rendered by the helper into the user's
-crontab via `crontab -u <username> -` (the immutable OS username); disabled jobs are skipped; stop clears
-the crontab; delete removes it. Both panel and helper validate five-field
-schedules and reject control characters in commands, escaping `%` for crontab
-syntax. Rejected: custom scheduler/daemon (time-zone, overlap and missed-run
-edge cases), keeping the old `cron.php` systemd timer (not arbitrary commands).
+Cron jobs are stored in SQLite. The helper validates five-field schedules and
+control characters in commands and renders one root-owned
+`/etc/cron.d/r3panel` include. The standard `cron` daemon remains the scheduler,
+but each line invokes a fixed `systemd-run` argv that starts a transient
+`r3panel-cron-<uid>-<job-id>.service` inside `user-<uid>.slice` as the tenant
+and runs the root-owned per-job wrapper through `/bin/sh`. Disabled jobs are
+skipped; stop removes the schedule line and wrapper directory; deletion cleans
+up; legacy per-user crontabs are cleared once when the include first appears
+and on rename/stop/delete. The transient unit name prevents overlap and
+`--collect` forgets completed units. Rejected: executing jobs directly inside
+`cron.service` (tenant CPU/memory/IO/tasks escaped the per-user slice), custom
+scheduler/daemon (time-zone/overlap/missed-run edge cases), and keeping the old
+`cron.php` systemd timer (not arbitrary commands).
 
 ## ADR-045 — Root-owned Adminer wrapper performs passwordless login
 
@@ -968,15 +988,16 @@ binary in Git (large opaque blob), unpinned latest download (supply-chain drift)
 ## ADR-051 — Boot convergence, per-domain PHP, bounded cron, integration CI
 
 `r3panel-helper boot` runs as a systemd oneshot before php-fpm/nginx and
-recreates volatile `/run/r3panel/<username>` directories, Dufs backend dirs, readiness
-files, and per-job cron wrappers/crontabs for running users without reprovisioning
-databases/pools. Domains carry a PHP version; the helper maintains one FPM pool
-and socket per (user, PHP version) used by their domains. Custom web paths are
-created with anchored no-follow operations. Cron jobs run through root-owned
-per-job wrappers with `timeout(1)`, `ulimit -v`, and timestamped logs under the
-user's `logs/cron/<job>.log`. A real integration CI job runs nginx, php-fpm,
-MariaDB, systemd, cron, Dufs and Adminer on an ephemeral Ubuntu VM against the
-installed units and `scripts/integration.sh`.
+recreates volatile `/run/r3panel/<username>` directories, Dufs backend dirs,
+readiness files, per-job cron wrappers and the root cron include for running
+users without reprovisioning databases/pools. Domains carry a PHP version; the
+helper maintains one FPM pool and socket per (user, PHP version) used by their
+domains. Custom web paths are created with anchored no-follow operations. Cron
+jobs run through root-owned per-job wrappers launched by transient systemd units
+inside `user-<uid>.slice`, with `timeout(1)`, `ulimit -v`, and timestamped logs
+under the user's `logs/cron/<job>.log`. A real integration CI job runs nginx,
+php-fpm, MariaDB, systemd, cron, Dufs and Adminer on an ephemeral Ubuntu VM
+against the installed units and `scripts/integration.sh`.
 
 ## ADR-052 — Flat packages with materialized effective limits
 
@@ -1127,3 +1148,25 @@ helper-generated nginx map and `limit_rate $r3panel_rate;` in hosted-site
 locations; it is intentionally a per-connection HTTP cap, not kernel/tc
 aggregate shaping. Rejected: custom slice names, manual cgroupfs writes outside
 systemd, per-user php-fpm daemons in this step, and kernel/tc traffic control.
+
+## ADR-059 — Resource-isolation scope: standard systemd user slice, shared PHP-FPM, no fake backend
+
+The package/override fields remain numeric desired state. On stock Debian/
+Ubuntu the helper writes one root-owned `user-<uid>.slice.d/50-r3panel.conf`
+drop-in (`CPUQuota`, `MemoryMax` plus `MemorySwapMax=0`, `IOWeight`,
+`TasksMax`) and places Dufs, files-proxy, PAM SSH/SFTP sessions and transient
+cron units in that standard slice. Limit changes use one `systemctl
+daemon-reload`, restart only units whose `Slice=` drop-in changed, and apply
+runtime properties to an active slice when it exists; clearing limits removes
+the slice drop-in and resets the active slice controls. Integration checks both
+the kernel cgroup values and the update/clear transition.
+
+PHP-FPM intentionally remains one shared master per installed PHP version with
+per-user pools (`pm.max_children`, `memory_limit`, timeouts) so dense hosts do
+not pay one PHP master/socket per user and version. Per-user masters, a
+CloudLinux-style backend, and kernel/tc bandwidth shaping are not implemented
+in core; stronger UID-wide isolation belongs to an explicit external layer
+(licensed LVE host, container/VM, or more hosts) rather than a partially wired
+backend. `bandwidth_rate_kbps` remains a per-connection HTTP response cap, not
+aggregate shaping. r3panel remains a single-host local control plane with no
+multi-server orchestration; large fleets are many independently managed hosts.

@@ -361,41 +361,6 @@ impl Runner {
         Ok(())
     }
 
-    fn crontab(&mut self, user: &str, content: &str) -> Result<(), String> {
-        let args = vec!["-u".to_string(), user.to_string(), "-".to_string()];
-        if self.mock {
-            let flat = content.replace('\n', "\\n");
-            self.log
-                .push(format!("crontab {} << {flat}", args.join(" ")));
-            return Ok(());
-        }
-        self.log.push(format!("crontab {}", args.join(" ")));
-        let mut child = Command::new(&self.crontab)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("crontab: {error}"))?;
-        child
-            .stdin
-            .as_mut()
-            .ok_or("crontab: no stdin")?
-            .write_all(content.as_bytes())
-            .map_err(|error| format!("crontab: {error}"))?;
-        let output = child
-            .wait_with_output()
-            .map_err(|error| format!("crontab: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "crontab -u {user} -: exited {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(())
-    }
-
     fn crontab_remove(&mut self, user: &str) {
         let args = vec!["-u".to_string(), user.to_string(), "-r".to_string()];
         let command = format!("{} {}", self.crontab, args.join(" "));
@@ -1120,6 +1085,7 @@ fn cleanup_committed_rename(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("renamed user {} is missing", manifest.new_username))?;
     remove_authorized_keys(config, &manifest.old_username)?;
+    runner.crontab_remove(&names::unix_user(&manifest.old_username));
     write_authorized_keys(config, runner, store, &new_user)?;
     remove_all_pools(config, runner, &manifest.old_username)?;
     let run = Dir::open(&config.run_dir)?;
@@ -1328,10 +1294,9 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
         ensure_web_dirs(config, store, &user, &home, web_gid)?;
         bandwidth_tally::sync_marker_for_user(config, store, &user, now)?;
         write_ready(config, &user)?;
-        // /run is volatile: recreate per-job cron wrappers and the crontab.
-        write_crontab(config, runner, store, &user)?;
     }
-    Ok(())
+    // /run is volatile: recreate per-job cron wrappers and the root include.
+    sync_cron_schedule(config, store, runner)
 }
 
 /// Drain the queue, converge every requested tenant, then purge expired ones.
@@ -1379,6 +1344,7 @@ fn reconcile(
     sync_slices(config, store, runner)?;
     bandwidth_tally::sync(config, store, now())?;
     purge(config, store, runner)?;
+    sync_cron_schedule(config, store, runner)?;
     sync_slices(config, store, runner)
 }
 
@@ -1467,6 +1433,9 @@ fn provision(
     } else {
         Some(runner.group_gid(names::WEB_GROUP)?)
     };
+    // Validate stored cron rows before mutating the host; the root schedule is
+    // rendered globally after the queue drains.
+    let _ = validated_user_cron(store, user)?;
     remove_ready(config, user)?;
     ensure_user(runner, user, root, config.ssh_password_auth)?;
     let home = ensure_tree(config, user, web_gid)?;
@@ -1480,7 +1449,6 @@ fn provision(
     let now = now();
     bandwidth_tally::sync_marker_for_user(config, store, user, now)?;
     write_ready(config, user)?;
-    write_crontab(config, runner, store, user)?;
     runner.exec(
         "systemctl",
         &[
@@ -2033,7 +2001,10 @@ fn sync_slices(
             .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
         let effective = user_effective_limits(store, &user)?;
         if let Some(content) = plan::slice_dropin(&effective) {
-            desired_slice.insert(plan::slice_dropin_dir(uid), content);
+            desired_slice.insert(
+                plan::slice_dropin_dir(uid),
+                (uid, content, effective.clone()),
+            );
         }
         let content = plan::unit_slice_dropin(uid);
         for unit in [
@@ -2046,9 +2017,14 @@ fn sync_slices(
 
     let mut changed = false;
     let mut restart = std::collections::BTreeSet::new();
-    for (dir, content) in &desired_slice {
+    let mut changed_slice_runtime: std::collections::BTreeMap<
+        u32,
+        Option<packages::EffectiveLimits>,
+    > = std::collections::BTreeMap::new();
+    for (dir, (uid, content, effective)) in &desired_slice {
         if write_resource_dropin(config, dir, content)? {
             changed = true;
+            changed_slice_runtime.insert(*uid, Some(effective.clone()));
         }
     }
     for (dir, (unit, content)) in &desired_unit {
@@ -2097,6 +2073,11 @@ fn sync_slices(
         if removed_conf || removed_tmp {
             changed = true;
         }
+        if removed_conf {
+            if let Some(uid) = slice_dropin_uid(name) {
+                changed_slice_runtime.insert(uid, None);
+            }
+        }
         let _ = fs::remove_dir(&path);
     }
 
@@ -2107,7 +2088,55 @@ fn sync_slices(
     for unit in restart {
         runner.exec_ok("systemctl", &["try-restart".into(), unit]);
     }
+    for (uid, limits) in changed_slice_runtime {
+        let unit = format!("user-{uid}.slice");
+        let active = runner
+            .output(
+                "systemctl",
+                &["is-active".into(), "--quiet".into(), unit.clone()],
+            )
+            .map(|output| output.is_some())
+            .unwrap_or(false);
+        if !active {
+            continue;
+        }
+        let mut args = vec!["set-property".to_string(), "--runtime".to_string(), unit];
+        args.extend(runtime_slice_properties(limits.as_ref()));
+        runner.exec_ok("systemctl", &args);
+    }
     Ok(())
+}
+
+fn slice_dropin_uid(name: &str) -> Option<u32> {
+    name.strip_prefix("user-")?
+        .strip_suffix(".slice.d")?
+        .parse()
+        .ok()
+}
+
+fn runtime_slice_properties(limits: Option<&packages::EffectiveLimits>) -> Vec<String> {
+    let quota = limits
+        .filter(|limits| limits.cpu_quota_percent > 0)
+        .map(|limits| format!("CPUQuota={}%", limits.cpu_quota_percent))
+        .unwrap_or_else(|| "CPUQuota=".to_string());
+    let memory = limits
+        .filter(|limits| limits.memory_limit_mb > 0)
+        .map(|limits| format!("MemoryMax={}M", limits.memory_limit_mb))
+        .unwrap_or_else(|| "MemoryMax=infinity".to_string());
+    let swap = if limits.is_some_and(|limits| limits.memory_limit_mb > 0) {
+        "MemorySwapMax=0".to_string()
+    } else {
+        "MemorySwapMax=infinity".to_string()
+    };
+    let io = limits
+        .filter(|limits| limits.io_weight > 0)
+        .map(|limits| format!("IOWeight={}", limits.io_weight))
+        .unwrap_or_else(|| "IOWeight=".to_string());
+    let tasks = limits
+        .filter(|limits| limits.max_processes > 0)
+        .map(|limits| format!("TasksMax={}", limits.max_processes))
+        .unwrap_or_else(|| "TasksMax=infinity".to_string());
+    vec![quota, memory, swap, io, tasks]
 }
 
 fn is_slice_dropin_dir(name: &str) -> bool {
@@ -2203,30 +2232,21 @@ fn clear_crontab(
 ) -> Result<(), String> {
     let run = Dir::open(&config.run_dir)?;
     run.remove_in_child(username, "cron").map(|_| ()).ok();
-    let content = cron::render_crontab(&[]);
-    runner.crontab(&names::unix_user(username), &content)
+    runner.crontab_remove(&names::unix_user(username));
+    Ok(())
 }
 
-fn write_crontab(
-    config: &config::Config,
-    runner: &mut Runner,
-    store: &store::Store,
-    user: &store::User,
-) -> Result<(), String> {
-    let home = Dir::open(&names::home(&config.user_root, &user.username))?;
-    let own_owner = if runner.is_mock() {
-        None
-    } else {
-        Some((user.id as u32, user.id as u32))
-    };
-    let logs = home.ensure_child("logs", 0o700, own_owner)?;
-    let _log_dir = logs.ensure_child("cron", 0o700, own_owner)?;
-    let run = Dir::open(&config.run_dir)?;
-    let dir = run.child(&user.username)?;
-    dir.remove_tree("cron")?;
-    let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
-    let cron_dir = dir.ensure_child("cron", 0o711, root_owner)?;
-    let mut lines = Vec::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CronSpec {
+    id: i64,
+    schedule: String,
+    command: String,
+    timeout_seconds: u32,
+    memory_mb: u32,
+}
+
+fn validated_user_cron(store: &store::Store, user: &store::User) -> Result<Vec<CronSpec>, String> {
+    let mut specs = Vec::new();
     for job in store
         .cron_jobs(user.id)
         .map_err(|error| error.to_string())?
@@ -2238,33 +2258,157 @@ fn write_crontab(
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
         let command = cron::validate_command(&job.command)
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
-        let timeout = cron::validate_timeout(job.timeout_seconds)
+        let timeout_seconds = cron::validate_timeout(job.timeout_seconds)
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
-        let memory = cron::validate_memory(job.memory_mb)
+        let memory_mb = cron::validate_memory(job.memory_mb)
             .map_err(|error| format!("cron job {}: {error}", job.id))?;
-        let log_path = names::home(&config.user_root, &user.username)
-            .join("logs/cron")
-            .join(format!("{}.log", job.id))
-            .display()
-            .to_string();
-        let script = cron::render_job_script(
-            job.id,
-            &command,
-            &log_path,
-            &config.cron_timeout_bin,
-            timeout,
-            memory,
-        );
-        cron_dir.write(&job.id.to_string(), script.as_bytes(), 0o644, root_owner)?;
-        let wrapper = names::run_dir(&config.run_dir, &user.username)
-            .join("cron")
-            .join(job.id.to_string())
-            .display()
-            .to_string();
-        lines.push((schedule, format!("/bin/sh {}", cron::shell_quote(&wrapper))));
+        specs.push(CronSpec {
+            id: job.id,
+            schedule,
+            command,
+            timeout_seconds,
+            memory_mb,
+        });
     }
-    let content = cron::render_crontab(&lines);
-    runner.crontab(&names::unix_user(&user.username), &content)
+    Ok(specs)
+}
+
+fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| format!("{} has no valid filename", path.display()))?;
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    let temporary = parent.join(format!(".{file_name}.tmp"));
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn sync_cron_schedule(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let include = &config.cron_include;
+    let parent = include
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", include.display()))?;
+    let parent_meta =
+        fs::symlink_metadata(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    if !parent_meta.file_type().is_dir() || parent_meta.file_type().is_symlink() {
+        return Err(format!("{} must be a directory", parent.display()));
+    }
+    trusted_directory(parent, !cfg!(test))?;
+    let existed = match fs::symlink_metadata(include) {
+        Ok(meta) if meta.file_type().is_file() => true,
+        Ok(_) => {
+            return Err(format!(
+                "{} must be a regular file, not a symlink or directory",
+                include.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("{}: {error}", include.display())),
+    };
+
+    let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    let mut jobs = Vec::new();
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state != "running" {
+            continue;
+        }
+        let uid = u32::try_from(user.id)
+            .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+        let specs = validated_user_cron(store, &user)?;
+        let run = Dir::open(&config.run_dir)?;
+        let dir = match run.child(&user.username) {
+            Ok(dir) => dir,
+            Err(_) if specs.is_empty() => continue,
+            Err(error) => return Err(error),
+        };
+        let existing_cron = dir.child("cron").ok();
+        if specs.is_empty() && existing_cron.is_none() {
+            continue;
+        }
+        let home_path = names::home(&config.user_root, &user.username);
+        let own_owner = if runner.is_mock() {
+            None
+        } else {
+            Some((uid, uid))
+        };
+        if !specs.is_empty() {
+            let home = Dir::open(&home_path)?;
+            let logs = home.ensure_child("logs", 0o700, own_owner)?;
+            let _ = logs.ensure_child("cron", 0o700, own_owner)?;
+        }
+        let cron_dir = match existing_cron {
+            Some(cron_dir) => cron_dir,
+            None => dir.ensure_child("cron", 0o711, root_owner)?,
+        };
+        let mut desired = std::collections::BTreeSet::new();
+        for spec in specs {
+            let log_path = home_path
+                .join("logs/cron")
+                .join(format!("{}.log", spec.id))
+                .display()
+                .to_string();
+            let script = cron::render_job_script(
+                spec.id,
+                &spec.command,
+                &log_path,
+                &config.cron_timeout_bin,
+                spec.timeout_seconds,
+                spec.memory_mb,
+            );
+            let name = spec.id.to_string();
+            desired.insert(name.clone());
+            if cron_dir.read_optional(&name, 16 * 1024)?.as_deref() != Some(script.as_bytes()) {
+                let temporary = format!("{name}.tmp");
+                cron_dir.write(&temporary, script.as_bytes(), 0o644, root_owner)?;
+                cron_dir.rename(&temporary, &name)?;
+            }
+            jobs.push(cron::ScheduledJob {
+                schedule: spec.schedule,
+                uid,
+                job_id: spec.id,
+                username: user.username.clone(),
+                home: home_path.display().to_string(),
+                wrapper: names::run_dir(&config.run_dir, &user.username)
+                    .join("cron")
+                    .join(&name)
+                    .display()
+                    .to_string(),
+            });
+        }
+        for name in cron_dir.entry_names()? {
+            if !desired.contains(&name) {
+                cron_dir.remove_file(&name)?;
+            }
+        }
+    }
+
+    let content = cron::render_schedule_file(&jobs, &config.systemd_run_bin);
+    write_cron_include(include, &content)?;
+    if !existed {
+        // Migration from v0.6.0 and earlier: clear per-user crontabs now that
+        // the root-owned dispatcher include owns scheduling.
+        for user in store.users().map_err(|error| error.to_string())? {
+            if user.state != "deleted" {
+                runner.crontab_remove(&names::unix_user(&user.username));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn sync_databases(

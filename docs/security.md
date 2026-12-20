@@ -248,6 +248,14 @@ that user's database. That is the isolation boundary.
 21. Panel and helper audit key additions/removals and helper lifecycle actions;
     helper-generated sshd config is validated with `sshd -t` before reload and
     rolled back if validation fails.
+22. Cron scheduling stays root-owned and constrained: the helper writes one
+    root-owned `/etc/cron.d/r3panel` include whose lines contain only validated
+    schedules, numeric uid/job ids, validated usernames and quoted root-owned
+    paths; each line starts a fixed `systemd-run` transient unit inside
+    `user-<uid>.slice` as the tenant uid. Per-job wrappers remain root-owned
+    with `timeout(1)`/`ulimit -v`/log redirection; disabled jobs are skipped,
+    legacy per-user crontabs are cleared, and stop/delete/rename update or
+    remove generated schedule state. Uninstall removes the include.
 
 ## Risk register
 
@@ -271,13 +279,13 @@ that user's database. That is the isolation boundary.
 | Panel compromise exposes users | high (accepted) | small codebase, no network, opt-in encrypted DB secrets only; reveal/rotate require authorization and are audited |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
-| Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files units and PAM sessions, HTTP `limit_rate` shaping; PHP-FPM/cron shared-daemon slice isolation remains future work |
+| Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files, PAM SSH/SFTP sessions and transient cron units, HTTP `limit_rate` shaping; PHP-FPM shared-master isolation remains external/future work |
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
 | XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
-| Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files and PAM sessions, per-job `timeout`/`ulimit`; PHP-FPM/cron shared-daemon slice isolation remains future work |
+| Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files, PAM sessions and cron transient units, per-job `timeout`/`ulimit`; PHP-FPM shared-master isolation remains external/future work |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |

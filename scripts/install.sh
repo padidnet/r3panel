@@ -722,7 +722,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
-ReadWritePaths=/home /run/r3panel /var/lib/r3panel /var/spool/cron/crontabs
+ReadWritePaths=/home /run/r3panel /var/lib/r3panel /etc/cron.d /var/spool/cron/crontabs
 
 [Install]
 WantedBy=multi-user.target
@@ -924,6 +924,7 @@ NGINX_BIN=$(command -v nginx 2>/dev/null || printf '/usr/sbin/nginx')
 SSHD_BIN=$(command -v sshd 2>/dev/null || printf '/usr/sbin/sshd')
 CRONTAB_BIN=$(command -v crontab 2>/dev/null || printf '/usr/bin/crontab')
 TIMEOUT_BIN=$(command -v timeout 2>/dev/null || printf '/usr/bin/timeout')
+SYSTEMD_RUN_BIN=$(command -v systemd-run 2>/dev/null || printf '/usr/bin/systemd-run')
 CHPASSWD_BIN=$(command -v chpasswd 2>/dev/null || true)
 case "$CHPASSWD_BIN" in
     /*) ;;
@@ -960,6 +961,8 @@ mysql_bin       = $MYSQL_BIN
 mysqldump_bin   = $MYSQLDUMP_BIN
 crontab_bin     = $CRONTAB_BIN
 cron_timeout_bin = $TIMEOUT_BIN
+cron_include    = /etc/cron.d/r3panel
+systemd_run_bin = $SYSTEMD_RUN_BIN
 chpasswd_bin    = $CHPASSWD_BIN
 ssh_password_auth = true
 db_charset      = utf8mb4

@@ -11,7 +11,8 @@ One user is one hosting account:
 - zero or more prefixed MariaDB databases (`<username>_<suffix>`, unix_socket auth
   plus optional per-database password users with encrypted secrets/rotation),
 - SFTP/Dufs file access with password authentication and optional SSH keys,
-  and a real per-user crontab.
+  and cron jobs dispatched by root cron into transient systemd units inside the
+  user's standard slice.
 
 The panel is a **control plane only**. It has no network listener and no
 capabilities; the operator API is JSON over a unix socket, proxied by nginx.
@@ -125,19 +126,24 @@ installs it.
 The queue contract and the privileged reconciler are implemented: `user add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
 Unix user, home, quota, MariaDB unix_socket account, database grants, PHP pool,
-per-user crontab, root-owned SSH authorized keys, sshd Match configuration, and
-always-on Dufs/socket units. Users get SFTP over OpenSSH `internal-sftp` (full
-home, parent chroot) with password authentication synchronized to `/etc/shadow`
-through a one-time root-helper `chpasswd` handoff (or key-only when
-`ssh_password_auth = false`), optional public keys, a Dufs web file manager/WebDAV endpoint (session cookie
-or Basic credentials checked by the panel API), custom-named databases, and
-real crontabs through the standard cron daemon with per-job timeout/memory
-limits and output logs. Stopping a user disables web and cron but leaves SFTP,
-Dufs and databases available. Domains bind a host to `user_id + web_path + php`,
+root-owned cron dispatcher include and wrappers, root-owned SSH authorized keys,
+sshd Match configuration, and always-on Dufs/socket units. Users get SFTP over
+OpenSSH `internal-sftp` (full home, parent chroot) with password authentication
+synchronized to `/etc/shadow` through a one-time root-helper `chpasswd` handoff
+(or key-only when `ssh_password_auth = false`), optional public keys, a Dufs web
+file manager/WebDAV endpoint (session cookie or Basic credentials checked by
+the panel API), custom-named databases, and cron jobs scheduled by the standard
+cron daemon and dispatched through root-owned wrappers into transient systemd
+units inside `user-<uid>.slice` with per-job timeout/memory limits and output
+logs. Stopping a user disables web and cron but leaves SFTP, Dufs and databases
+available. Dufs, files-proxy, PAM SSH/SFTP sessions and cron units share the
+standard per-user systemd slice; PHP-FPM remains a shared per-version master
+bounded by per-user pools. Domains bind a host to `user_id + web_path + php`,
 are routed only after DNS TXT verification in a root-only proof store, and map
 to `/home/<username>/<web_path>` with per-PHP-version FPM pools. Custom web
 paths are created by the helper safely. `r3panel-helper boot` restores volatile
-runtime directories, readiness and cron wrappers before php-fpm/nginx start.
+runtime directories, readiness, cron wrappers and the root cron include before
+php-fpm/nginx start.
 Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
 wrapper that pins the login to `<username>`.
 
@@ -171,8 +177,9 @@ CRUD API. Schema v16 adds scoped hashed API tokens for third-party automation
 (including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v17
 adds package/override resource limits under systemd's standard
 `user-<uid>.slice` (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`,
-`max_processes`), nginx HTTP rate shaping
-(`bandwidth_rate_kbps`), and persistent helper-run observability state; schema v15
+`max_processes`), cron dispatch into transient slice units, nginx HTTP rate
+shaping (`bandwidth_rate_kbps`), and persistent helper-run observability state;
+schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting
 packages with per-user overrides while keeping effective quota/inode/PHP values

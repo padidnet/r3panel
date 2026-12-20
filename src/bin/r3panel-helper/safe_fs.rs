@@ -11,8 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use rustix::fs::{
-    fchmod, fchown, mkdirat, open, openat2, unlinkat, AtFlags, FileType, Gid, Mode, OFlags, RawDir,
-    ResolveFlags, Uid, CWD,
+    fchmod, fchown, mkdirat, open, openat2, renameat, unlinkat, AtFlags, FileType, Gid, Mode,
+    OFlags, RawDir, ResolveFlags, Uid, CWD,
 };
 use rustix::io::Errno;
 
@@ -89,6 +89,32 @@ impl Dir {
         file.flush().map_err(|error| format!("{name}: {error}"))?;
         apply(&file, mode, owner)?;
         Ok(())
+    }
+
+    /// Read a regular child file without following symlinks.
+    ///
+    /// Missing files return `None`; files larger than `limit` are an error.
+    pub fn read_optional(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let fd = match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        let file = File::from(fd);
+        let mut bytes = Vec::new();
+        (&file)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if bytes.len() > limit {
+            return Err(format!("{name}: file is too large"));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Atomically rename a child without following symlinks.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), String> {
+        renameat(&self.fd, from, &self.fd, to).map_err(|error| format!("{from} -> {to}: {error}"))
     }
 
     /// Names of direct children in this directory.
@@ -318,5 +344,35 @@ mod tests {
                 & 0o777,
             0o750
         );
+    }
+
+    #[test]
+    fn optional_read_and_rename_are_anchored() {
+        let root = temp("read-rename");
+        let anchor = Dir::open(&root).unwrap();
+        assert_eq!(anchor.read_optional("missing", 64).unwrap(), None);
+        anchor.write("one.tmp", b"first", 0o644, None).unwrap();
+        assert_eq!(
+            anchor.read_optional("one.tmp", 64).unwrap().unwrap(),
+            b"first"
+        );
+        assert!(anchor.read_optional("one.tmp", 4).is_err());
+        anchor.rename("one.tmp", "one").unwrap();
+        assert!(!root.join("one.tmp").exists());
+        assert_eq!(std::fs::read(root.join("one")).unwrap(), b"first");
+        let outside = root.join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+        assert!(anchor.read_optional("linked", 64).is_err());
+        // renameat replaces the symlink itself without following the target.
+        anchor.rename("linked", "renamed").unwrap();
+        assert!(!root.join("linked").exists());
+        assert!(root
+            .join("renamed")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
     }
 }

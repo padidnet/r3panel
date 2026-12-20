@@ -82,6 +82,8 @@ mysql_bin       = /usr/bin/mariadb
 mysqldump_bin   = /usr/bin/mariadb-dump
 crontab_bin     = /usr/bin/crontab
 cron_timeout_bin = /usr/bin/timeout
+cron_include    = /etc/cron.d/r3panel
+systemd_run_bin = /usr/bin/systemd-run
 chpasswd_bin    = /usr/sbin/chpasswd
 ssh_password_auth = true
 db_charset      = utf8mb4
@@ -179,13 +181,14 @@ at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend di
 each running user's `ready` file and any stored bandwidth over-limit marker
 without reprovisioning databases/pools. The
 path unit and timer trigger `r3panel-helper.service` (`reconcile`); it is not
-enabled directly. Its sandbox allows writes to `/var/spool/cron/crontabs`
-(per-user crontabs) in addition to `/etc`, `/home`, `/run` and the panel state
-directories. `r3panel-dufs@<username>.service` and
+enabled directly. Its sandbox allows writes to `/etc/cron.d` and
+`/var/spool/cron/crontabs` (legacy crontab cleanup) in addition to `/home`,
+`/run` and the panel state directories. `r3panel-dufs@<username>.service` and
 `r3panel-files@<username>.socket` instances are managed by the helper. Dufs is
 always-on for every provisioned user; the proxy service
 `r3panel-files@<username>.service` is socket-activated and exits after 30 idle
-seconds. Cron jobs are real per-user crontabs.
+seconds. Cron jobs are dispatched from `/etc/cron.d/r3panel` into transient
+systemd units inside each user's standard slice.
 
 `r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
 `r3panel:r3panel-web`, is restricted to `AF_UNIX`, and has no TCP or outbound
@@ -905,11 +908,14 @@ checksum_sha256?, status?}` and `DELETE .../backups/{backup_id}` (CLI:
 `database backup-add|backups|backup-remove`). The panel stores and lists metadata;
 moving backup files remains external.
 
-## 14. Crontabs
+## 14. Cron dispatch
 
-cPanel-style cron jobs are real per-user crontabs managed by the standard
-`cron` daemon. Install and enable `cron` as shown in section 4; the default
-`crontab_bin` is `/usr/bin/crontab` (configure it in `r3panel.conf` if needed).
+Cron jobs are stored in SQLite and scheduled by the standard `cron` daemon, but
+executed in each user's standard systemd slice. Install and enable `cron` as
+shown in section 4. The helper writes one root-owned include at `cron_include`
+(default `/etc/cron.d/r3panel`) and invokes `systemd_run_bin` (default
+`/usr/bin/systemd-run`); `crontab_bin` remains only for clearing legacy
+per-user crontabs during migration and stop/delete cleanup.
 
 ```sh
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
@@ -925,13 +931,19 @@ such as `jan`/`mon`, ranges, lists and steps are accepted). Commands are
 arbitrary shell commands run as the owning Unix user, with newlines/control
 characters rejected. Each job has `timeout_seconds` (default 3600, 0 disables)
 and `memory_mb` (default 512, 0 disables; enforced with `ulimit -v`). The helper
-writes a root-owned wrapper in `/run/r3panel/<username>/cron/<job-id>`, invoked by the
-crontab through `/bin/sh`, with `timeout(1)` (`cron_timeout_bin`) and output
-appended to `/home/<username>/logs/cron/<job-id>.log` with start/exit timestamps.
-The helper writes the crontab on `running`, clears it on `stop`/`stopped`, and
-removes it on deletion; jobs are stored in SQLite and re-validated by the helper
-before writing. Long running polling daemons are not supported by this
-shared-hosting model; use cron/webhooks or an external worker.
+writes a root-owned wrapper in `/run/r3panel/<username>/cron/<job-id>`, invoked
+through `/bin/sh` by a transient unit
+`r3panel-cron-<uid>-<job-id>.service` created with `systemd-run --slice=user-<uid>.slice`
+as the tenant uid. The wrapper keeps `timeout(1)` (`cron_timeout_bin`) and
+output appended to `/home/<username>/logs/cron/<job-id>.log` with start/exit
+timestamps. The unit name prevents overlapping runs and `--collect` forgets
+completed units. Jobs are included only for `running` users; `stop`/`stopped`
+remove their schedule lines and wrapper directory; deletion cleans up. When
+the include first appears, the helper clears legacy per-user crontabs, so
+upgrading does not double-run jobs. Reconcile and boot regenerate wrappers and
+the include from SQLite; invalid stored jobs fail provisioning. Long-running
+polling daemons are not supported by this shared-hosting model; use
+cron/webhooks or an external worker.
 
 ## 15. Hosting packages
 
@@ -1038,20 +1050,24 @@ writes per-instance drop-ins at
 `/etc/systemd/system/r3panel-files@<username>.service.d/50-r3panel.conf`
 containing `[Service] Slice=user-<uid>.slice`. Limit changes enqueue assigned
 users; the helper rewrites or removes drop-ins, runs one `systemctl
-daemon-reload`, and restarts only running per-user file units whose `Slice=`
-drop-in changed (initial creation, migration, or rename). Deleted users'
-drop-ins are removed on delete and uninstall cleanup; legacy v0.5.0
+daemon-reload`, applies runtime properties to an active slice (resetting
+cleared limits), and restarts only per-user file units whose `Slice=` drop-in
+changed (initial creation, migration, or rename). Deleted users' drop-ins are
+removed on delete and uninstall cleanup; legacy v0.5.0
 `r3panel-user-<username>.slice` files are pruned during reconcile and uninstall.
 The helper only removes its own `50-r3panel.conf` file and an empty generated
-directory; unrelated operator drop-ins are left untouched.
+directory; unrelated operator drop-ins are left untouched. Integration checks
+the drop-in, kernel cgroup values, a second live limit update, and clearing all
+limits.
 
-On hosts with `pam_systemd` (standard on Debian/Ubuntu systemd installs), SSH/SFTP
-sessions and the per-user manager already run in the same standard
+On hosts with `pam_systemd` (standard on Debian/Ubuntu systemd installs),
+SSH/SFTP sessions and the per-user manager already run in the same standard
 `user-<uid>.slice`, so the drop-in limits apply to them without custom session
-wrappers. PHP-FPM remains a shared per-version master bounded by its pool
-configuration, and cron remains the shared cron daemon bounded by per-job
-`timeout`/`ulimit`/memory limits; those shared services are not yet placed in
-per-user slices.
+wrappers. Cron jobs are transient systemd units launched in the same slice by
+the root cron dispatcher; their per-job `timeout`/`ulimit`/memory limits remain
+extra guards. PHP-FPM intentionally remains a shared per-version master bounded
+by its pool configuration; per-user PHP masters are not the dense-host default
+and no fake backend is advertised.
 
 `bandwidth_rate_kbps` is emitted as a numeric `$r3panel_rate` entry (bytes/s)
 in the generated nginx map and applied with `limit_rate $r3panel_rate;` in

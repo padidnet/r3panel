@@ -3,6 +3,48 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.7.0 — 2026-12-20
+
+### Added
+
+- Cron execution now enters the user's standard systemd slice without a custom
+  scheduler daemon or per-job unit files:
+  - helper renders one root-owned `/etc/cron.d/r3panel` include
+    (`cron_include`) and invokes `systemd-run` (`systemd_run_bin`) with a fixed
+    argv for transient `r3panel-cron-<uid>-<job>.service` units in
+    `user-<uid>.slice` as the tenant uid, with working directory and
+    `HOME`/`USER`/`LOGNAME`;
+  - root-owned per-job wrappers keep `timeout(1)`, `ulimit -v`, and timestamped
+    logs under `/home/<username>/logs/cron/<job>.log`;
+  - duplicate active starts are ignored, `--collect` forgets finished units,
+    boot/reconcile recreate volatile wrappers and the include, stop removes
+    schedule lines/wrappers, delete/rename clean up, and uninstall removes the
+    include;
+  - first creation of the include clears legacy per-user crontabs so upgrades
+    do not double-run jobs. `crontab_bin` remains for legacy cleanup.
+- Active-slice limit changes are applied safely via `systemctl daemon-reload`
+  plus runtime property updates to an already-active slice; clearing every
+  limit removes the slice drop-in and resets kernel controls.
+- Integration now verifies:
+  - an actual cron tick starts the transient job unit inside
+    `user-<uid>.slice` with log output and exit status;
+  - an SFTP session's sshd process joins the standard user slice;
+  - a second live limit update changes kernel `cpu.max`, `memory.max` and
+    `pids.max`, then clearing all limits resets them to `max`.
+- Added config keys `cron_include` and `systemd_run_bin` with installer/docs/
+  parser parity (39 config keys).
+
+### Changed
+
+- README/design/security/audit documentation updated for cron slice dispatch and
+  the intentional PHP-FPM scope decision (ADR-059): shared per-version PHP-FPM
+  masters remain the dense-host default with per-pool limits; per-user PHP
+  masters and a second enforcement backend are not added to core. Larger
+  isolation needs remain external (CloudLinux LVE, containers/VMs, or more
+  hosts).
+- `TODO.md` follow-ups for cron, live update/clear, SFTP slice membership and
+  scope decisions are completed; release/deploy tracking remains explicit.
+
 ## v0.6.0 — 2026-12-19
 
 ### Changed

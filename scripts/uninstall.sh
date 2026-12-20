@@ -264,6 +264,9 @@ while IFS='|' read -r kind value extra; do
     fi
 done < "$LIST"
 
+# Remove helper-generated cron dispatcher include before the daemon reload.
+rm -f -- /etc/cron.d/r3panel /etc/cron.d/.r3panel.tmp
+
 # Remove helper-generated per-user resource drop-ins and legacy slices.
 for dir in /etc/systemd/system/user-*.slice.d \
     /etc/systemd/system/r3panel-dufs@*.service.d \

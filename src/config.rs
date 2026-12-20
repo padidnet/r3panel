@@ -54,10 +54,14 @@ pub struct Config {
     pub mysql_bin: String,
     /// Database dump binary used for rename backups.
     pub mysqldump_bin: String,
-    /// crontab(1) binary used to manage per-user crontabs.
+    /// crontab(1) binary used only to clear legacy per-user crontabs.
     pub crontab_bin: String,
     /// timeout(1) binary used by generated per-job cron wrappers.
     pub cron_timeout_bin: String,
+    /// Root-owned cron include replaced with systemd-run dispatcher lines.
+    pub cron_include: PathBuf,
+    /// systemd-run(1) binary invoked by the root cron dispatcher.
+    pub systemd_run_bin: String,
     /// chpasswd(8) binary used to synchronize OS passwords.
     pub chpasswd_bin: String,
     /// Whether SSH/SFTP password authentication (and OS password sync) is enabled.
@@ -120,6 +124,8 @@ impl Default for Config {
             mysqldump_bin: "mysqldump".to_string(),
             crontab_bin: "/usr/bin/crontab".to_string(),
             cron_timeout_bin: "/usr/bin/timeout".to_string(),
+            cron_include: PathBuf::from("/etc/cron.d/r3panel"),
+            systemd_run_bin: "/usr/bin/systemd-run".to_string(),
             chpasswd_bin: "/usr/sbin/chpasswd".to_string(),
             ssh_password_auth: true,
             db_charset: "utf8mb4".to_string(),
@@ -255,6 +261,10 @@ impl Config {
                 "mysqldump_bin" => config.mysqldump_bin = word(key, value)?,
                 "crontab_bin" => config.crontab_bin = word(key, value)?,
                 "cron_timeout_bin" => config.cron_timeout_bin = word(key, value)?,
+                "cron_include" => config.cron_include = absolute(key, value)?,
+                "systemd_run_bin" => {
+                    config.systemd_run_bin = absolute(key, value)?.to_string_lossy().into_owned()
+                }
                 "chpasswd_bin" => {
                     config.chpasswd_bin = absolute(key, value)?.to_string_lossy().into_owned()
                 }
@@ -426,7 +436,11 @@ mod tests {
         let config = Config::default();
         assert!(config.state_dir.is_absolute());
         assert!(config.user_root.is_absolute());
+        assert!(config.cron_include.is_absolute());
+        assert!(Path::new(&config.systemd_run_bin).is_absolute());
         assert_eq!(config.user_root, PathBuf::from("/home"));
+        assert_eq!(config.cron_include, PathBuf::from("/etc/cron.d/r3panel"));
+        assert_eq!(config.systemd_run_bin, "/usr/bin/systemd-run");
         assert_eq!(config.php_versions, vec!["8.2", "8.3", "8.4", "8.5"]);
     }
 
