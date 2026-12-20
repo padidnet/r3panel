@@ -65,9 +65,10 @@ each item is a concrete change, not a framework.
       dense fleets by sharding tenants across independently managed hosts rather
       than adding multi-server orchestration or per-user PHP masters to core.
 
-## Next — release/deploy v0.7.0
+## Done in v0.7.0 — release/deploy
 
-- [ ] Run full `./scripts/ci.sh` and GitHub CI (including real integration).
-- [ ] Tag/release `v0.7.0` and verify release checksums.
-- [ ] Upgrade the test server preserving config and verify cron slice dispatch,
-      live limit update/clear, SFTP slice membership and helper metrics.
+- [x] Run full `./scripts/ci.sh` and GitHub CI (including real integration).
+- [x] Tag/release `v0.7.0` and verify release checksums.
+- [x] Upgrade the test server preserving config and verify cron slice dispatch
+      configuration, live limit update/clear integration, SFTP slice membership
+      and helper metrics.
