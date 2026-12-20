@@ -846,6 +846,45 @@ fn existing_user_must_match_the_hosting_identity() {
 }
 
 #[test]
+fn runtime_slice_properties_set_and_reset_kernel_controls() {
+    let limits = packages::EffectiveLimits {
+        quota_mb: 0,
+        quota_inodes: 0,
+        bandwidth_mb: 0,
+        cpu_quota_percent: 25,
+        memory_limit_mb: 128,
+        io_weight: 200,
+        max_processes: 16,
+        bandwidth_rate_kbps: 0,
+        max_domains: 0,
+        max_databases: 0,
+        max_ssh_keys: 0,
+        max_cron_jobs: 0,
+        php: "8.2".to_string(),
+    };
+    assert_eq!(
+        runtime_slice_properties(Some(&limits)),
+        vec![
+            "CPUQuota=25%",
+            "MemoryMax=128M",
+            "MemorySwapMax=0",
+            "IOWeight=200",
+            "TasksMax=16",
+        ]
+    );
+    assert_eq!(
+        runtime_slice_properties(None),
+        vec![
+            "CPUQuota=",
+            "MemoryMax=infinity",
+            "MemorySwapMax=infinity",
+            "IOWeight=",
+            "TasksMax=infinity",
+        ]
+    );
+}
+
+#[test]
 fn directory_must_be_root_owned_and_not_group_writable() {
     assert!(trusted_directory(Path::new("/"), true).is_ok());
     assert!(trusted_directory(Path::new("/tmp"), true).is_err());
