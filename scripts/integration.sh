@@ -522,7 +522,7 @@ grep -q '^max ' "$SLICE_CGROUP/cpu.max"
 grep -q '^max$' "$SLICE_CGROUP/memory.max"
 grep -q '^max$' "$SLICE_CGROUP/memory.swap.max"
 grep -q '^max$' "$SLICE_CGROUP/pids.max"
-wait_for "nginx rate map cleared" sh -c "! grep -q ' $SITE_HOST [1-9][0-9]*;' /etc/nginx/r3panel/generated/tenants.map"
+wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
 jq -e '.schema_version == 17 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
