@@ -301,7 +301,7 @@ test "$CRON_SLICE" = "user-$SHOP_ID.slice"
 test -n "$CRON_PID" && test "$CRON_PID" != 0
 grep -q "/user.slice/user-$SHOP_ID.slice/" "/proc/$CRON_PID/cgroup"
 wait_for "cron log output" grep -q 'cron-ok' "$LOG"
-grep -q 'exit 0 job' "$LOG"
+wait_for "cron log exit marker" grep -q 'exit 0 job' "$LOG"
 
 log "boot convergence restores runtime dirs/ready before php-fpm/nginx"
 systemctl stop nginx php8.2-fpm "r3panel-files@$SHOP_USER.socket" "r3panel-dufs@$SHOP_USER.service"
