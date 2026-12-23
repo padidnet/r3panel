@@ -3,6 +3,14 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.1 — 2026-12-23
+
+### Changed
+
+- Version-only release used to exercise the unprivileged `r3panel update
+  0.9.1` CLI job and root-helper claim/worker flow on the deployed panel
+  instance. No schema, API, WebUI or configuration changes.
+
 ## v0.9.0 — 2026-12-23
 
 ### Added
