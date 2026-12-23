@@ -8,7 +8,32 @@ permissions:
   contents: write
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: build static WebUI
+        run: npm ci && npm run check
+        working-directory: web
+      - name: package static WebUI
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tar -C web/dist -czf "r3panel-web-${version}.tar.gz" .
+          sha256sum "r3panel-web-${version}.tar.gz" > "r3panel-web-${version}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r3panel-web
+          path: |
+            r3panel-web-*.tar.gz
+            r3panel-web-*.tar.gz.sha256
+
   build:
+    needs: web
     strategy:
       fail-fast: false
       matrix:
@@ -20,6 +45,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: r3panel-web
+          path: web-package
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -46,8 +75,10 @@ jobs:
             sha256sum "$bin-${{ matrix.target }}" > "$bin-${{ matrix.target }}.sha256"
             cp "$path" "package/r3panel-${{ matrix.target }}/$bin"
           done
-          mkdir -p "package/r3panel-${{ matrix.target }}/scripts"
-          cp scripts/install.sh scripts/uninstall.sh "package/r3panel-${{ matrix.target }}/scripts/"
+          mkdir -p "package/r3panel-${{ matrix.target }}/scripts" "package/r3panel-${{ matrix.target }}/web"
+          cp scripts/install.sh scripts/uninstall.sh scripts/update.sh scripts/release-key.pub.pem \
+            "package/r3panel-${{ matrix.target }}/scripts/"
+          tar -xzf web-package/r3panel-web-*.tar.gz -C "package/r3panel-${{ matrix.target }}/web"
           tar -C package -czf "r3panel-${{ matrix.target }}.tar.gz" "r3panel-${{ matrix.target }}"
           sha256sum "r3panel-${{ matrix.target }}.tar.gz" > "r3panel-${{ matrix.target }}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -65,10 +96,31 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: checksum and sign release artifacts
+        env:
+          R3PANEL_RELEASE_SIGNING_KEY: ${{ secrets.R3PANEL_RELEASE_SIGNING_KEY }}
+        run: |
+          test -n "$R3PANEL_RELEASE_SIGNING_KEY" || {
+            echo "missing R3PANEL_RELEASE_SIGNING_KEY repository secret" >&2
+            exit 1
+          }
+          cd dist
+          rm -f SHA256SUMS SHA256SUMS.sig
+          find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort |             while IFS= read -r file; do sha256sum "$file"; done > SHA256SUMS
+          key="$RUNNER_TEMP/r3panel-release-signing-key.pem"
+          printf '%s\n' "$R3PANEL_RELEASE_SIGNING_KEY" > "$key"
+          chmod 0600 "$key"
+          trap 'rm -f "$key"' EXIT
+          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS -out SHA256SUMS.sig
+          rm -f "$key"
+          trap - EXIT
+          openssl pkeyutl -verify -pubin -inkey "$GITHUB_WORKSPACE/scripts/release-key.pub.pem" \
+            -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

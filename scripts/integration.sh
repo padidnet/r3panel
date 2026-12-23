@@ -11,6 +11,10 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+if [ ! -f "$REPO/web/dist/index.html" ]; then
+    echo "integration.sh requires built WebUI assets; run: (cd web && npm ci && npm run check)" >&2
+    exit 1
+fi
 CONFIG=/etc/r3panel/r3panel.conf
 PANEL_HOST=panel.test
 SITE_HOST=shop.test
@@ -65,6 +69,11 @@ test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
 test -f /usr/share/r3panel/adminer.php
 test -f /usr/share/r3panel/dufs-assets/strata/index.html
+test -f /usr/share/r3panel/web/index.html
+test -f /usr/share/r3panel/web/favicon.svg
+test -x /usr/local/sbin/r3panel-update
+test -f /etc/r3panel/release-key.pub.pem
+cmp -s "$REPO/scripts/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 test -f /etc/r3panel/tls/panel.key
 test "$(stat -c %a /etc/r3panel/tls/panel.key)" = "600"
 grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
@@ -96,6 +105,22 @@ systemctl restart r3panel.service
 systemctl enable --now r3panel-queue.path r3panel-helper.timer
 sshd -t
 nginx -t
+
+log "static WebUI serving and security headers"
+curl -sS -D /tmp/ui.headers -o /tmp/ui.html -H "Host: $PANEL_HOST" https://127.0.0.1:8443/
+grep -qi '^content-type: text/html' /tmp/ui.headers
+grep -qi '^cache-control: no-store' /tmp/ui.headers
+grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" /tmp/ui.headers
+grep -qi '^x-content-type-options: nosniff' /tmp/ui.headers
+grep -qi '^referrer-policy: no-referrer' /tmp/ui.headers
+UI_ASSET="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' /tmp/ui.html | head -1)"
+test -n "$UI_ASSET"
+curl -sS -D /tmp/ui-asset.headers -o /dev/null -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_ASSET"
+grep -qi '^cache-control: public, max-age=31536000, immutable' /tmp/ui-asset.headers
+grep -qi '^x-content-type-options: nosniff' /tmp/ui-asset.headers
+curl -sS -D /tmp/ui-deep.headers -o /dev/null -H "Host: $PANEL_HOST" https://127.0.0.1:8443/users/30000
+grep -qi '^content-type: text/html' /tmp/ui-deep.headers
+grep -qi '^cache-control: no-store' /tmp/ui-deep.headers
 
 wait_active() { systemctl is-active --quiet "$1"; }
 
@@ -640,6 +665,222 @@ if printf 'pwd\nquit\n' | sshpass -p "$SHOP_PASSWORD" sftp \
     exit 1
 fi
 
+log "safe signed updates: dry-run, verification failures, live update and rollback"
+UPDATE_TOOL=/usr/local/sbin/r3panel-update
+UPDATE_TEST=/tmp/r3panel-update-test
+rm -rf "$UPDATE_TEST"
+mkdir -p "$UPDATE_TEST"
+openssl genpkey -algorithm ED25519 -out "$UPDATE_TEST/test-key.pem"
+openssl pkey -in "$UPDATE_TEST/test-key.pem" -pubout -out "$UPDATE_TEST/test-key.pub.pem"
+chmod 0600 "$UPDATE_TEST/test-key.pem"
+chmod 0644 "$UPDATE_TEST/test-key.pub.pem"
+UPDATE_TEST_PUB="$UPDATE_TEST/test-key.pub.pem"
+case "$(uname -m)" in
+    x86_64) UPDATE_TARGET=x86_64-unknown-linux-musl ;;
+    aarch64|arm64) UPDATE_TARGET=aarch64-unknown-linux-musl ;;
+    *) echo "unsupported integration architecture $(uname -m)" >&2; exit 1 ;;
+esac
+UPDATE_TOP="r3panel-$UPDATE_TARGET"
+UPDATE_PKG_NAME="$UPDATE_TOP.tar.gz"
+
+update_build_package() {
+    build_dir="$UPDATE_TEST/$1"
+    build_mode=$2
+    rm -rf "$build_dir"
+    mkdir -p "$build_dir/$UPDATE_TOP/scripts" "$build_dir/$UPDATE_TOP/web"
+    if [ "$build_mode" = "real" ]; then
+        cp "$REPO/target/debug/r3panel" "$build_dir/$UPDATE_TOP/r3panel"
+        cp "$REPO/target/debug/r3panel-helper" "$build_dir/$UPDATE_TOP/r3panel-helper"
+    else
+        if [ "$build_mode" = "fail" ]; then
+            fake_version=9.9.9
+        else
+            fake_version=0.0.1
+        fi
+        cat > "$build_dir/$UPDATE_TOP/r3panel" <<FAKEBIN
+#!/bin/sh
+case "\$1" in
+    version) echo "r3panel $fake_version" ;;
+    serve) exit 1 ;;
+    --config) echo '{"schema": 17}' ;;
+    *) exit 0 ;;
+esac
+FAKEBIN
+        cat > "$build_dir/$UPDATE_TOP/r3panel-helper" <<FAKEHELPER
+#!/bin/sh
+if [ "\$1" = "version" ]; then
+    echo "r3panel-helper $fake_version"
+fi
+exit 0
+FAKEHELPER
+    fi
+    chmod 0755 "$build_dir/$UPDATE_TOP/r3panel" "$build_dir/$UPDATE_TOP/r3panel-helper"
+    cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
+    cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
+        "$REPO/scripts/uninstall.sh" "$REPO/scripts/release-key.pub.pem" \
+        "$build_dir/$UPDATE_TOP/scripts/"
+    (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
+    (cd "$build_dir" && sha256sum "$UPDATE_PKG_NAME" > SHA256SUMS)
+    openssl pkeyutl -sign -inkey "$UPDATE_TEST/test-key.pem" -rawin \
+        -in "$build_dir/SHA256SUMS" -out "$build_dir/SHA256SUMS.sig"
+}
+
+update_unit_pid() {
+    systemctl show "$1" -p MainPID --value
+}
+
+update_assert_health() {
+    systemctl is-active --quiet r3panel.service
+    curl -sS --unix-socket /run/r3panel/api.sock http://localhost/v1/health |
+        grep -q '"ok":true'
+}
+
+update_assert_hosted_unchanged() {
+    [ "$(update_unit_pid nginx)" = "$UPDATE_NGINX_PID" ] || {
+        echo "update restarted nginx" >&2
+        exit 1
+    }
+    [ "$(update_unit_pid php8.2-fpm)" = "$UPDATE_PHP_PID" ] || {
+        echo "update restarted php8.2-fpm" >&2
+        exit 1
+    }
+    [ "$(update_unit_pid mariadb)" = "$UPDATE_MARIADB_PID" ] || {
+        echo "update restarted mariadb" >&2
+        exit 1
+    }
+    [ "$(update_unit_pid cron)" = "$UPDATE_CRON_PID" ] || {
+        echo "update restarted cron" >&2
+        exit 1
+    }
+    [ "$(update_unit_pid "$UPDATE_SSH_UNIT")" = "$UPDATE_SSH_PID" ] || {
+        echo "update restarted sshd" >&2
+        exit 1
+    }
+    [ "$(update_unit_pid r3panel-dufs@store.service)" = "$UPDATE_DUFS_PID" ] || {
+        echo "update restarted Dufs" >&2
+        exit 1
+    }
+    body=$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)
+    [ "$body" = "db-ok" ] || {
+        echo "hosted site broke during update: $body" >&2
+        exit 1
+    }
+}
+
+update_build_package success real
+update_build_package downgrade downgrade
+update_build_package fail fail
+
+UPDATE_REAL_VERSION="$(/usr/local/bin/r3panel version | awk '{print $2}')"
+UPDATE_NGINX_PID="$(update_unit_pid nginx)"
+UPDATE_PHP_PID="$(update_unit_pid php8.2-fpm)"
+UPDATE_MARIADB_PID="$(update_unit_pid mariadb)"
+UPDATE_CRON_PID="$(update_unit_pid cron)"
+UPDATE_SSH_UNIT=ssh
+if systemctl list-unit-files sshd.service 2>/dev/null | grep -q '^sshd.service'; then
+    UPDATE_SSH_UNIT=sshd
+fi
+UPDATE_SSH_PID="$(update_unit_pid "$UPDATE_SSH_UNIT")"
+UPDATE_DUFS_PID="$(update_unit_pid r3panel-dufs@store.service)"
+UPDATE_PANEL_PID="$(update_unit_pid r3panel.service)"
+for update_pid in "$UPDATE_NGINX_PID" "$UPDATE_PHP_PID" "$UPDATE_MARIADB_PID" \
+    "$UPDATE_CRON_PID" "$UPDATE_SSH_PID" "$UPDATE_DUFS_PID" "$UPDATE_PANEL_PID"; do
+    test -n "$update_pid" && test "$update_pid" != 0
+done
+
+"$UPDATE_TOOL" --package "$UPDATE_TEST/success/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" --dry-run >/tmp/update-dry.log 2>&1
+grep -q 'dry-run: no files, state or services changed' /tmp/update-dry.log
+[ "$(update_unit_pid r3panel.service)" = "$UPDATE_PANEL_PID" ]
+update_assert_hosted_unchanged
+
+cp -a "$UPDATE_TEST/success" "$UPDATE_TEST/tampered"
+printf 'tampered' >> "$UPDATE_TEST/tampered/$UPDATE_PKG_NAME"
+if "$UPDATE_TOOL" --package "$UPDATE_TEST/tampered/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" --dry-run >/tmp/update-tampered.log 2>&1; then
+    echo "tampered update package was accepted" >&2
+    exit 1
+fi
+grep -q 'SHA-256 mismatch' /tmp/update-tampered.log
+[ "$(update_unit_pid r3panel.service)" = "$UPDATE_PANEL_PID" ]
+
+cp -a "$UPDATE_TEST/success" "$UPDATE_TEST/badsig"
+printf '# tampered\n' >> "$UPDATE_TEST/badsig/SHA256SUMS"
+if "$UPDATE_TOOL" --package "$UPDATE_TEST/badsig/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" --dry-run >/tmp/update-badsig.log 2>&1; then
+    echo "unsigned/tampered update checksum manifest was accepted" >&2
+    exit 1
+fi
+grep -q 'signature verification failed' /tmp/update-badsig.log
+[ "$(update_unit_pid r3panel.service)" = "$UPDATE_PANEL_PID" ]
+
+if "$UPDATE_TOOL" --package "$UPDATE_TEST/downgrade/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" >/tmp/update-downgrade.log 2>&1; then
+    echo "downgrade was accepted without --allow-downgrade" >&2
+    exit 1
+fi
+grep -q 'refusing downgrade' /tmp/update-downgrade.log
+[ "$(update_unit_pid r3panel.service)" = "$UPDATE_PANEL_PID" ]
+update_assert_hosted_unchanged
+
+UPDATE_BACKUPS_BEFORE="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+if ! "$UPDATE_TOOL" --package "$UPDATE_TEST/success/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" >/tmp/update-success.log 2>&1; then
+    cat /tmp/update-success.log >&2 || true
+    exit 1
+fi
+cat /tmp/update-success.log
+grep -q "r3panel updated: $UPDATE_REAL_VERSION -> $UPDATE_REAL_VERSION" /tmp/update-success.log
+grep -q 'hosted services were not restarted' /tmp/update-success.log
+update_assert_health
+update_assert_hosted_unchanged
+[ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+root_api GET /v1/status >/tmp/update-status.json
+jq -e '.schema_version == 17 and .users_total >= 2' /tmp/update-status.json >/dev/null
+UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
+[ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
+UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
+[ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
+grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=17$' "$UPDATE_SUCCESS_BACKUP/meta"
+test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
+test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
+test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"
+test -f "$UPDATE_SUCCESS_BACKUP/web.tar.gz"
+test -f "$UPDATE_SUCCESS_BACKUP/state/state.db"
+grep -q '^file|/usr/local/sbin/r3panel-update$' /etc/r3panel/install-manifest
+grep -q '^data_dir|/var/backups/r3panel$' /etc/r3panel/install-manifest
+
+if R3PANEL_UPDATE_HEALTH_TIMEOUT=3 "$UPDATE_TOOL" \
+    --package "$UPDATE_TEST/fail/$UPDATE_PKG_NAME" \
+    --trusted-key "$UPDATE_TEST_PUB" >/tmp/update-rollback.log 2>&1; then
+    echo "failed update unexpectedly succeeded" >&2
+    exit 1
+fi
+cat /tmp/update-rollback.log
+grep -q 'rolling back to r3panel' /tmp/update-rollback.log
+grep -q "rolled back to r3panel $UPDATE_REAL_VERSION" /tmp/update-rollback.log
+update_assert_health
+update_assert_hosted_unchanged
+[ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+[ "$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq "$((UPDATE_BACKUPS_AFTER + 1))" ]
+UPDATE_FAILED_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
+grep -q '^to_version=9.9.9$' "$UPDATE_FAILED_BACKUP/meta"
+grep -q '^status=prepared$' "$UPDATE_FAILED_BACKUP/meta"
+test -f "$UPDATE_FAILED_BACKUP/state/state.db"
+test -f "$UPDATE_FAILED_BACKUP/r3panel"
+
+if ! "$UPDATE_TOOL" --rollback >/tmp/update-explicit-rollback.log 2>&1; then
+    cat /tmp/update-explicit-rollback.log >&2 || true
+    exit 1
+fi
+cat /tmp/update-explicit-rollback.log
+grep -q "r3panel rolled back to $UPDATE_REAL_VERSION" /tmp/update-explicit-rollback.log
+update_assert_health
+update_assert_hosted_unchanged
+[ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+rm -rf "$UPDATE_TEST"
+
 log "uninstall manifest wizard removes installed assets and optional data"
 if ! "$REPO/scripts/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then
     cat /tmp/uninstall.log >&2 || true
@@ -662,6 +903,10 @@ test ! -e /etc/cron.d/r3panel
 test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php
+test ! -e /usr/share/r3panel/web/index.html
+test ! -e /usr/local/sbin/r3panel-update
+test ! -e /etc/r3panel/release-key.pub.pem
+test ! -e /var/backups/r3panel
 test ! -e /home/store
 test ! -e /var/lib/r3panel/state.db
 ! id r3panel >/dev/null 2>&1

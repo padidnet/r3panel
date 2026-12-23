@@ -19,6 +19,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/ci.sh
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run check
+        working-directory: web
+
   deps:
     runs-on: ubuntu-latest
     steps:
@@ -30,8 +44,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: build static WebUI
+        run: npm ci && npm run check
+        working-directory: web
       - name: install host stack
         run: |
           # Runner images may ship third-party Microsoft apt sources that are

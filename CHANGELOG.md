@@ -3,6 +3,58 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.8.0 — 2026-12-23
+
+### Added
+
+- Static operator WebUI built from `web/` with SolidJS, TypeScript and Vite:
+  shared components, typed API client generated from OpenAPI, login/session/
+  CSRF handling, dashboard, users and per-user account limits/domains/databases/
+  cron/SSH keys/tokens, packages, jobs, audit and metrics pages, plus links to
+  Dufs and Adminer.
+- Release CI builds the WebUI once, publishes `r3panel-web-<version>.tar.gz`
+  with SHA-256 and bundles `web/` in target release packages. `install.sh`
+  installs static assets to `/usr/share/r3panel/web` (`--web-dir DIR` for local
+  builds), adds `Cache-Control`/strict CSP/security headers and serves the SPA
+  only on the panel HTTPS server; `uninstall.sh` removes manifest-tracked files.
+- WebUI/OpenAPI parity script and Rust snapshot test, plus integration checks
+  for static assets, CSP headers, caching and SPA fallback.
+
+### Added — safe signed updates
+
+- New root-only `r3panel-update` (`scripts/update.sh`, installed at
+  `/usr/local/sbin/r3panel-update` and shipped in release packages):
+  verifies Ed25519-signed `SHA256SUMS` against pinned
+  `/etc/r3panel/release-key.pub.pem`, checks SHA-256 and staged versions,
+  rejects unsafe archive contents and downgrades, and supports `--dry-run`
+  and offline `--package` updates.
+- Updates replace only `r3panel`, `r3panel-helper`, the updater and
+  `/usr/share/r3panel/web`; they never edit config/nginx/units or restart
+  nginx, php-fpm, MariaDB, cron, sshd, Dufs/files units or hosted sites.
+- Transaction safety: `flock` serialization, control-plane-only quiesce and
+  helper queue drain, root-only `0700` backups under
+  `/var/backups/r3panel/updates/`, migration preflight against a state copy,
+  atomic binary and zero-downtime-style WebUI replacement, live `init`,
+  `/v1/health` verification, automatic rollback on failure, explicit
+  `--rollback [--backup DIR]`, five-backup retention and `--purge-data`
+  cleanup via manifest `data_dir`.
+- Release workflow publishes `SHA256SUMS` and `SHA256SUMS.sig` signed with
+  `R3PANEL_RELEASE_SIGNING_KEY` and verified against the committed public key;
+  target packages now include `scripts/update.sh` and the pinned public key.
+  `scripts/install.sh` installs the updater and trust anchor; `uninstall.sh`
+  removes them and purge removes update backups.
+- Integration rehearsal covers dry-run, checksum/signature tamper refusal,
+  downgrade refusal, successful live update with hosted service PIDs/site
+  response unchanged, failed-update automatic rollback, explicit rollback and
+  uninstall cleanup.
+
+### Build
+
+- CI adds a Node 22 `web` job (`npm ci`, parity, `tsc --noEmit`, `vite build`)
+  and builds the WebUI before integration; Node is build-time only.
+- `scripts/ci.sh` syntax-checks `scripts/update.sh`; Rust parity tests cover
+  updater wiring, release signing and the no-hosted-service-restart contract.
+
 ## v0.7.0 — 2026-12-20
 
 ### Added

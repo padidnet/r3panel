@@ -1,8 +1,9 @@
 # Audit guide
 
-**Scope:** the `r3panel` binary, the `r3panel-helper` binary, and the static
-deployment assets embedded in `scripts/install.sh`.
-**Last reviewed:** 2026-12-20 (`v0.7.0`).
+**Scope:** the `r3panel` binary, the `r3panel-helper` binary, the static
+deployment assets embedded in `scripts/install.sh`, the static WebUI under
+`web/`, and the root update flow in `scripts/update.sh`.
+**Last reviewed:** 2026-12-22.
 
 This document exists so an auditor can verify the security claims without
 re-deriving the threat model. It maps every invariant from
@@ -63,6 +64,8 @@ without a test is a finding, not a note.
 | I32 | Observability metrics cover API requests/failures, helper queue/runs/failures, user states, domain statuses and monthly bandwidth; JSON is root-only and public Prometheus is aggregate/label-bounded with no secrets or raw paths | `metrics.rs`; `system.rs` (`operational_metrics`/`render_prometheus`); `api.rs` request recording; `api/metrics.rs`; `present.rs`; helper `main.rs` `record_helper_run`; `store.rs` v17 `helper_state`; `docs/deployment.md` | `metrics::tests::api_metrics_group_normalize_and_count_failures`; `store::tests::v16_database_migrates_to_v17_with_resource_limits_and_helper_state`; `api::tests::metrics_are_root_only_and_count_active_throttles`; `scripts/integration.sh` metrics/Prometheus rehearsal |
 | I33 | Per-user resource policy is validated package/override data; helper writes root-owned standard systemd `user-<uid>.slice.d/50-r3panel.conf` drop-ins and per-user unit `Slice=` drop-ins with cgroup CPU/memory/swap/IO/task limits for Dufs/files services, prunes legacy custom slices and stale owned drop-ins without touching unrelated operator files; numeric `bandwidth_rate_kbps` shapes hosted HTTP responses via generated nginx `limit_rate` map | `packages.rs`; `control.rs`; `store.rs` v17 columns; `plan.rs` `slice_dropin`/`unit_slice_dropin`; helper `sync_slices`/`runtime_slice_properties`/`sync_map`; `map.rs` `$r3panel_rate`; `scripts/install.sh` unit templates/`limit_rate`; `scripts/uninstall.sh` drop-in/legacy slice cleanup; `docs/deployment.md` | `packages::tests`; `plan::tests::slice_dropin_renders_only_configured_cgroup_limits`, `slice_dropin_omits_unset_limits_and_swap_when_memory_unlimited`; helper `per_user_slice_and_rate_map_apply_package_limits_and_cleanup`; `scripts/integration.sh` cgroup/slice, second live limit update/clear, SFTP slice membership, and shaped-download rehearsal |
 | I34 | Cron schedule is a root-owned include generated from validated SQLite jobs; each entry invokes fixed `systemd-run` argv for a transient unit inside `user-<uid>.slice` as the tenant uid with root-owned timeout/ulimit/log wrapper; disabled/stopped/deleted jobs are removed, legacy per-user crontabs are cleared, include cleanup runs on uninstall and activate/boot recreate volatile wrappers | `cron.rs` `ScheduledJob`/`render_schedule_file`; `config.rs` `cron_include`/`systemd_run_bin`; helper `sync_cron_schedule`/`validated_user_cron`/`write_cron_include`/`clear_crontab`; `scripts/install.sh` config/sandbox; `scripts/uninstall.sh` include cleanup; `docs/deployment.md` | `cron::tests::validates_and_renders_commands`; helper `provision_syncs_keys_databases_and_crontab`, `invalid_stored_cron_job_fails_provisioning`, `stopped_user_keeps_file_services_and_clears_crontab`, `stopping_removes_the_pool_ready_and_crontab`; `scripts/integration.sh` cron dispatcher/unit slice/log rehearsal |
+| I35 | WebUI is a static prebuilt asset set served root-owned on the panel HTTPS server only; strict self-only CSP, no inline scripts/styles, no CDN assets, no Node runtime; SPA fallback is below `/v1/`, `/files/` and Adminer; browser uses the same `/v1/` cookie+CSRF contract; WebUI actions/fields and checked-in OpenAPI snapshot stay aligned | `web/` build, `scripts/install.sh` `security-headers.conf`/static locations, `scripts/integration.sh`, `web/scripts/parity.mjs`, `src/parity.rs` | `parity::web_openapi_snapshot_matches_generated_document`, `parity::web_build_is_wired_into_the_static_installer`, `scripts/integration.sh` static UI/header/asset/deep-link checks, `web npm run check` |
+| I36 | Control-plane updates are signed and non-disruptive: root-only `r3panel-update` serializes with `flock`, verifies pinned Ed25519 `SHA256SUMS.sig` plus tarball SHA-256, rejects unsafe archive paths/symlinks and downgrades, installs only binaries/updater/static WebUI, backs up state/binaries/config root-only, preflights migrations on a state copy, stops only r3panel control-plane units, drains queue, runs live `init`, health-checks `/v1/health`, auto-rolls back failures and supports explicit rollback; nginx/php-fpm/MariaDB/cron/sshd/Dufs/hosted units are never touched; release CI signs/verifies assets against the pinned key | `scripts/update.sh`; `scripts/install.sh` updater/key install + manifest/data_dir; `scripts/uninstall.sh` purge; `scripts/release-key.pub.pem`; `.github/workflows/release.yml`; `scripts/integration.sh`; `docs/deployment.md` §18 | `parity::update_script_is_wired_for_signed_safe_updates`, `parity::release_workflow_signs_release_checksums_with_pinned_key`, `scripts/integration.sh` dry-run/tamper/signature/downgrade/live-update/rollback/PID-unchanged rehearsal |
 
 ## Trust boundaries
 
@@ -79,6 +82,7 @@ without a test is a finding, not a note.
 | internet → SFTP | SSH key line, SFTP paths | OpenSSH publickey, chroot, `internal-sftp -d /id`, root-owned keys, no forwarding/TTY | user uid |
 | internet/WebDAV → nginx `/files/` | HTTP cookie/Basic, path `/files/<id>/...` | `auth_request` session/Basic + throttle + user assignment; derived socket path; Dufs user uid | user uid |
 | panel DB → helper keys/sshd | public_key/fingerprint rows | helper re-parses key, fingerprint equality, id-only sshd Match rendering, `sshd -t` + rollback | root |
+| release assets → r3panel-update | downloaded/local tarball, SHA256SUMS, SHA256SUMS.sig | HTTPS, pinned Ed25519 signature verify, SHA-256 check, archive path/type checks, staged version check, flock | root |
 
 ## Privileged surface
 
@@ -99,6 +103,7 @@ Everything here runs as root and deserves line-by-line review:
 | `verified.rs` | DNS proof store | root-only directory, exact user+token match |
 | `delete`/`purge` | remove tree/DB/identity | id from DB, trash path derived |
 | embedded units/tmpfiles in `scripts/install.sh` | unit definitions | static, reviewed |
+| `scripts/update.sh` (`r3panel-update`) | replace control-plane binaries/updater/WebUI, run `r3panel init`, restart only r3panel units | root-only, `flock`, pinned signature + SHA-256, root-owned extraction, fixed paths, root-only backups, migration preflight, `/v1/health` check, automatic rollback; no hosted-service commands |
 
 The panel itself must never appear in this table. If a change moves panel code
 into a privileged path, that is a finding.

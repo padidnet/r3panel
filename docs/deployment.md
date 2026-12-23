@@ -29,14 +29,18 @@ upstream assets at install time with verified SHA-256 checksums:
 | Dufs strata theme | 1.0.0 | `94ef40c9a38e6d0d82b4f35e9fdebf40088f208501e7290846236ea99fe3f313` |
 
 The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
-`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/dufs-assets/strata/`); no
-upstream assets are vendored in this repository.
+`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/dufs-assets/strata/`);
+the static WebUI is installed from `--web-dir`, a local `web/dist` build, or the
+packaged `web/` directory to `/usr/share/r3panel/web`. The upstream assets are
+not vendored in this repository; the WebUI is built from `web/` source in CI.
 
 Options:
 
 ```
 --bin-dir DIR      where r3panel and r3panel-helper live (default: script dir,
                    then target/release, then target/debug)
+--web-dir DIR      built static WebUI directory (default: web/ next to scripts,
+                   then web/dist in a source checkout)
 --no-packages      skip apt-get installation when the host stack is already present
 --no-theme         skip the pinned Dufs strata theme download
 --cert FILE --key FILE  install an operator TLS certificate/key instead of
@@ -110,8 +114,12 @@ the new template, drops unknown/legacy keys such as `tenant_root`, and writes a
 `/etc/r3panel/r3panel.conf.pre-upgrade` (recorded in the install manifest). New
 template keys get their defaults; host-specific values such as
 `quota_backend = none` are retained without manual re-application. nginx assets
-and systemd units are still replaced by the installer. Always back up the panel
-state before a major upgrade.
+and systemd units are still replaced by the installer. For routine updates of
+an existing control-plane installation use `r3panel-update` (section 18); it
+keeps config, nginx, units and hosted services untouched and creates its own
+root-only backup. Use `scripts/install.sh` from a new release package only for
+the first install or when nginx/systemd unit/layout changes are part of the
+release.
 
 ## 2. Uninstall with manifest and wizard
 
@@ -128,8 +136,8 @@ instances), removes only manifest-tracked files and empty directories, restores
 the stock nginx default site, removes the sshd include, removes installer-created
 system user/group, and asks separately before:
 
-- removing panel state, encrypted secrets, rename backups and verified DNS data
-  (`--purge-data` for an explicit non-interactive choice),
+- removing panel state, encrypted secrets, rename backups, update backups and
+  verified DNS data (`--purge-data` for an explicit non-interactive choice),
 - removing hosted OS users, `/home/<username>` directories and MariaDB databases
   (`--remove-hosting`),
 - purging packages that `scripts/install.sh` recorded as newly installed
@@ -1141,3 +1149,162 @@ r3panel audit 50 --json
 r3panel metrics --json          # Prometheus text without --json
 r3panel jobs --json
 ```
+
+
+## 17. Web UI
+
+The operator WebUI is compiled from `web/` (SolidJS + TypeScript + Vite) into
+static assets and installed root-owned at `/usr/share/r3panel/web`. It is served
+only by the dedicated panel HTTPS server on `:8443`; hosted-site `:80` blocks
+never include it. Release packages include the built `web/` directory next to
+`scripts/install.sh`; for a local source checkout build it first:
+
+```
+cd web
+npm ci
+npm run check        # parity, TypeScript, Vite production build -> web/dist
+cd ..
+sudo ./scripts/install.sh --web-dir web/dist
+```
+
+Node and npm are build-time tools only; the target host runs no Node service and
+the panel still has no TCP listener. The WebUI calls the same-origin `/v1/` API
+using the `__Host-r3panel` cookie and `X-CSRF-Token` from `/v1/auth/me`; HTTPS is
+required because the cookie is `Secure`. File access links to Dufs
+(`/files/<username>/`) and database browsing links to Adminer
+(`/adminer/<username>/`) instead of reimplementing either in the UI.
+
+nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
+'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri
+'none'; form-action 'self'; frame-ancestors 'none'`), `X-Content-Type-Options:
+nosniff` and `Referrer-Policy: no-referrer`. `index.html` is `no-store`; hashed
+`/assets/` files are immutable for one year. The SPA fallback serves
+`index.html` for client-side routes below `/v1/`, `/files/` and Adminer.
+
+OpenAPI source snapshot and frontend types are kept in lockstep:
+
+```
+cd web
+PATH="$HOME/.cargo/bin:$PATH" npm run update:api   # refresh openapi.json + api-types.d.ts
+npm run parity                                     # actions vs openapi.json
+npm run typecheck                                  # tsc --noEmit
+npm run build                                      # production dist/
+```
+
+The Rust parity test also fails if `web/openapi.json` differs from
+`r3panel openapi`. Uninstall removes `/usr/share/r3panel/web` via the install
+manifest.
+
+
+## 18. Safe updates
+
+`r3panel-update` (`scripts/update.sh`, installed as
+`/usr/local/sbin/r3panel-update`) is the routine update path for an existing
+installation. It replaces only the control-plane artifacts:
+
+- `/usr/local/bin/r3panel`
+- `/usr/local/libexec/r3panel-helper`
+- `/usr/local/sbin/r3panel-update`
+- `/usr/share/r3panel/web` (static WebUI assets)
+
+and runs `r3panel init` for database migrations. It does **not** edit
+`/etc/r3panel/r3panel.conf`, nginx files, systemd units, sshd/PHP/MariaDB/cron
+configuration or hosted user trees/databases, and it never restarts nginx,
+php-fpm, MariaDB, cron, sshd, Dufs/files units or hosted-site units. While the
+panel control plane is stopped briefly, hosted PHP/static sites continue to be
+served; only panel-authenticated `/files/` and `/adminer/` auth checks pause
+until the new panel passes its health check.
+
+### Sources and verification
+
+Every release publishes `SHA256SUMS` and an Ed25519 signature
+`SHA256SUMS.sig`. The public key is pinned in the repository at
+`scripts/release-key.pub.pem` and installed root-owned at
+`/etc/r3panel/release-key.pub.pem` by `scripts/install.sh`. The updater
+verifies the signature before doing anything, then verifies the target
+package's SHA-256, rejects archive paths outside the expected top directory and
+rejects symlinks/special files. HTTPS is required for downloads. There is no
+checksum-only or unsigned path.
+
+```sh
+# verify a GitHub release package and print the plan without changing anything
+sudo r3panel-update --version 0.8.0 --dry-run
+
+# download, verify and install a GitHub release
+sudo r3panel-update --version 0.8.0
+
+# offline/air-gapped update from a release package with sidecar SHA256SUMS/SHA256SUMS.sig
+sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz
+
+# staging/custom trust anchor (root only)
+sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz \
+    --trusted-key /path/to/release-key.pub.pem
+```
+
+`--version` uses
+`https://github.com/padidnet/r3panel/releases/download/v<version>`; use
+`--base-url URL` for an HTTPS mirror. A local `--package` looks for
+`SHA256SUMS` and `SHA256SUMS.sig` next to the tarball, or accepts explicit
+`--checksums FILE --signature FILE`. Downgrades are refused unless
+`--allow-downgrade` is passed; reinstalling the same version is allowed.
+The staged binaries and helper must both report the requested version.
+
+Release maintainers provision the Ed25519 private key as the
+`R3PANEL_RELEASE_SIGNING_KEY` GitHub Actions repository secret (PEM text). The
+release workflow fails closed if the secret is missing or if signing does not
+verify against the committed `scripts/release-key.pub.pem`. The private key is
+never stored in the repository or installed on hosts.
+
+### Transaction sequence
+
+1. The updater takes a non-blocking `flock` on
+   `/run/lock/r3panel-update.lock`; a second invocation fails cleanly.
+2. It verifies the signed package, extracts it into a root-owned temporary
+   directory, and checks both staged binary versions.
+3. It stops `r3panel-queue.path` and `r3panel-helper.timer`, stops
+   `r3panel.service` and any active `r3panel-helper.service`, and, if queue
+   requests are pending, runs the existing helper once to drain them. If the
+   queue is still pending the update aborts and restores the original units.
+4. It creates a root-only `0700` backup at
+   `/var/backups/r3panel/updates/<UTC-timestamp>-<old>-to-<new>/` containing
+   `state.db` (plus WAL/SHM when present), `secrets.key`, `r3panel.conf`,
+   the install manifest, old binaries/updater, a WebUI tarball, and a `meta`
+   file. Backups are never panel-readable.
+5. It runs the new binary's `init` against a copy of state with a temporary
+   config pointing at temporary state/run/user-root directories, as the
+   `r3panel` state owner. A failed config parse or migration aborts before
+   any live file changes.
+6. It installs binaries/updater by same-directory rename, writes WebUI hashed
+   assets before `index.html` and removes stale assets/files, records new
+   paths in `/etc/r3panel/install-manifest`, and runs `init` on live state.
+7. It starts `r3panel.service` and waits for `systemctl is-active`, the
+   installed version, and `GET /v1/health` over `/run/r3panel/api.sock`
+   (default 30 seconds; `R3PANEL_UPDATE_HEALTH_TIMEOUT` overrides for tests or
+   slow hosts). It then starts `r3panel-helper.service` and restores whichever
+   of the queue path/timer were active before the update.
+8. Any failure after activation stops the new units, restores the backup
+   atomically, restarts and health-checks the old release, and exits non-zero.
+   The backup is kept for inspection. The newest five backups are retained.
+
+### Explicit rollback
+
+```sh
+sudo r3panel-update --rollback                         # restore the newest backup
+sudo r3panel-update --rollback --backup /var/backups/r3panel/updates/<dir>
+```
+
+Rollback uses the same lock/quiesce/restore/health-check path and restores the
+old binaries, updater, WebUI, state database files, config and manifest from
+the root-only backup. It does not touch nginx, php-fpm, MariaDB, cron, sshd or
+Dufs/files units. `--purge-data` during uninstall removes
+`/var/backups/r3panel`; without it, backups are preserved.
+
+### Scope limits
+
+`r3panel-update` is a control-plane updater, not a reinstaller. If a release
+changes nginx directives (for example the first WebUI deployment on a host
+installed from a pre-WebUI release), systemd units, package requirements or
+host layout, run that release's `scripts/install.sh` from the release package
+during a maintenance window; it preserves recognized config keys and creates
+its own pre-upgrade config backup. After the host layout is current, routine
+releases use `r3panel-update`.

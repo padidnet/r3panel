@@ -125,7 +125,7 @@ if [ "$ASSUME_YES" -ne 1 ]; then
 fi
 
 # Optional prompts for destructive extras (defaults are safe).
-if [ "$PURGE_DATA" -eq 0 ] && ask "Remove panel state, encrypted secrets, rename backups and verified DNS data? [y/N]" n; then
+if [ "$PURGE_DATA" -eq 0 ] && ask "Remove panel state, encrypted secrets, rename backups, update backups and verified DNS data? [y/N]" n; then
     PURGE_DATA=1
 fi
 if [ "$REMOVE_HOSTING" -eq 0 ] && ask "Remove hosted OS users, /home directories and MariaDB databases? [y/N]" n; then

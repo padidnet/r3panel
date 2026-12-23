@@ -7,3 +7,6 @@
 fuzz/target
 fuzz/artifacts
 fuzz/Cargo.lock
+
+web/node_modules
+web/dist

@@ -1,0 +1,293 @@
+[
+  {
+    "key": "login",
+    "operationId": "login",
+    "method": "POST",
+    "path": "/v1/auth/login",
+    "path_params": [],
+    "body_params": ["username", "password"]
+  },
+  {
+    "key": "logout",
+    "operationId": "logout",
+    "method": "POST",
+    "path": "/v1/auth/logout",
+    "path_params": [],
+    "body_params": []
+  },
+  {
+    "key": "changePassword",
+    "operationId": "changePassword",
+    "method": "POST",
+    "path": "/v1/auth/password",
+    "path_params": [],
+    "body_params": ["current_password", "new_password"]
+  },
+  {
+    "key": "createApiToken",
+    "operationId": "createApiToken",
+    "method": "POST",
+    "path": "/v1/auth/tokens",
+    "path_params": [],
+    "body_params": ["name", "scopes", "expires_at"]
+  },
+  {
+    "key": "revokeApiToken",
+    "operationId": "revokeApiToken",
+    "method": "DELETE",
+    "path": "/v1/auth/tokens/{token_id}",
+    "path_params": ["token_id"],
+    "body_params": []
+  },
+  {
+    "key": "createUser",
+    "operationId": "createUser",
+    "method": "POST",
+    "path": "/v1/users",
+    "path_params": [],
+    "body_params": [
+      "username", "password", "display_name", "role", "php", "package_id",
+      "quota_mb", "quota_inodes", "bandwidth_mb", "max_domains",
+      "max_databases", "max_ssh_keys", "max_cron_jobs"
+    ]
+  },
+  {
+    "key": "setUserPassword",
+    "operationId": "updateUser",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}",
+    "path_params": ["user_id"],
+    "body_params": ["password"]
+  },
+  {
+    "key": "setUserDisabled",
+    "operationId": "updateUser",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}",
+    "path_params": ["user_id"],
+    "body_params": ["disabled"]
+  },
+  {
+    "key": "setUserRole",
+    "operationId": "updateUser",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}",
+    "path_params": ["user_id"],
+    "body_params": ["role"]
+  },
+  {
+    "key": "setDisplayName",
+    "operationId": "updateUser",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}",
+    "path_params": ["user_id"],
+    "body_params": ["display_name"]
+  },
+  {
+    "key": "requestUserRename",
+    "operationId": "requestUserRename",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/rename",
+    "path_params": ["user_id"],
+    "body_params": ["new_username", "confirm"]
+  },
+  {
+    "key": "startUser",
+    "operationId": "userAction",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/actions",
+    "path_params": ["user_id"],
+    "body_params": ["action", "confirm"]
+  },
+  {
+    "key": "stopUser",
+    "operationId": "userAction",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/actions",
+    "path_params": ["user_id"],
+    "body_params": ["action", "confirm"]
+  },
+  {
+    "key": "deleteUser",
+    "operationId": "userAction",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/actions",
+    "path_params": ["user_id"],
+    "body_params": ["action", "confirm"]
+  },
+  {
+    "key": "addUserKey",
+    "operationId": "addUserKey",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/keys",
+    "path_params": ["user_id"],
+    "body_params": ["name", "public_key"]
+  },
+  {
+    "key": "removeUserKey",
+    "operationId": "removeUserKey",
+    "method": "DELETE",
+    "path": "/v1/users/{user_id}/keys/{key_id}",
+    "path_params": ["user_id", "key_id"],
+    "body_params": []
+  },
+  {
+    "key": "addUserDatabase",
+    "operationId": "addUserDatabase",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/databases",
+    "path_params": ["user_id"],
+    "body_params": ["name", "password_user"]
+  },
+  {
+    "key": "updateUserDatabase",
+    "operationId": "updateUserDatabase",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}/databases/{database_id}",
+    "path_params": ["user_id", "database_id"],
+    "body_params": ["password_user"]
+  },
+  {
+    "key": "removeUserDatabase",
+    "operationId": "removeUserDatabase",
+    "method": "DELETE",
+    "path": "/v1/users/{user_id}/databases/{database_id}",
+    "path_params": ["user_id", "database_id"],
+    "body_params": []
+  },
+  {
+    "key": "rotateUserDatabasePassword",
+    "operationId": "rotateUserDatabasePassword",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/databases/{database_id}/rotate",
+    "path_params": ["user_id", "database_id"],
+    "body_params": []
+  },
+  {
+    "key": "addDatabaseBackup",
+    "operationId": "addDatabaseBackup",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/databases/{database_id}/backups",
+    "path_params": ["user_id", "database_id"],
+    "body_params": ["label", "size_bytes", "checksum_sha256", "status"]
+  },
+  {
+    "key": "removeDatabaseBackup",
+    "operationId": "removeDatabaseBackup",
+    "method": "DELETE",
+    "path": "/v1/users/{user_id}/databases/{database_id}/backups/{backup_id}",
+    "path_params": ["user_id", "database_id", "backup_id"],
+    "body_params": []
+  },
+  {
+    "key": "addCronJob",
+    "operationId": "addCronJob",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/cron",
+    "path_params": ["user_id"],
+    "body_params": ["schedule", "command", "enabled", "timeout_seconds", "memory_mb"]
+  },
+  {
+    "key": "updateCronJob",
+    "operationId": "updateCronJob",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}/cron/{job_id}",
+    "path_params": ["user_id", "job_id"],
+    "body_params": ["schedule", "command", "enabled", "timeout_seconds", "memory_mb"]
+  },
+  {
+    "key": "removeCronJob",
+    "operationId": "removeCronJob",
+    "method": "DELETE",
+    "path": "/v1/users/{user_id}/cron/{job_id}",
+    "path_params": ["user_id", "job_id"],
+    "body_params": []
+  },
+  {
+    "key": "createUserDomain",
+    "operationId": "createUserDomain",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/domains",
+    "path_params": ["user_id"],
+    "body_params": ["host", "web_path", "php"]
+  },
+  {
+    "key": "updateUserDomain",
+    "operationId": "updateUserDomain",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}/domains/{host}",
+    "path_params": ["user_id", "host"],
+    "body_params": ["web_path", "php"]
+  },
+  {
+    "key": "verifyUserDomain",
+    "operationId": "verifyUserDomain",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/domains/{host}/verify",
+    "path_params": ["user_id", "host"],
+    "body_params": []
+  },
+  {
+    "key": "deleteUserDomain",
+    "operationId": "deleteUserDomain",
+    "method": "DELETE",
+    "path": "/v1/users/{user_id}/domains/{host}",
+    "path_params": ["user_id", "host"],
+    "body_params": []
+  },
+  {
+    "key": "addPackage",
+    "operationId": "addPackage",
+    "method": "POST",
+    "path": "/v1/packages",
+    "path_params": [],
+    "body_params": [
+      "name", "default_php", "quota_mb", "quota_inodes", "bandwidth_mb",
+      "cpu_quota_percent", "memory_limit_mb", "io_weight", "max_processes",
+      "bandwidth_rate_kbps", "max_domains", "max_databases", "max_ssh_keys",
+      "max_cron_jobs"
+    ]
+  },
+  {
+    "key": "updatePackage",
+    "operationId": "updatePackage",
+    "method": "PATCH",
+    "path": "/v1/packages/{package_id}",
+    "path_params": ["package_id"],
+    "body_params": [
+      "name", "default_php", "quota_mb", "quota_inodes", "bandwidth_mb",
+      "cpu_quota_percent", "memory_limit_mb", "io_weight", "max_processes",
+      "bandwidth_rate_kbps", "max_domains", "max_databases", "max_ssh_keys",
+      "max_cron_jobs"
+    ]
+  },
+  {
+    "key": "removePackage",
+    "operationId": "removePackage",
+    "method": "DELETE",
+    "path": "/v1/packages/{package_id}",
+    "path_params": ["package_id"],
+    "body_params": []
+  },
+  {
+    "key": "setUserPackage",
+    "operationId": "setUserPackage",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/package",
+    "path_params": ["user_id"],
+    "body_params": ["package_id"]
+  },
+  {
+    "key": "updateUserLimits",
+    "operationId": "updateUserLimits",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}/limits",
+    "path_params": ["user_id"],
+    "body_params": [
+      "quota_mb", "quota_inodes", "bandwidth_mb", "cpu_quota_percent",
+      "memory_limit_mb", "io_weight", "max_processes", "bandwidth_rate_kbps",
+      "max_domains", "max_databases", "max_ssh_keys", "max_cron_jobs", "php",
+      "clear"
+    ]
+  }
+]

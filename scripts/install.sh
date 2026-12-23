@@ -14,6 +14,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CONFIG_PATH=/etc/r3panel/r3panel.conf
 MANIFEST=/etc/r3panel/install-manifest
 BIN_DIR=
+WEB_DIR=
 NO_PACKAGES=0
 INSTALL_THEME=1
 CERT_SRC=
@@ -27,6 +28,7 @@ r3panel installer
 
 Options:
   --bin-dir DIR     directory containing r3panel and r3panel-helper binaries
+  --web-dir DIR     built static WebUI directory (default: web/ next to scripts)
   --no-packages     skip apt-get dependency installation (host stack already present)
   --no-theme        skip the pinned Dufs strata theme download
   --cert FILE       install an operator TLS certificate (requires --key)
@@ -66,6 +68,11 @@ while [ "$#" -gt 0 ]; do
         --bin-dir)
             [ "$#" -ge 2 ] || fail "--bin-dir needs a directory"
             BIN_DIR=$2
+            shift
+            ;;
+        --web-dir)
+            [ "$#" -ge 2 ] || fail "--web-dir needs a directory"
+            WEB_DIR=$2
             shift
             ;;
         --cert)
@@ -192,6 +199,25 @@ fi
 [ -x "$BIN_DIR/r3panel" ] || fail "$BIN_DIR/r3panel is not executable"
 [ -x "$BIN_DIR/r3panel-helper" ] || fail "$BIN_DIR/r3panel-helper is not executable"
 
+if [ -z "$WEB_DIR" ]; then
+    for candidate in "$SCRIPT_DIR/../web" "$SCRIPT_DIR/../web/dist" "$SCRIPT_DIR/web" "$SCRIPT_DIR/web/dist"; do
+        if [ -f "$candidate/index.html" ] && [ -d "$candidate/assets" ]; then
+            WEB_DIR=$candidate
+            break
+        fi
+    done
+fi
+[ -n "$WEB_DIR" ] || fail "r3panel WebUI assets not found; pass --web-dir (run 'npm run build' in web/, or use the release package)"
+[ -d "$WEB_DIR" ] || fail "$WEB_DIR is not a directory"
+[ -f "$WEB_DIR/index.html" ] || fail "$WEB_DIR/index.html is missing; build the WebUI first"
+[ -d "$WEB_DIR/assets" ] || fail "$WEB_DIR/assets is missing; build the WebUI first"
+WEB_DIR=$(CDPATH= cd -- "$WEB_DIR" && pwd)
+if find "$WEB_DIR" -type l | grep -q .; then
+    fail "WebUI assets must not contain symlinks"
+fi
+[ -f "$SCRIPT_DIR/update.sh" ] || fail "updater script $SCRIPT_DIR/update.sh is missing"
+[ -f "$SCRIPT_DIR/release-key.pub.pem" ] || fail "release public key $SCRIPT_DIR/release-key.pub.pem is missing"
+
 # System account and shared web group.
 if ! getent group r3panel-web >/dev/null 2>&1; then
     groupadd --system r3panel-web
@@ -223,9 +249,11 @@ ensure_dir /etc/r3panel/tls 0700 root:root dir
 ensure_dir /etc/nginx/r3panel 0755 root:root dir
 ensure_dir /etc/nginx/r3panel/generated 0755 root:root dir
 ensure_dir /usr/share/r3panel 0755 root:root dir
+ensure_dir /usr/local/sbin 0755 root:root dir
 ensure_dir /var/lib/r3panel 0750 r3panel:r3panel-web dir
 chown r3panel:r3panel-web /var/lib/r3panel
 record_line "data_dir|/var/lib/r3panel"
+record_line "data_dir|/var/backups/r3panel"
 ensure_dir /var/lib/r3panel-verified 0700 root:root dir
 chown root:root /var/lib/r3panel-verified
 record_line "data_dir|/var/lib/r3panel-verified"
@@ -245,12 +273,16 @@ if command -v systemctl >/dev/null 2>&1; then
         >/dev/null 2>&1 || true
 fi
 
-# Binaries.
+# Binaries and the pinned release trust anchor for r3panel-update.
 stage "downloading pinned upstream assets"
 install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
 record file /usr/local/bin/r3panel
 install -m 0755 "$BIN_DIR/r3panel-helper" /usr/local/libexec/r3panel-helper
 record file /usr/local/libexec/r3panel-helper
+install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/sbin/r3panel-update
+record file /usr/local/sbin/r3panel-update
+install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
+record file /etc/r3panel/release-key.pub.pem
 
 # Pinned upstream downloads: Dufs, Adminer and optional Dufs strata theme.
 DL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/r3panel-install.XXXXXX")
@@ -318,6 +350,31 @@ if [ "$INSTALL_THEME" -eq 1 ]; then
     done
     DUFS_ASSETS=/usr/share/r3panel/dufs-assets/strata
 fi
+
+# Static WebUI assets are built in CI/release and copied root-owned for nginx.
+if [ -L /usr/share/r3panel/web ]; then
+    fail "/usr/share/r3panel/web must not be a symlink"
+fi
+rm -rf /usr/share/r3panel/web
+ensure_dir /usr/share/r3panel/web 0755 root:root dir
+(
+    cd "$WEB_DIR" || exit 1
+    find . -type d -print
+) | while IFS= read -r web_rel; do
+    web_rel=${web_rel#./}
+    [ -n "$web_rel" ] || continue
+    ensure_dir "/usr/share/r3panel/web/$web_rel" 0755 root:root dir
+done
+(
+    cd "$WEB_DIR" || exit 1
+    find . -type f -print
+) | while IFS= read -r web_rel; do
+    web_rel=${web_rel#./}
+    [ -n "$web_rel" ] || continue
+    web_dest="/usr/share/r3panel/web/$web_rel"
+    install -m 0644 -o root -g root "$WEB_DIR/$web_rel" "$web_dest"
+    record file "$web_dest"
+done
 write_file /usr/share/r3panel/index.php 0644 root:root <<'__R3PANEL_EOF__'
 <?php
 /**
@@ -579,6 +636,12 @@ location ~ "^/files/(?<r3panel_files_user>[a-z][a-z0-9_]{1,31})(/.*)?$" {
 }
 __R3PANEL_EOF__
 
+# Shared browser security headers for the panel UI and API responses.
+write_file /etc/nginx/r3panel/security-headers.conf 0644 root:root <<'__R3PANEL_EOF__'
+add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "no-referrer" always;
+__R3PANEL_EOF__
 # Dedicated panel HTTPS endpoint on :8443 by default.
 write_file /etc/nginx/conf.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
 include /etc/nginx/r3panel/generated/*.map;
@@ -595,8 +658,25 @@ server {
     ssl_session_cache shared:r3panel_tls:10m;
     ssl_session_timeout 1d;
     client_max_body_size 64m;
+    include /etc/nginx/r3panel/security-headers.conf;
     location /v1/ {
         include /etc/nginx/r3panel/api.conf;
+    }
+    location = /index.html {
+        root /usr/share/r3panel/web;
+        include /etc/nginx/r3panel/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+    }
+    location /assets/ {
+        root /usr/share/r3panel/web;
+        include /etc/nginx/r3panel/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+    location / {
+        root /usr/share/r3panel/web;
+        index index.html;
+        try_files $uri $uri/ /index.html;
     }
     include /etc/nginx/r3panel/adminer.conf;
     include /etc/nginx/r3panel/files.conf;

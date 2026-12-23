@@ -28,7 +28,7 @@ transient under the root-helper path (ADR-048).
 | A4 | attacker with a stolen session | operator API as that user |
 | A4b | attacker with a stolen API token | scoped JSON API or Dufs/WebDAV access as the owning user within token scopes until revoked/expired |
 | A5 | local unprivileged process | read world-readable files, connect to world sockets |
-| A6 | supply chain | malicious crate, nginx/php-fpm update |
+| A6 | supply chain | malicious crate, release artifact or signing key, nginx/php-fpm update |
 | A7 | physical/disk access | read the database at rest |
 
 ## Trust boundaries
@@ -41,7 +41,9 @@ r3panel-helper → Unix users, user files, pool files, nginx map, sshd include, 
 user code → MariaDB unix socket (identity = uid)
 SFTP client → sshd → user uid (chroot root, start directory /id)
 WebDAV/browser/automation → nginx auth_request (cookie/Basic/scoped token) → files.sock → user Dufs
+browser → nginx :8443 static UI (/usr/share/r3panel/web) and same-origin /v1/ → unix socket → r3panel (cookie + CSRF or scoped token)
 automation → nginx /v1/ → unix socket → r3panel (Bearer/Basic scoped API token)
+release assets → r3panel-update (root) → pinned Ed25519 key verifies SHA256SUMS → staged binaries/web → state backup/preflight → r3panel/helper/web activation
 ```
 
 The panel has **no TCP listener** and no outbound network:
@@ -135,6 +137,8 @@ Residual risks, accepted for now:
 | `systemd-socket-proxyd` (files) | user uid | socket-activated bridge from root:`r3panel-web` `files.sock` to private `dufs/dufs.sock` |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
+| **r3panel-update** | root | root-only offline updater: `flock`, pinned Ed25519 signature + SHA-256 verification, staged extraction, root-only backups, fixed install paths, control-plane unit stop/start only, preflight + health check + rollback; not reachable from the panel or network |
+| GitHub release signing key | offline/CI secret | Ed25519 private key exists only as the repository secret; public key pinned in `scripts/release-key.pub.pem`; release workflow fails closed if missing/mismatched |
 
 The panel cannot author a php-fpm pool (a root master would trust it), cannot
 modify unit templates, and cannot write outside its own state directory. It
@@ -256,6 +260,16 @@ that user's database. That is the isolation boundary.
     with `timeout(1)`/`ulimit -v`/log redirection; disabled jobs are skipped,
     legacy per-user crontabs are cleared, and stop/delete/rename update or
     remove generated schedule state. Uninstall removes the include.
+23. Control-plane updates run as root through `r3panel-update` under an
+    exclusive `flock`; release artifacts are accepted only after an Ed25519
+    signature over `SHA256SUMS` verifies against the pinned root-owned key and
+    the target tarball matches its SHA-256, with unsafe archive paths/symlinks
+    and version downgrades rejected. The updater replaces only panel/helper/
+    updater binaries and static WebUI, takes a root-only backup and preflights
+    migrations against a state copy before live changes, health-checks the new
+    panel and automatically restores state/binaries on failure. It never
+    edits operator config/nginx/units and never restarts nginx, php-fpm,
+    MariaDB, cron, sshd, Dufs/files or hosted-site units.
 
 ## Risk register
 
@@ -277,6 +291,9 @@ that user's database. That is the isolation boundary.
 | Queue request injection | high | dir `0700`, panel-owned; ids only, no commands; regular files, size-capped; helper validates the state transition |
 | Map injection via a hostname | high | strict DNS grammar, lowercase, punycode only; entries are `map` data, never directives |
 | Panel compromise exposes users | high (accepted) | small codebase, no network, opt-in encrypted DB secrets only; reveal/rotate require authorization and are audited |
+| Malicious or unsigned release artifact | critical | HTTPS plus pinned Ed25519 signature over `SHA256SUMS`; SHA-256 package check; archive path/symlink rejection; staged version check; downgrade refusal |
+| Failed update or migration breaks panel/state | high | control-plane-only stop, root-only offline backup of state/binaries/config, migration preflight on state copy, health check, automatic atomic rollback and explicit `--rollback` |
+| Update disrupts hosted sites | high | updater has no commands for nginx/php-fpm/MariaDB/cron/sshd/Dufs/hosted units; queue drained before snapshot; integration asserts hosted service PIDs and site response are unchanged across update/rollback |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
 | Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files, PAM SSH/SFTP sessions and transient cron units, HTTP `limit_rate` shaping; PHP-FPM shared-master isolation remains external/future work |
@@ -284,7 +301,7 @@ that user's database. That is the isolation boundary.
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
-| XSS/CSRF in UI | medium | strict CSP, no inline JS, per-session CSRF token |
+| XSS/CSRF in UI | medium | static self-only SolidJS/Vite assets, strict CSP, no inline JS/styles, `nosniff`/`no-referrer`, in-memory per-session CSRF token, Solid escaping, no dynamic `innerHTML` |
 | Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files, PAM sessions and cron transient units, per-job `timeout`/`ulimit`; PHP-FPM shared-master isolation remains external/future work |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |

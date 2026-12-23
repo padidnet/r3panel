@@ -36,6 +36,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | Component | Responsibility | Privilege |
 |---|---|---|
 | **r3panel** | state, operator API, orchestration | unprivileged, `AF_UNIX` only, no network |
+| **WebUI** | static browser application calling `/v1/` on the panel origin | browser only; nginx serves root-owned static files, no runtime Node |
 | **r3panel-helper** | the only privileged entry point: users, trees, pool files, map reload, grants, quotas, bandwidth tally, purges | root, `libexec`, started only by systemd |
 | **nginx** | HTTP, host routing, static files, FastCGI | binds 80 (and 443 if the operator supplies TLS) |
 | **php-fpm** | user PHP execution | root master, per-pool uid drop |
@@ -54,7 +55,7 @@ server blocks; an optional, operator-owned include adds `:443`.
 
 | Unit | Role |
 |---|---|
-| `r3panel.service` | unprivileged JSON API on a unix socket; the future UI is served by nginx |
+| `r3panel.service` | unprivileged JSON API on a unix socket; nginx serves the static UI on the panel HTTPS server |
 | `r3panel-helper.service` | one-shot root run: drain the queue, purge expired users, reload nginx/php-fpm |
 | `r3panel-queue.path` | starts the helper when a request file appears |
 | `r3panel-helper.timer` | hourly trigger: bandwidth accounting, queue backstop and purge |
@@ -499,7 +500,7 @@ before applying a migration.
 2. **Installer** — done: queue contract, reconcile, users, trees, pools, database accounts, quotas, delete/purge.
 3. **Generation** — map generator and static site done; systemd unit installation remains.
 4. **Control API + auth** — done: unix socket JSON, argon2id users, hashed sessions, CSRF, one authorization check.
-5. **Web UI** — static files served by nginx, no framework.
+5. **Web UI** — done: static SolidJS/TypeScript/Vite build served by nginx; no runtime framework or Node on the host.
 6. **Migration** — import users from the existing panel.
 
 ---
@@ -1170,3 +1171,92 @@ in core; stronger UID-wide isolation belongs to an explicit external layer
 backend. `bandwidth_rate_kbps` remains a per-connection HTTP response cap, not
 aggregate shaping. r3panel remains a single-host local control plane with no
 multi-server orchestration; large fleets are many independently managed hosts.
+
+
+## ADR-060 — Static WebUI build: SolidJS/Vite compiled output only
+
+The operator WebUI is a static single-page application built from `web/` with
+SolidJS, TypeScript and Vite. The build output is plain `index.html`, hashed
+JavaScript/CSS and static icon assets; nginx serves it root-owned at
+`/usr/share/r3panel/web` only from the dedicated panel HTTPS server. The
+browser uses the existing same-origin `/v1/` API, `__Host-r3panel` session
+cookie, per-session CSRF header, Dufs `/files/` links and Adminer links. No
+Node runtime, SSR server, extra network listener or backend framework is added
+to hosts; Node/npm are development and CI/release-build tools only.
+
+Release CI builds the frontend once with a pinned Node 22 and lockfile, publishes
+`r3panel-web-<version>.tar.gz` plus SHA-256, and bundles the same static output
+inside the target release packages. `scripts/install.sh` copies either
+`--web-dir`, a local `web/dist` build, or the packaged `web/` directory, and
+`scripts/uninstall.sh` removes manifest-tracked files. Static responses carry
+`Cache-Control: no-store` for `index.html`, immutable caching for hashed
+`/assets/`, a strict self-only CSP without inline scripts/styles, `nosniff` and
+`no-referrer` headers. The SPA fallback sits below `/v1/`, `/files/` and
+Adminer locations and is never installed on hosted-site `:80` blocks.
+
+The frontend keeps shared UI primitives, typed API helpers and clean route/
+feature files. `web/openapi.json` is a checked-in snapshot of the generated API
+document (asserted by a Rust parity test), `web/src/lib/api-types.d.ts` is
+generated from it with `openapi-typescript`, and `web/src/actions.json` maps
+WebUI actions to the same OpenAPI operations and fields audited for CLI/TUI.
+`npm run parity` fails if an action names an unknown operation/field or if any
+mutation operation/parameter is uncovered. Rejected: hand-rolled DOM components
+with duplicated form logic, server-side rendering or a Node service on hosts,
+CDN/external assets, and UI-only APIs or a second contract layer.
+
+
+## ADR-061 — Safe signed updates: control-plane only, preflighted and reversible
+
+Routine r3panel updates are performed by a dedicated root-only POSIX script
+`scripts/update.sh`, installed as `/usr/local/sbin/r3panel-update` and shipped
+in target release packages. It never reruns `scripts/install.sh`: it replaces
+only `/usr/local/bin/r3panel`, `/usr/local/libexec/r3panel-helper`,
+`/usr/local/sbin/r3panel-update` and `/usr/share/r3panel/web`, then runs
+`r3panel init` to apply database migrations. It never edits
+`/etc/r3panel/r3panel.conf`, nginx configuration, systemd unit files or
+sshd/php-fpm/MariaDB/cron configuration, and it never restarts nginx,
+php-fpm, MariaDB, cron, sshd, Dufs/files units or any hosted-site unit. Existing
+hosted sites therefore stay served while the panel control plane briefly
+quiesces (panel-authenticated `/files/` and `/adminer/` auth checks are the
+only temporary loss).
+
+Release trust is a pinned Ed25519 public key (`scripts/release-key.pub.pem`,
+installed to `/etc/r3panel/release-key.pub.pem`). Release CI builds binaries
+and the WebUI once, creates `SHA256SUMS` covering every published asset and
+signs it as `SHA256SUMS.sig` with the `R3PANEL_RELEASE_SIGNING_KEY` secret;
+the workflow verifies the signature against the committed public key before
+publishing and fails closed if the secret is absent or mismatched. The updater
+downloads over HTTPS or reads a local release package with its sidecar
+checksum/signature files, verifies the signature first, checks the archive
+SHA-256, rejects unsafe archive paths/symlinks, checks both staged binary
+versions, and refuses downgrades unless `--allow-downgrade` is explicit. No
+checksum-only or unverified local path is accepted.
+
+The update transaction is serialized with `flock`, quiesces only
+`r3panel-queue.path`, `r3panel-helper.timer`, `r3panel.service` and
+`r3panel-helper.service`, drains any pending helper queue before taking a
+consistent root-only `0700` backup under `/var/backups/r3panel/updates/`
+(state database/WAL/SHM, secrets key, config, manifest, old binaries, old
+updater and a WebUI tarball), and preflights the new binary's `init` against a
+copy of state under a temporary config as the unprivileged state owner. New
+binaries are installed by same-directory rename; WebUI hashed assets are
+written before `index.html` and stale files are removed afterwards, so a
+browser never sees a new index referencing missing assets. After live `init`,
+the new panel must pass `systemctl is-active`, the version check and
+`/v1/health` over the unix socket before the helper and original queue/timer
+state are restored. Any failure after activation automatically stops the new
+units, restores the backup atomically and health-checks the old release;
+`r3panel-update --rollback [--backup DIR]` performs an explicit restore. The
+newest five backups are retained; `--purge-data` removes them on uninstall.
+`--dry-run` verifies the package and prints the plan without touching files or
+services.
+
+This keeps the panel small and systemd-native: no update daemon, no extra
+runtime dependency (POSIX shell, util-linux `flock`, OpenSSL, curl, tar and
+systemd tools are already host prerequisites), no Python/Node/Go, and no new
+Rust code or configuration keys. Rejected: rerunning the full installer for
+routine updates (rewrites host layout and downloads upstream assets), a
+self-update endpoint in the panel (would turn an unprivileged compromise into
+root), accepting HTTPS checksums without a pinned signature, automatic
+downgrades, in-place database migration without an offline backup/preflight,
+and touching nginx/php-fpm/MariaDB/cron/sshd during panel updates.

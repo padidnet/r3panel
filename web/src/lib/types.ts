@@ -1,0 +1,24 @@
+import type { components } from "./api-types";
+
+export type Schemas = components["schemas"];
+export type User = Schemas["User"];
+export type LoginResponse = Schemas["LoginResponse"];
+export type Package = Schemas["Package"];
+export type CreatePackage = Schemas["CreatePackage"];
+export type UpdatePackage = Schemas["UpdatePackage"];
+export type UserLimits = Schemas["UserLimits"];
+export type BandwidthUsage = Schemas["BandwidthUsage"];
+export type Domain = Schemas["Domain"];
+export type UserKey = Schemas["UserKey"];
+export type UserDatabase = Schemas["UserDatabase"];
+export type DatabaseCredentials = Schemas["DatabaseCredentials"];
+export type DatabaseBackup = Schemas["DatabaseBackup"];
+export type CronJob = Schemas["CronJob"];
+export type RenameJob = Schemas["RenameJob"];
+export type Status = Schemas["Status"];
+export type AuditEntry = Schemas["AuditEntry"];
+export type Jobs = Schemas["Jobs"];
+export type ApiToken = Schemas["ApiToken"];
+export type ApiTokenCreated = Schemas["ApiTokenCreated"];
+export type ThrottleMetrics = Schemas["ThrottleMetrics"];
+export type VerifyResponse = Schemas["Verify"];

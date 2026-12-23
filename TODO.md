@@ -72,3 +72,42 @@ each item is a concrete change, not a framework.
 - [x] Upgrade the test server preserving config and verify cron slice dispatch
       configuration, live limit update/clear integration, SFTP slice membership
       and helper metrics.
+
+
+## Done — static WebUI foundation
+
+- [x] SolidJS/TypeScript/Vite static build in `web/` with shared components,
+      typed API client from OpenAPI and strict CSP-compatible markup.
+- [x] Checked-in `web/openapi.json` snapshot with Rust parity test; generated
+      `api-types.d.ts`; WebUI action manifest parity against OpenAPI.
+- [x] Installer installs `/usr/share/r3panel/web` (including `--web-dir`),
+      nginx panel-only static serving with cache headers/CSP/security headers
+      and SPA fallback; uninstaller removes assets via manifest.
+- [x] CI/release build the WebUI with Node 22 and locked npm dependencies;
+      release publishes `r3panel-web-<version>.tar.gz` + SHA-256 and embeds the
+      static build in target packages.
+- [x] Integration assertions for static assets, headers, caching, deep links
+      and uninstall cleanup.
+
+
+## Done — safe signed update flow
+
+- [x] Add root-only `r3panel-update` (`scripts/update.sh`) with `flock`,
+      pinned Ed25519 `SHA256SUMS.sig` verification, SHA-256 package check,
+      hardened extraction, version matching and downgrade refusal.
+- [x] Support HTTPS `--version` downloads, signed local `--package` bundles,
+      `--dry-run`, `--rollback [--backup DIR]`, automatic rollback and root-only
+      backup retention under `/var/backups/r3panel/updates`.
+- [x] Stop/drain only r3panel control-plane units; back up config/state/binaries/
+      web; preflight migrations on a state copy; install binaries/updater/static
+      WebUI atomically; run live `init`; verify `/v1/health`; never touch or
+      restart nginx, php-fpm, MariaDB, cron, sshd, Dufs/files or hosted sites.
+- [x] Wire installer (updater + pinned key + manifest/data_dir), uninstaller
+      (`--purge-data` removes update backups), release workflow (`SHA256SUMS` +
+      `SHA256SUMS.sig` signed via `R3PANEL_RELEASE_SIGNING_KEY`, verified
+      against pinned key, target packages include updater/key), CI syntax and
+      Rust parity tests.
+- [x] Integration rehearsal: dry-run, tampered package, bad signature,
+      downgrade refusal, successful live update with unchanged nginx/PHP/
+      MariaDB/cron/sshd/Dufs PIDs and site response, failed-update rollback,
+      explicit rollback, backup contents/modes and uninstall cleanup.

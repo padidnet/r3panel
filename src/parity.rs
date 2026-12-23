@@ -1184,6 +1184,115 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
 }
 
 #[test]
+fn web_openapi_snapshot_matches_generated_document() {
+    let snapshot = include_str!("../web/openapi.json");
+    assert_eq!(
+        snapshot,
+        openapi_json(),
+        "web/openapi.json is stale; run `cd web && PATH=\"$HOME/.cargo/bin:$PATH\" npm run update:api`"
+    );
+}
+
+#[test]
+fn web_build_is_wired_into_the_static_installer() {
+    let install = include_str!("../scripts/install.sh");
+    for needle in [
+        "--web-dir",
+        "/usr/share/r3panel/web",
+        "/etc/nginx/r3panel/security-headers.conf",
+        "Content-Security-Policy",
+        "Cache-Control \"no-store\"",
+        "public, max-age=31536000, immutable",
+        "try_files $uri $uri/ /index.html;",
+    ] {
+        assert!(
+            install.contains(needle),
+            "WebUI installer marker missing: {needle}"
+        );
+    }
+}
+
+#[test]
+fn update_script_is_wired_for_signed_safe_updates() {
+    let install = include_str!("../scripts/install.sh");
+    let update = include_str!("../scripts/update.sh");
+    let uninstall = include_str!("../scripts/uninstall.sh");
+    let key = include_str!("../scripts/release-key.pub.pem");
+    for needle in [
+        "\"$SCRIPT_DIR/release-key.pub.pem\"",
+        "/usr/local/sbin/r3panel-update",
+        "/etc/r3panel/release-key.pub.pem",
+        "data_dir|/var/backups/r3panel",
+        "record file /etc/r3panel/release-key.pub.pem",
+    ] {
+        assert!(
+            install.contains(needle),
+            "updater installer marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "openssl pkeyutl -verify -pubin",
+        "sha256sum",
+        "flock -n 9",
+        "BACKUP_ROOT=/var/backups/r3panel/updates",
+        "systemctl stop r3panel-queue.path r3panel-helper.timer",
+        "systemctl stop r3panel.service",
+        "systemctl stop r3panel-helper.service",
+        "systemctl start r3panel.service",
+        "/v1/health",
+        "preflight_migration",
+        "restore_backup",
+        "refusing downgrade",
+        "--rollback",
+        "pending helper queue could not be drained",
+    ] {
+        assert!(
+            update.contains(needle),
+            "safe updater marker missing: {needle}"
+        );
+    }
+    for forbidden in [
+        "systemctl reload nginx",
+        "systemctl restart nginx",
+        "systemctl restart php",
+        "systemctl reload php",
+        "systemctl restart mariadb",
+        "systemctl restart cron",
+        "systemctl restart ssh",
+        "systemctl restart sshd",
+        "r3panel-dufs@",
+        "r3panel-files@",
+    ] {
+        assert!(
+            !update.contains(forbidden),
+            "safe updater must not touch hosted-site services: {forbidden}"
+        );
+    }
+    assert!(key.starts_with("-----BEGIN PUBLIC KEY-----"));
+    assert!(key.trim_end().ends_with("-----END PUBLIC KEY-----"));
+    assert!(uninstall.contains("update backups"));
+}
+
+#[test]
+fn release_workflow_signs_release_checksums_with_pinned_key() {
+    let release = include_str!("../.github/workflows/release.yml");
+    for needle in [
+        "scripts/update.sh",
+        "scripts/release-key.pub.pem",
+        "SHA256SUMS.sig",
+        "secrets.R3PANEL_RELEASE_SIGNING_KEY",
+        "openssl pkeyutl -sign",
+        "openssl pkeyutl -verify -pubin",
+        "R3PANEL_RELEASE_SIGNING_KEY",
+    ] {
+        assert!(
+            release.contains(needle),
+            "release workflow signing marker missing: {needle}"
+        );
+    }
+}
+
+#[test]
 fn schema_version_matches_openapi_version() {
     let root = std::env::temp_dir().join(format!("r3panel-parity-schema-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

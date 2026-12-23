@@ -1,0 +1,133 @@
+import { A, useNavigate, useParams } from "@solidjs/router";
+import { Show, Switch, Match, createResource, createSignal } from "solid-js";
+import { ErrorBanner, PageHeader, TabBar } from "../components/ui/Feedback";
+import { api, apiErrorMessage } from "../lib/api";
+import { currentUser, isRoot } from "../lib/session";
+import type { User } from "../lib/types";
+import { UserAccountPanel } from "../components/user/UserAccountPanel";
+import { UserLimitsPanel } from "../components/user/UserLimitsPanel";
+import { UserDomainsPanel } from "../components/user/UserDomainsPanel";
+import { UserDatabasesPanel } from "../components/user/UserDatabasesPanel";
+import { UserCronPanel } from "../components/user/UserCronPanel";
+import { UserKeysPanel } from "../components/user/UserKeysPanel";
+import { UserTokensPanel } from "../components/user/UserTokensPanel";
+
+type TabId = "account" | "limits" | "domains" | "databases" | "cron" | "keys" | "tokens";
+
+export function UserDetailPage() {
+  const params = useParams();
+  const navigate = useNavigate();
+  const id = () => {
+    const raw = params.id ?? "";
+    if (!/^[0-9]+$/.test(raw)) return null;
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  };
+  return (
+    <Show when={id()} fallback={<ErrorBanner message="Invalid user id." />}>
+      {(userId) => (
+        <UserDetailContent id={userId()} onDeleted={() => navigate("/users")} />
+      )}
+    </Show>
+  );
+}
+
+export function UserDetailContent(props: {
+  id: number;
+  embedded?: boolean;
+  onDeleted?: () => void;
+}) {
+  const [user, userActions] = createResource(() => props.id, (id) =>
+    api.get<User>(`/v1/users/${id}`),
+  );
+  const [tab, setTab] = createSignal<TabId>("account");
+  const isSelf = () => currentUser()?.id === props.id;
+  const root = () => isRoot();
+
+  const tabs = () => {
+    const items: { id: TabId; label: string }[] = [
+      { id: "account", label: "Account" },
+      { id: "limits", label: "Limits & bandwidth" },
+      { id: "domains", label: "Domains" },
+      { id: "databases", label: "Databases" },
+      { id: "cron", label: "Cron" },
+      { id: "keys", label: "SSH keys" },
+    ];
+    if (isSelf()) items.push({ id: "tokens", label: "API tokens" });
+    return items;
+  };
+
+  async function reload(): Promise<void> {
+    await userActions.refetch();
+  }
+
+  return (
+    <div class="stack">
+      <Show when={user.error}>
+        <ErrorBanner message={apiErrorMessage(user.error)} />
+      </Show>
+      <Show when={user()} fallback={<div class="loading">Loading account…</div>}>
+        {(account) => (
+          <>
+            <PageHeader
+              title={account().display_name || account().username}
+              subtitle={`Account #${account().id} · @${account().username} · ${account().role}`}
+              actions={
+                <div class="page-actions">
+                  <Show when={root() && !props.embedded}>
+                    <A href="/users" class="btn btn-secondary btn-sm">Back to users</A>
+                  </Show>
+                  <a
+                    class="btn btn-secondary btn-sm"
+                    href={`/files/${account().username}/`}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    Files
+                  </a>
+                  <a
+                    class="btn btn-secondary btn-sm"
+                    href={`/adminer/${account().username}/`}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    Adminer
+                  </a>
+                </div>
+              }
+            />
+            <TabBar tabs={tabs()} active={tab()} onSelect={setTab} />
+            <Switch>
+              <Match when={tab() === "account"}>
+                <UserAccountPanel
+                  user={account()}
+                  isSelf={isSelf()}
+                  onChanged={reload}
+                  onDeleted={props.onDeleted}
+                />
+              </Match>
+              <Match when={tab() === "limits"}>
+                <UserLimitsPanel user={account()} onChanged={reload} />
+              </Match>
+              <Match when={tab() === "domains"}>
+                <UserDomainsPanel user={account()} />
+              </Match>
+              <Match when={tab() === "databases"}>
+                <UserDatabasesPanel user={account()} />
+              </Match>
+              <Match when={tab() === "cron"}>
+                <UserCronPanel user={account()} />
+              </Match>
+              <Match when={tab() === "keys"}>
+                <UserKeysPanel user={account()} />
+              </Match>
+              <Match when={tab() === "tokens" && isSelf()}>
+                <UserTokensPanel />
+              </Match>
+            </Switch>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}

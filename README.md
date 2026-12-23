@@ -148,8 +148,28 @@ Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
 wrapper that pins the login to `<username>`.
 
 The nginx map generator and the static site block
-is embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file. The web UI is
-the next milestone. See [docs/design.md](docs/design.md).
+are embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file.
+
+Routine control-plane updates use the root-only `r3panel-update` tool
+(`scripts/update.sh`, installed at `/usr/local/sbin/r3panel-update`). It
+verifies a signed release checksum manifest against the pinned Ed25519 key,
+replaces only the panel/helper/updater binaries and the static WebUI, backs up
+state and binaries under `/var/backups/r3panel`, preflights migrations on a
+state copy, restarts only the r3panel control-plane units, checks
+`/v1/health`, and rolls back automatically on failure. nginx, PHP-FPM,
+MariaDB, cron, sshd, Dufs/files and hosted sites are never restarted. See
+[docs/deployment.md](docs/deployment.md#18-safe-updates).
+
+The static operator WebUI is built from `web/` with SolidJS, TypeScript and
+Vite into `web/dist` and installed root-owned at `/usr/share/r3panel/web`.
+nginx serves it only from the dedicated panel HTTPS server on `:8443` with a
+strict CSP and no inline scripts/styles; the browser calls the same-origin
+`/v1/` API with the `__Host-r3panel` cookie and CSRF token. Node/npm are
+build-time tools only: the host runs no Node process and no WebUI backend.
+Release packages bundle the built assets, and `scripts/install.sh --web-dir
+DIR` supports local builds. WebUI actions are checked against
+`web/openapi.json` and the generated OpenAPI document. See
+[docs/design.md](docs/design.md).
 
 ## Build
 
@@ -158,6 +178,22 @@ Releases are static musl binaries built by GitHub Actions:
 ```
 cargo build --release --target x86_64-unknown-linux-musl
 ```
+
+Build and test the static WebUI locally with Node 22 and the locked npm
+dependencies (Node is never required on the target host):
+
+```
+cd web
+npm ci
+npm run check        # parity, tsc --noEmit, vite build
+# refresh the checked-in OpenAPI snapshot and generated types after API changes:
+PATH="$HOME/.cargo/bin:$PATH" npm run update:api
+```
+
+Release tags are signed with an Ed25519 key pinned in
+`scripts/release-key.pub.pem`; the private key is provided to release CI as the
+`R3PANEL_RELEASE_SIGNING_KEY` repository secret. Releases fail closed when the
+secret is missing or does not match the pinned public key.
 
 ## Documentation
 
