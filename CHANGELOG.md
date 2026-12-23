@@ -3,6 +3,14 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.8.1 — 2026-12-23
+
+### Changed
+
+- Version-only release to validate the signed `r3panel-update` in-place flow
+  from `v0.8.0` on the deployed panel instance. No schema, API, WebUI or
+  configuration changes.
+
 ## v0.8.0 — 2026-12-23
 
 ### Added
