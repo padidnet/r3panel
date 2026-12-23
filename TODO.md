@@ -111,3 +111,18 @@ each item is a concrete change, not a framework.
       downgrade refusal, successful live update with unchanged nginx/PHP/
       MariaDB/cron/sshd/Dufs PIDs and site response, failed-update rollback,
       explicit rollback, backup contents/modes and uninstall cleanup.
+
+## Done — v0.8.0/v0.8.1 release and live update verification
+
+- [x] GitHub CI (`web`, `check`, `deps`, root `integration` with signed
+      updater rehearsal) passed on main before tagging.
+- [x] Configured `R3PANEL_RELEASE_SIGNING_KEY`; `v0.8.0` release assets,
+      `SHA256SUMS` and `SHA256SUMS.sig` verified against the pinned key.
+- [x] Deployed `v0.8.0` to `botsaz-pizza` from the release package via
+      `scripts/install.sh --no-packages`; config preserved, WebUI/CSP/cache
+      served, updater and pinned key installed, hosted service PIDs unchanged.
+- [x] Released `v0.8.1` and verified the signed in-place updater on
+      `botsaz-pizza`: dry-run then `r3panel-update --version 0.8.1` updated
+      `0.8.0 -> 0.8.1` with `/v1/health` ok, config unchanged, root-only backup
+      created, and nginx/php-fpm/MariaDB/cron/sshd PIDs unchanged; downgrade
+      refusal also verified.
