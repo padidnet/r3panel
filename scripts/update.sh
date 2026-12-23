@@ -683,6 +683,10 @@ restore_backup() {
 }
 
 resume_services() {
+    # A failing candidate can hit StartLimitBurst; clear failed/rate-limit state
+    # before starting the restored release so rollback cannot be refused.
+    systemctl reset-failed r3panel.service r3panel-helper.service \
+        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
     systemctl start r3panel.service >/dev/null 2>&1 || true
     if [ "$QUEUE_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-queue.path >/dev/null 2>&1 || true
@@ -857,6 +861,8 @@ main_update() {
     [ -n "$SCHEMA_AFTER" ] || fail "r3panel init returned no schema version"
     write_meta || fail "cannot write backup metadata"
 
+    systemctl reset-failed r3panel.service r3panel-helper.service \
+        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
     systemctl start r3panel.service || fail "could not start r3panel.service"
     verify_panel_health "$NEW_VERSION" || fail "new r3panel panel failed its health check"
     systemctl start r3panel-helper.service || fail "r3panel-helper failed after update"
