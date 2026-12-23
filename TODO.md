@@ -126,3 +126,28 @@ each item is a concrete change, not a framework.
       `0.8.0 -> 0.8.1` with `/v1/health` ok, config unchanged, root-only backup
       created, and nginx/php-fpm/MariaDB/cron/sshd PIDs unchanged; downgrade
       refusal also verified.
+
+## Done — v0.9.0 CLI/helper update job flow and v0.9.1 live verification
+
+- [x] Schema v18 `update_jobs` + `r3panel update <version>` unprivileged job
+      CLI (`status`, helper-only `record`); id-only queue marker triggers the
+      root helper, which validates/claims the job, drops its DB handle and runs
+      `r3panel-update --helper-job ID --version V`; worker records result.
+- [x] Helper `reconcile`/`drain` split and helper-job worker mode (does not
+      stop itself, drains late queue via `drain`, records success/rolled-back
+      failure); helper sandbox ReadWritePaths covers fixed updater paths;
+      installer creates `/var/backups/r3panel` and tmpfiles maintains it.
+- [x] CI green including real root integration (unprivileged CLI job →
+      queue path → helper claim/running status → worker record/audit/marker
+      cleanup + direct updater dry-run/tamper/signature/downgrade/update/rollback).
+- [x] Local systemd sandbox E2E verified helper success job and failing job
+      automatic rollback; release `v0.9.0` published and signed.
+- [x] Deployed `v0.9.0` to `botsaz-pizza` via release `scripts/install.sh
+      --no-packages`; config preserved, schema migrated 17→18, helper unit
+      sandbox updated, hosted service PIDs unchanged.
+- [x] Released `v0.9.1` and updated `botsaz-pizza` with `r3panel update 0.9.1`:
+      root CLI created unprivileged job id 1 (`pending`) and marker; queue path
+      started helper; job went `claimed/running` then `completed`; server now
+      `0.9.1`, `/v1/health` ok, config unchanged, hosted service PIDs unchanged,
+      root-only backup retained, audit rows `update.request`,
+      `update.helper.start`, `update.complete`.
