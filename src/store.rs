@@ -34,7 +34,8 @@ const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
 const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
 const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
 const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
+const SCHEMA_VERSION: i64 = 18;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +190,29 @@ pub struct RenameJob {
     pub completed_at: Option<i64>,
 }
 
+/// One control-plane update job requested through the local CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// Requested signed release version (`X.Y.Z`).
+    pub target_version: String,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Progress marker updated by the updater.
+    pub stage: String,
+    /// Root-only backup directory retained by the updater.
+    pub backup_dir: String,
+    /// Failure detail when the job failed/rolled back.
+    pub error: String,
+    /// When the local operator queued the job.
+    pub requested_at: i64,
+    /// When the helper claimed the job.
+    pub started_at: Option<i64>,
+    /// When the job finished or failed.
+    pub finished_at: Option<i64>,
+}
+
 /// Incremental cursor for the nginx bandwidth access log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BandwidthCursor {
@@ -337,6 +361,8 @@ pub enum StoreError {
     RenamePending(i64),
     /// A rename maintenance job conflicts with current state.
     RenameConflict,
+    /// An update job is already pending or running.
+    UpdateJobActive,
     /// The package name is already taken.
     DuplicatePackageName(String),
     /// The package is assigned to users and cannot be deleted.
@@ -368,6 +394,7 @@ impl fmt::Display for StoreError {
                 write!(f, "store: user {id} already has an active rename job")
             }
             Self::RenameConflict => write!(f, "store: rename state conflicts with current state"),
+            Self::UpdateJobActive => write!(f, "store: an update job is already active"),
             Self::DuplicatePackageName(name) => {
                 write!(f, "store: package `{name}` already exists")
             }
@@ -420,6 +447,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V15)?;
             self.conn.execute_batch(SCHEMA_V16)?;
             self.conn.execute_batch(SCHEMA_V17)?;
+            self.conn.execute_batch(SCHEMA_V18)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -484,6 +512,10 @@ impl Store {
         }
         if version == 16 {
             self.conn.execute_batch(SCHEMA_V17)?;
+            version = 17;
+        }
+        if version == 17 {
+            self.conn.execute_batch(SCHEMA_V18)?;
         }
         self.schema_version()
     }
@@ -1586,6 +1618,106 @@ impl Store {
         Ok(())
     }
 
+    /// Queue one update job; only one pending/running job is allowed.
+    pub fn add_update_job(
+        &mut self,
+        target_version: &str,
+        now: i64,
+    ) -> Result<UpdateJob, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO update_jobs (target_version, requested_at) VALUES (?1, ?2)",
+            params![target_version, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::UpdateJobActive);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.update_job(id)?
+            .ok_or_else(|| StoreError::UpdateJobActive)
+    }
+
+    /// Look up one update job.
+    pub fn update_job(&self, id: i64) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at
+                   FROM update_jobs WHERE id = ?1",
+                params![id],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Latest update job, if any.
+    pub fn latest_update_job(&self) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at
+                   FROM update_jobs ORDER BY id DESC LIMIT 1",
+                [],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Pending or running update job, if any.
+    pub fn active_update_job(&self) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at
+                   FROM update_jobs
+                  WHERE status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                [],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Atomically claim a pending update job for the root helper.
+    pub fn claim_update_job(&mut self, id: i64, now: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE update_jobs
+                SET status = 'running', stage = 'claimed', started_at = ?1
+              WHERE id = ?2 AND status = 'pending'",
+            params![now, id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Finish a pending/running update job and return whether it changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_update_job(
+        &mut self,
+        id: i64,
+        status: &str,
+        stage: &str,
+        backup_dir: &str,
+        error: &str,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE update_jobs
+                SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
+                    finished_at = ?5
+              WHERE id = ?6 AND status IN ('pending', 'running')",
+            params![status, stage, backup_dir, error, now, id],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// List API token metadata for one user, oldest first.
     pub fn api_tokens(&self, user_id: i64) -> Result<Vec<ApiToken>, StoreError> {
         let mut statement = self.conn.prepare(
@@ -2206,6 +2338,20 @@ fn row_to_rename_job(row: &Row<'_>) -> rusqlite::Result<RenameJob> {
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
         completed_at: row.get(10)?,
+    })
+}
+
+fn row_to_update_job(row: &Row<'_>) -> rusqlite::Result<UpdateJob> {
+    Ok(UpdateJob {
+        id: row.get(0)?,
+        target_version: row.get(1)?,
+        status: row.get(2)?,
+        stage: row.get(3)?,
+        backup_dir: row.get(4)?,
+        error: row.get(5)?,
+        requested_at: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
     })
 }
 

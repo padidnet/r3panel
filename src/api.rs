@@ -814,6 +814,8 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Secret(error) => ApiError::internal(error),
         control::ControlError::RenameConflict(message) => ApiError::new(409, "conflict", message),
         control::ControlError::RenameInvalid(message) => ApiError::bad(message),
+        control::ControlError::UpdateConflict(message) => ApiError::new(409, "conflict", message),
+        control::ControlError::UpdateInvalid(message) => ApiError::bad(message),
         control::ControlError::InvalidPassword(message) => ApiError::bad(message),
         control::ControlError::InvalidRole(message) => ApiError::bad(message),
         control::ControlError::Crypto(error) => ApiError::internal(error),

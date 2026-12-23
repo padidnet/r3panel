@@ -9,7 +9,7 @@ use std::io;
 
 use crate::{
     accounts, auth, config, cron, databases, domains, hosting, keys, os_password, packages, queue,
-    quota, secrets, store, token, tokens,
+    quota, secrets, store, token, tokens, update_job,
 };
 
 /// User lifecycle operation.
@@ -102,6 +102,10 @@ pub enum ControlError {
     Token(tokens::TokenError),
     /// No such API token for this user.
     MissingToken(i64),
+    /// Another update job is already pending or running.
+    UpdateConflict(String),
+    /// Update job input or state is invalid.
+    UpdateInvalid(String),
 }
 
 impl fmt::Display for ControlError {
@@ -137,6 +141,7 @@ impl fmt::Display for ControlError {
             Self::InvalidRole(message) => write!(f, "{message}"),
             Self::Token(error) => write!(f, "{error}"),
             Self::MissingToken(id) => write!(f, "API token {id} does not exist"),
+            Self::UpdateConflict(message) | Self::UpdateInvalid(message) => write!(f, "{message}"),
         }
     }
 }
@@ -1561,6 +1566,109 @@ pub fn revoke_api_token(
         now,
     )?;
     Ok(())
+}
+
+/// Queue one signed control-plane update job for the root helper.
+pub fn request_update(
+    store: &mut store::Store,
+    config: &config::Config,
+    target_version: &str,
+    now: i64,
+) -> Result<store::UpdateJob, ControlError> {
+    let version =
+        update_job::validate_version(target_version).map_err(ControlError::UpdateInvalid)?;
+    let job = match store.add_update_job(&version, now) {
+        Ok(job) => job,
+        Err(store::StoreError::UpdateJobActive) => {
+            return Err(ControlError::UpdateConflict(
+                "an update job is already active; wait for it to finish".to_string(),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = audit_global(
+        store,
+        None,
+        "update.request",
+        &format!("job {} version {version}", job.id),
+        now,
+    ) {
+        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
+        let _ = store.finish_update_job(job.id, "failed", "audit_failed", "", &detail, now);
+        return Err(error);
+    }
+    if let Err(error) = queue::request_update(&config.run_dir, job.id) {
+        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
+        let _ = store.finish_update_job(job.id, "failed", "queue_failed", "", &detail, now);
+        let _ = audit_global(
+            store,
+            None,
+            "update.failed",
+            &format!("job {} version {version} queue_failed", job.id),
+            now,
+        );
+        return Err(error.into());
+    }
+    Ok(job)
+}
+
+/// Record the final status of an update job from the updater worker.
+#[allow(clippy::too_many_arguments)]
+pub fn record_update_result(
+    store: &mut store::Store,
+    config: &config::Config,
+    id: i64,
+    status: &str,
+    stage: &str,
+    backup_dir: &str,
+    error: &str,
+    now: i64,
+) -> Result<store::UpdateJob, ControlError> {
+    if id <= 0 {
+        return Err(ControlError::UpdateInvalid(
+            "update job id must be positive".to_string(),
+        ));
+    }
+    if !matches!(status, "completed" | "failed") {
+        return Err(ControlError::UpdateInvalid(
+            "update job status must be completed or failed".to_string(),
+        ));
+    }
+    let stage = {
+        let value = update_job::single_line(stage, update_job::MAX_STAGE_LEN);
+        if value.is_empty() {
+            status.to_string()
+        } else {
+            value
+        }
+    };
+    let backup_dir =
+        update_job::validate_backup_dir(backup_dir).map_err(ControlError::UpdateInvalid)?;
+    let error = update_job::single_line(error, update_job::MAX_ERROR_LEN);
+    if !store.finish_update_job(id, status, &stage, &backup_dir, &error, now)? {
+        return Err(ControlError::UpdateInvalid(format!(
+            "update job {id} does not exist or is already finished"
+        )));
+    }
+    let job = store
+        .update_job(id)?
+        .ok_or_else(|| ControlError::UpdateInvalid(format!("update job {id} is missing")))?;
+    let _ = queue::remove_update_request(&config.run_dir);
+    let action = if status == "completed" {
+        "update.complete"
+    } else {
+        "update.failed"
+    };
+    let mut detail = format!("job {id} version {} status {status}", job.target_version);
+    if !job.backup_dir.is_empty() {
+        detail.push_str(&format!(" backup {}", job.backup_dir));
+    }
+    if !job.error.is_empty() {
+        detail.push_str(&format!(" error {}", job.error));
+    }
+    let detail = update_job::single_line(&detail, update_job::MAX_ERROR_LEN);
+    audit_global(store, None, action, &detail, now)?;
+    Ok(job)
 }
 
 fn require_php(config: &config::Config, php: &str) -> Result<(), ControlError> {

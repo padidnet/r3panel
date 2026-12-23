@@ -14,6 +14,8 @@ use r3panel::{config, control, domains, hosting, packages, present, secrets, sto
 mod sys;
 #[path = "r3panel/tokens.rs"]
 mod token;
+#[path = "r3panel/update.rs"]
+mod update;
 #[path = "r3panel/users.rs"]
 mod users;
 
@@ -64,10 +66,13 @@ Commands:
   cron list|add|remove|enable|disable <user> ...
                                   manage the user's crontab entries
   token list|add|revoke <user> ... manage scoped API tokens (secret shown once)
+  update <version>                queue a signed control-plane update job for
+                                  the root helper (interactive: `update status`)
+  update status                   show the latest update job
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)
-  --json                          machine-readable output (init, doctor, user, package, domain, key, database, cron, status, audit, metrics, jobs)
+  --json                          machine-readable output (init, doctor, user, package, domain, key, database, cron, token, status, audit, metrics, jobs, update)
   --fix                           with doctor: create missing panel-owned paths, repair
                                   their modes, and create the database
 ";
@@ -151,6 +156,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "database" => database(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
         "token" => token::run(&config_path, &rest[1..]),
+        "update" => update::run(&config_path, &rest[1..]),
         "serve" => {
             no_extra_args(&rest, 1, "usage: r3panel serve")?;
             r3panel::serve::serve(&config_path)

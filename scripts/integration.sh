@@ -74,6 +74,9 @@ test -f /usr/share/r3panel/web/favicon.svg
 test -x /usr/local/sbin/r3panel-update
 test -f /etc/r3panel/release-key.pub.pem
 cmp -s "$REPO/scripts/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
+test "$(stat -c %a /var/backups/r3panel)" = "700"
+grep -q '^ReadWritePaths=.* /usr/local/bin ' /etc/systemd/system/r3panel-helper.service
+grep -q ' /var/backups/r3panel' /etc/systemd/system/r3panel-helper.service
 test -f /etc/r3panel/tls/panel.key
 test "$(stat -c %a /etc/r3panel/tls/panel.key)" = "600"
 grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
@@ -550,7 +553,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 17 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 18 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -566,7 +569,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 17 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 18 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -702,7 +705,7 @@ update_build_package() {
 case "\$1" in
     version) echo "r3panel $fake_version" ;;
     serve) exit 1 ;;
-    --config) echo '{"schema": 17}' ;;
+    --config) echo '{"schema": 18}' ;;
     *) exit 0 ;;
 esac
 FAKEBIN
@@ -836,13 +839,13 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 17 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 18 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
 [ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
 grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
-grep -q '^schema_after=17$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=18$' "$UPDATE_SUCCESS_BACKUP/meta"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"
@@ -879,6 +882,49 @@ grep -q "r3panel rolled back to $UPDATE_REAL_VERSION" /tmp/update-explicit-rollb
 update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+
+log "unprivileged CLI queues update job; root helper claims and records it"
+cp -a "$UPDATE_TOOL" /tmp/r3panel-update.real
+cat > "$UPDATE_TOOL" <<'MOCKUPDATE'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" > /run/r3panel/helper-update-args
+job=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --helper-job) job=$2; shift 2 ;;
+        --version) shift 2 ;;
+        *) exit 2 ;;
+    esac
+done
+/usr/local/bin/r3panel --config /etc/r3panel/r3panel.conf update status --json \
+    > /run/r3panel/helper-update-status
+grep -q '"status":"running"' /run/r3panel/helper-update-status
+/usr/local/bin/r3panel --config /etc/r3panel/r3panel.conf update record "$job" completed \
+    --stage completed --backup-dir /var/backups/r3panel/updates/mock --json >/dev/null
+MOCKUPDATE
+chmod 0755 "$UPDATE_TOOL"
+runuser -u r3panel -- r3panel --config "$CONFIG" update 7.7.7 --json >/tmp/update-job.json
+JOB_ID="$(jq -r .id /tmp/update-job.json)"
+jq -e --arg id "$JOB_ID" '.id == ($id|tonumber) and .target_version == "7.7.7" and .status == "pending"' \
+    /tmp/update-job.json >/dev/null
+test -f /run/r3panel/queue/update.req
+wait_for "helper update job completed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf update status --json |
+  jq -e '\''.status == "completed" and .stage == "completed" and .backup_dir == "/var/backups/r3panel/updates/mock" and .finished_at != null'\'' >/dev/null'
+wait_for "helper idle after update job" sh -c '! systemctl is-active --quiet r3panel-helper.service'
+grep -q -- "--helper-job $JOB_ID --version 7.7.7" /run/r3panel/helper-update-args
+r3panel --config "$CONFIG" update status --json | jq -e '.status == "completed" and .target_version == "7.7.7"' >/dev/null
+r3panel --config "$CONFIG" audit 50 --json | jq -e '
+  any(.[]; .action == "update.request") and
+  any(.[]; .action == "update.helper.start") and
+  any(.[]; .action == "update.complete")' >/dev/null
+test ! -e /run/r3panel/queue/update.req
+update_assert_health
+update_assert_hosted_unchanged
+[ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+cp -a /tmp/r3panel-update.real "$UPDATE_TOOL"
+rm -f /tmp/r3panel-update.real /run/r3panel/helper-update-args /run/r3panel/helper-update-status
 rm -rf "$UPDATE_TEST"
 
 log "uninstall manifest wizard removes installed assets and optional data"

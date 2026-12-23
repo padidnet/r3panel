@@ -115,7 +115,8 @@ the new template, drops unknown/legacy keys such as `tenant_root`, and writes a
 template keys get their defaults; host-specific values such as
 `quota_backend = none` are retained without manual re-application. nginx assets
 and systemd units are still replaced by the installer. For routine updates of
-an existing control-plane installation use `r3panel-update` (section 18); it
+an existing control-plane installation use `r3panel update <version>` (section
+18); it queues an unprivileged job for the root helper and its signed worker
 keeps config, nginx, units and hosted services untouched and creates its own
 root-only backup. Use `scripts/install.sh` from a new release package only for
 the first install or when nginx/systemd unit/layout changes are part of the
@@ -701,7 +702,7 @@ session tokens and API tokens are stored hashed (API token secrets are 256-bit
 random values). The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v17).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v18).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -719,6 +720,7 @@ hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
 metadata. Schema v17 adds package/override resource-isolation columns
 (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes`,
 `bandwidth_rate_kbps`) and the persistent `helper_state` observability row.
+Schema v18 adds local `update_jobs` consumed by the root helper.
 Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
@@ -1198,9 +1200,37 @@ manifest.
 
 ## 18. Safe updates
 
-`r3panel-update` (`scripts/update.sh`, installed as
-`/usr/local/sbin/r3panel-update`) is the routine update path for an existing
-installation. It replaces only the control-plane artifacts:
+Routine updates are requested through the local CLI and executed by the
+privileged helper:
+
+```sh
+sudo r3panel update 0.9.1       # queue an unprivileged update job and return
+r3panel update status           # latest job: status, stage, backup, error
+r3panel update status --json
+```
+
+`r3panel update` runs as the unprivileged `r3panel` state owner (root CLI
+invocations drop privileges like other local commands). It validates `X.Y.Z`,
+inserts one pending `update_jobs` row (schema v18; partial unique index allows
+one pending/running job), writes an id-only `/run/r3panel/queue/update.req`
+marker, audits `update.request` and returns. The existing `r3panel-queue.path`
+starts `r3panel-helper.service`, which drains pending tenant/rename work,
+reads the pending job from SQLite, validates its version, claims it
+(`running`/`claimed`/`started_at`), audits `update.helper.start`, removes the
+marker, drops its database handle and runs the fixed-argv worker:
+
+```text
+/usr/local/sbin/r3panel-update --helper-job <job-id> --version <X.Y.Z>
+```
+
+The worker verifies the signed release, takes a root-only backup, preflights
+migrations, activates, health-checks and automatically rolls back on failure,
+then records the terminal job result via `r3panel update record` (stage,
+backup directory, error) and audits. The marker contains no command, URL or
+path; only the validated target version is read from SQLite, and the worker
+verifies artifacts against the pinned release key.
+
+The worker replaces only the control-plane artifacts:
 
 - `/usr/local/bin/r3panel`
 - `/usr/local/libexec/r3panel-helper`
@@ -1213,7 +1243,11 @@ configuration or hosted user trees/databases, and it never restarts nginx,
 php-fpm, MariaDB, cron, sshd, Dufs/files units or hosted-site units. While the
 panel control plane is stopped briefly, hosted PHP/static sites continue to be
 served; only panel-authenticated `/files/` and `/adminer/` auth checks pause
-until the new panel passes its health check.
+until the new panel passes its health check. The parent helper process stays
+active while the worker runs; helper mode skips stopping/starting the helper
+service and drains late tenant queue requests through the fixed helper `drain`
+command. The helper service sandbox allows writes only to those install,
+backup, staging and lock paths (`ReadWritePaths` in `r3panel-helper.service`).
 
 ### Sources and verification
 
@@ -1224,14 +1258,17 @@ Every release publishes `SHA256SUMS` and an Ed25519 signature
 verifies the signature before doing anything, then verifies the target
 package's SHA-256, rejects archive paths outside the expected top directory and
 rejects symlinks/special files. HTTPS is required for downloads. There is no
-checksum-only or unsigned path.
+checksum-only or unsigned path in the job flow.
+
+Direct root-only worker commands remain available for staging, offline bundles
+and rollback:
 
 ```sh
 # verify a GitHub release package and print the plan without changing anything
-sudo r3panel-update --version 0.8.0 --dry-run
+sudo r3panel-update --version 0.9.1 --dry-run
 
-# download, verify and install a GitHub release
-sudo r3panel-update --version 0.8.0
+# direct root-only GitHub update (no update_jobs row)
+sudo r3panel-update --version 0.9.1
 
 # offline/air-gapped update from a release package with sidecar SHA256SUMS/SHA256SUMS.sig
 sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz
@@ -1239,6 +1276,10 @@ sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz
 # staging/custom trust anchor (root only)
 sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz \
     --trusted-key /path/to/release-key.pub.pem
+
+# explicit rollback (restores newest or named backup)
+sudo r3panel-update --rollback
+sudo r3panel-update --rollback --backup /var/backups/r3panel/updates/<dir>
 ```
 
 `--version` uses
@@ -1247,7 +1288,10 @@ sudo r3panel-update --package ./r3panel-x86_64-unknown-linux-musl.tar.gz \
 `SHA256SUMS` and `SHA256SUMS.sig` next to the tarball, or accepts explicit
 `--checksums FILE --signature FILE`. Downgrades are refused unless
 `--allow-downgrade` is passed; reinstalling the same version is allowed.
-The staged binaries and helper must both report the requested version.
+The staged binaries and helper must both report the requested version. The
+worker is also invoked with `--helper-job ID --version V` by the helper; that
+mode records the terminal job status and cannot be used with `--package` or
+`--rollback`.
 
 Release maintainers provision the Ed25519 private key as the
 `R3PANEL_RELEASE_SIGNING_KEY` GitHub Actions repository secret (PEM text). The
@@ -1257,14 +1301,17 @@ never stored in the repository or installed on hosts.
 
 ### Transaction sequence
 
-1. The updater takes a non-blocking `flock` on
+1. The CLI records a pending update job and id-only queue marker; the queue
+   path triggers the root helper. The worker takes a non-blocking `flock` on
    `/run/lock/r3panel-update.lock`; a second invocation fails cleanly.
 2. It verifies the signed package, extracts it into a root-owned temporary
    directory, and checks both staged binary versions.
 3. It stops `r3panel-queue.path` and `r3panel-helper.timer`, stops
-   `r3panel.service` and any active `r3panel-helper.service`, and, if queue
-   requests are pending, runs the existing helper once to drain them. If the
-   queue is still pending the update aborts and restores the original units.
+   `r3panel.service`, and drains any pending tenant queue. In direct mode it
+   stops/starts `r3panel-helper.service`; in helper-job mode the parent helper
+   stays active and late queue work is drained by
+   `/usr/local/libexec/r3panel-helper --config ... drain`. If the queue is
+   still pending the update aborts and restores the original units.
 4. It creates a root-only `0700` backup at
    `/var/backups/r3panel/updates/<UTC-timestamp>-<old>-to-<new>/` containing
    `state.db` (plus WAL/SHM when present), `secrets.key`, `r3panel.conf`,
@@ -1280,15 +1327,20 @@ never stored in the repository or installed on hosts.
 7. It starts `r3panel.service` and waits for `systemctl is-active`, the
    installed version, and `GET /v1/health` over `/run/r3panel/api.sock`
    (default 30 seconds; `R3PANEL_UPDATE_HEALTH_TIMEOUT` overrides for tests or
-   slow hosts). It then starts `r3panel-helper.service` and restores whichever
-   of the queue path/timer were active before the update.
+   slow hosts). It starts `r3panel-helper.service` in direct mode (skipped in
+   helper-job mode) and restores whichever of the queue path/timer were active
+   before the update.
 8. Any failure after activation stops the new units, restores the backup
    atomically, restarts and health-checks the old release, and exits non-zero.
-   The backup is kept for inspection. The newest five backups are retained.
+   The backup is kept for inspection. In helper-job mode the worker records
+   `failed` with stage (`failed`, `rolled_back`, `rollback_failed`) and error
+   via `r3panel update record`; the parent helper exits and the next trigger
+   uses the installed helper binary. The newest five backups are retained.
 
 ### Explicit rollback
 
 ```sh
+sudo r3panel update status
 sudo r3panel-update --rollback                         # restore the newest backup
 sudo r3panel-update --rollback --backup /var/backups/r3panel/updates/<dir>
 ```
@@ -1297,14 +1349,16 @@ Rollback uses the same lock/quiesce/restore/health-check path and restores the
 old binaries, updater, WebUI, state database files, config and manifest from
 the root-only backup. It does not touch nginx, php-fpm, MariaDB, cron, sshd or
 Dufs/files units. `--purge-data` during uninstall removes
-`/var/backups/r3panel`; without it, backups are preserved.
+`/var/backups/r3panel`; without it, backups are preserved. A crashed helper
+leaving a `running` job can be marked failed by root with `r3panel update
+record <id> failed --error "reason"` before retrying.
 
 ### Scope limits
 
-`r3panel-update` is a control-plane updater, not a reinstaller. If a release
+The updater is a control-plane updater, not a reinstaller. If a release
 changes nginx directives (for example the first WebUI deployment on a host
-installed from a pre-WebUI release), systemd units, package requirements or
-host layout, run that release's `scripts/install.sh` from the release package
-during a maintenance window; it preserves recognized config keys and creates
-its own pre-upgrade config backup. After the host layout is current, routine
-releases use `r3panel-update`.
+installed from a pre-WebUI release), systemd units (including helper sandbox
+paths), package requirements or host layout, run that release's
+`scripts/install.sh` from the release package during a maintenance window; it
+preserves recognized config keys and creates its own pre-upgrade config backup.
+After the host layout is current, routine releases use `r3panel update <ver>`.

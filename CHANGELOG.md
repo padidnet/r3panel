@@ -3,6 +3,42 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.0 — 2026-12-23
+
+### Added
+
+- Unprivileged local update jobs: `r3panel update <version>` validates the
+  target, queues one pending `update_jobs` row (schema v18), writes an
+  id-only `/run/r3panel/queue/update.req` marker and returns the job. The
+  existing `r3panel-queue.path` triggers the root helper, which drains tenant
+  work, claims the pending job, drops its database handle and runs the signed
+  updater worker with fixed argv (`--helper-job <id> --version <version>`).
+  `r3panel update status [--json]` shows the latest job; the worker records
+  completion/failure, stage, error and backup through
+  `r3panel update record`.
+- `r3panel-update --helper-job <id> --version <version>` worker mode: skips
+  stopping/starting the helper service itself (the root helper stays active),
+  drains any late queue requests via the helper's fixed `drain` command, and
+  records the terminal job result. Direct `r3panel-update` remains available
+  for root-only maintenance/offline packages and explicit rollback.
+- Helper service sandbox now permits only the updater artifacts/backups/staging
+  it needs (`/usr/local/bin`, `/usr/local/libexec`, `/usr/local/sbin`,
+  `/usr/share/r3panel`, `/run/lock`, `/var/tmp`, `/var/backups/r3panel`);
+  installer creates `/var/backups/r3panel` (`0700 root:root`) and tmpfiles
+  maintains it.
+- Integration rehearsal adds an unprivileged `runuser -u r3panel -- r3panel
+  update ...` request, waits for the queue-path helper to claim it, checks
+  running status and audit transitions, and verifies the worker record/marker
+  cleanup without touching hosted-service PIDs.
+
+### Changed
+
+- Schema v18 adds `update_jobs` (one active pending/running job enforced by a
+  partial unique index) and OpenAPI `x-r3panel-schema-version` is 18.
+- Helper unit tests cover update job claim/marker cleanup/stale marker
+  handling; CLI parity tests cover update request/status/record and invalid
+  versions/arguments; parity tests assert the helper/CLI/updater wiring.
+
 ## v0.8.1 — 2026-12-23
 
 ### Changed

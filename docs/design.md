@@ -1207,9 +1207,11 @@ CDN/external assets, and UI-only APIs or a second contract layer.
 
 ## ADR-061 — Safe signed updates: control-plane only, preflighted and reversible
 
-Routine r3panel updates are performed by a dedicated root-only POSIX script
-`scripts/update.sh`, installed as `/usr/local/sbin/r3panel-update` and shipped
-in target release packages. It never reruns `scripts/install.sh`: it replaces
+Routine r3panel updates are executed by a dedicated root-only POSIX worker
+script `scripts/update.sh`, installed as `/usr/local/sbin/r3panel-update` and
+shipped in target release packages; the privileged helper invokes it for
+CLI-queued jobs (ADR-062), while direct root invocation remains for offline
+packages, dry runs and explicit rollback. It never reruns `scripts/install.sh`: it replaces
 only `/usr/local/bin/r3panel`, `/usr/local/libexec/r3panel-helper`,
 `/usr/local/sbin/r3panel-update` and `/usr/share/r3panel/web`, then runs
 `r3panel init` to apply database migrations. It never edits
@@ -1253,10 +1255,57 @@ services.
 
 This keeps the panel small and systemd-native: no update daemon, no extra
 runtime dependency (POSIX shell, util-linux `flock`, OpenSSL, curl, tar and
-systemd tools are already host prerequisites), no Python/Node/Go, and no new
-Rust code or configuration keys. Rejected: rerunning the full installer for
-routine updates (rewrites host layout and downloads upstream assets), a
-self-update endpoint in the panel (would turn an unprivileged compromise into
-root), accepting HTTPS checksums without a pinned signature, automatic
-downgrades, in-place database migration without an offline backup/preflight,
-and touching nginx/php-fpm/MariaDB/cron/sshd during panel updates.
+systemd tools are already host prerequisites), and no Python/Node/Go. Job
+state/CLI orchestration lives in schema v18/ADR-062; the worker itself adds no
+configuration keys. Rejected: rerunning the full installer for routine updates
+(rewrites host layout and downloads upstream assets), a remote/self-update
+endpoint in the panel (would turn an unprivileged compromise into root),
+accepting HTTPS checksums without a pinned signature, automatic downgrades,
+in-place database migration without an offline backup/preflight, and touching
+nginx/php-fpm/MariaDB/cron/sshd during panel updates.
+
+
+## ADR-062 — Unprivileged update jobs claimed by the privileged helper
+
+The local CLI is the routine update entry point. `r3panel update <X.Y.Z>` runs
+as the unprivileged panel state owner (the root CLI reexec drops to it like
+other local commands), validates the numeric version, inserts one `pending`
+row into schema-v18 `update_jobs`, audits `update.request`, writes an id-only
+`/run/r3panel/queue/update.req` marker and returns immediately. A partial
+unique index permits at most one pending/running job. `r3panel update status`
+shows the latest row; there is no HTTP API or WebUI update trigger, so update
+requests remain a local operator action.
+
+The existing `r3panel-queue.path` unit triggers the root helper. `reconcile`
+first drains normal tenant/rename work, then—if a non-directory marker exists—
+reads the pending job from SQLite, validates its version, atomically claims it
+(`running`, `claimed`, `started_at`), audits `update.helper.start`, removes the
+marker, drops its SQLite connection and runner, and spawns the fixed root path
+`/usr/local/sbin/r3panel-update --helper-job <id> --version <version>`. Marker
+content is never parsed as a command or URL/package path; the helper never
+trusts panel-writable files for policy, so the panel can only ask for a signed
+release checked against `/etc/r3panel/release-key.pub.pem` by the worker. The
+helper service stays alive while the child worker runs. Worker mode does not
+stop/start the helper service itself: it stops only panel/queue-path/timer
+units, drains any late tenant requests through the helper's fixed `drain`
+subcommand, performs the signed backup/preflight/activation/health transaction
+from ADR-061, and records the terminal `completed`/`failed` job status,
+stage, error and backup directory through the installed CLI `update record`
+(which removes the marker and audits `update.complete`/`update.failed`).
+Successful updates replace the helper binary atomically; the current helper
+process exits after the worker returns and the next invocation runs the new
+binary. The parent helper intentionally does not reopen the old database after
+the worker (which may have migrated or rolled back state); the update job rows
+and audit trail provide the run record instead of `helper_state`.
+
+To let the fixed-argv worker run inside the helper's existing sandbox, the
+helper unit's `ReadWritePaths` adds exactly the control-plane install/backup
+locations (`/usr/local/bin`, `/usr/local/libexec`, `/usr/local/sbin`,
+`/usr/share/r3panel`, `/var/backups/r3panel`, `/run/lock`, `/var/tmp`).
+`scripts/install.sh` creates `/var/backups/r3panel` (`0700 root:root`) and
+tmpfiles maintains it. Direct root `r3panel-update` remains for offline
+packages, dry runs and explicit rollback. Rejected: letting the root CLI
+execute the updater directly as the primary path, exposing an update endpoint
+to the network/WebUI, parsing update commands/URLs/paths from the queue
+marker, having the helper stop its own service, and keeping an old SQLite
+handle open across state replacement/rollback.

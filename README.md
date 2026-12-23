@@ -150,14 +150,26 @@ wrapper that pins the login to `<username>`.
 The nginx map generator and the static site block
 are embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file.
 
-Routine control-plane updates use the root-only `r3panel-update` tool
-(`scripts/update.sh`, installed at `/usr/local/sbin/r3panel-update`). It
-verifies a signed release checksum manifest against the pinned Ed25519 key,
-replaces only the panel/helper/updater binaries and the static WebUI, backs up
-state and binaries under `/var/backups/r3panel`, preflights migrations on a
-state copy, restarts only the r3panel control-plane units, checks
-`/v1/health`, and rolls back automatically on failure. nginx, PHP-FPM,
-MariaDB, cron, sshd, Dufs/files and hosted sites are never restarted. See
+Routine control-plane updates are requested through the local CLI:
+
+```sh
+sudo r3panel update 0.9.1     # queues an unprivileged update job
+r3panel update status         # latest job state, stage, backup and error
+```
+
+The CLI runs as the unprivileged panel state owner, records one pending
+`update_jobs` row, writes an id-only `/run/r3panel/queue/update.req` marker and
+returns. The systemd path unit starts the root `r3panel-helper`, which drains
+tenant work, atomically claims the job, closes its database handle and runs
+the fixed-argv root worker `/usr/local/sbin/r3panel-update --helper-job <id>
+--version <version>`. The worker verifies the signed release manifest against
+the pinned Ed25519 key, replaces only the panel/helper/updater binaries and
+static WebUI, backs up state and binaries under `/var/backups/r3panel`,
+preflights migrations on a state copy, restarts only the r3panel control-plane
+units, checks `/v1/health`, records the job result and rolls back automatically
+on failure. nginx, PHP-FPM, MariaDB, cron, sshd, Dufs/files and hosted sites
+are never restarted. Direct `r3panel-update` remains available for root-only
+offline packages, dry runs and explicit rollback. See
 [docs/deployment.md](docs/deployment.md#18-safe-updates).
 
 The static operator WebUI is built from `web/` with SolidJS, TypeScript and
@@ -215,6 +227,7 @@ adds package/override resource limits under systemd's standard
 `user-<uid>.slice` (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`,
 `max_processes`), cron dispatch into transient slice units, nginx HTTP rate
 shaping (`bandwidth_rate_kbps`), and persistent helper-run observability state;
+schema v18 adds local unprivileged `update_jobs` consumed by the root helper;
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

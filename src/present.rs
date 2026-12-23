@@ -306,6 +306,21 @@ pub fn rename_job(job: &store::RenameJob) -> Value {
     })
 }
 
+/// One control-plane update job.
+pub fn update_job(job: &store::UpdateJob) -> Value {
+    json!({
+        "id": job.id,
+        "target_version": job.target_version,
+        "status": job.status,
+        "stage": job.stage,
+        "backup_dir": job.backup_dir,
+        "error": job.error,
+        "requested_at": job.requested_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    })
+}
+
 /// One user SSH public key.
 pub fn user_key(key: &store::UserKey) -> Value {
     json!({

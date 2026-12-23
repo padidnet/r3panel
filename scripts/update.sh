@@ -37,6 +37,8 @@ SIGNATURE_PATH=
 TRUSTED_KEY_PATH=
 BASE_URL=
 BACKUP_INPUT=
+HELPER_JOB_ID=
+FROM_HELPER=0
 DRY_RUN=0
 ALLOW_DOWNGRADE=0
 
@@ -66,6 +68,9 @@ SWITCHED=0
 COMMITTED=0
 ROLLBACK_ACTIVE=0
 ROLLBACK_OK=0
+JOB_RECORDED=0
+JOB_ERROR=
+JOB_STAGE=failed
 
 usage() {
     cat <<'USAGE'
@@ -92,6 +97,7 @@ Options:
   --backup DIR        select a specific backup directory for --rollback
   --trusted-key FILE  override the pinned release public key (root/staging)
   --base-url URL      override the GitHub release mirror base URL (https only)
+  --helper-job ID     internal: run a queued update job claimed by the root helper
   --checksums FILE    SHA256SUMS file for a local --package
   --signature FILE    detached Ed25519 signature for the checksums file
   --help, -h          show this help
@@ -104,6 +110,7 @@ USAGE
 }
 
 fail() {
+    JOB_ERROR=$*
     echo "r3panel-update: $*" >&2
     exit 1
 }
@@ -338,6 +345,18 @@ write_meta() {
     return 0
 }
 
+record_job_result() {
+    [ -n "$HELPER_JOB_ID" ] || return 0
+    [ "$JOB_RECORDED" -eq 0 ] || return 0
+    JOB_RECORDED=1
+    if "$BIN_PATH" --config "$CONFIG_PATH" update record "$HELPER_JOB_ID" "$1" \
+        --stage "$2" --backup-dir "$3" --error "$4" --json >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "r3panel-update: warning: could not record update job $HELPER_JOB_ID result" >&2
+    return 1
+}
+
 load_environment() {
     [ "$(id -u)" -eq 0 ] || fail "run as root"
     for tool in awk curl flock grep install mktemp openssl sha256sum stat \
@@ -520,13 +539,20 @@ stop_control_plane() {
     if systemctl is-active --quiet r3panel.service; then
         fail "r3panel.service did not stop"
     fi
-    systemctl stop r3panel-helper.service >/dev/null 2>&1 || true
-    if systemctl is-active --quiet r3panel-helper.service; then
-        fail "r3panel-helper.service did not stop"
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl stop r3panel-helper.service >/dev/null 2>&1 || true
+        if systemctl is-active --quiet r3panel-helper.service; then
+            fail "r3panel-helper.service did not stop"
+        fi
     fi
     if [ "$drain" -eq 1 ] && queue_has_pending; then
-        systemctl start r3panel-helper.service >/dev/null 2>&1 \
-            || fail "pending helper queue could not be drained"
+        if [ "$FROM_HELPER" -eq 0 ]; then
+            systemctl start r3panel-helper.service >/dev/null 2>&1 \
+                || fail "pending helper queue could not be drained"
+        else
+            "$HELPER_PATH" --config "$CONFIG_PATH" drain >/dev/null 2>&1 \
+                || fail "pending helper queue could not be drained"
+        fi
         if queue_has_pending; then
             fail "helper queue is still pending; retry the update later"
         fi
@@ -540,8 +566,13 @@ create_backup() {
             fail "refusing symlinked backup path $dir"
         fi
     done
-    install -d -m 0700 -o root -g root /var/backups || fail "cannot create /var/backups"
-    install -d -m 0700 -o root -g root /var/backups/r3panel || fail "cannot create backup directory"
+    if [ ! -d /var/backups ]; then
+        install -d -m 0755 -o root -g root /var/backups || fail "cannot create /var/backups"
+    fi
+    if [ ! -d /var/backups/r3panel ]; then
+        install -d -m 0700 -o root -g root /var/backups/r3panel \
+            || fail "cannot create backup directory"
+    fi
     install -d -m 0700 -o root -g root "$BACKUP_ROOT" || fail "cannot create backup root"
     chown root:root /var/backups/r3panel "$BACKUP_ROOT" || fail "cannot set backup ownership"
     chmod 0700 /var/backups/r3panel "$BACKUP_ROOT" || fail "cannot set backup mode"
@@ -685,8 +716,11 @@ restore_backup() {
 resume_services() {
     # A failing candidate can hit StartLimitBurst; clear failed/rate-limit state
     # before starting the restored release so rollback cannot be refused.
-    systemctl reset-failed r3panel.service r3panel-helper.service \
-        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
+    systemctl reset-failed r3panel.service r3panel-queue.path r3panel-helper.timer \
+        >/dev/null 2>&1 || true
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl reset-failed r3panel-helper.service >/dev/null 2>&1 || true
+    fi
     systemctl start r3panel.service >/dev/null 2>&1 || true
     if [ "$QUEUE_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-queue.path >/dev/null 2>&1 || true
@@ -694,7 +728,9 @@ resume_services() {
     if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-helper.timer >/dev/null 2>&1 || true
     fi
-    systemctl start r3panel-helper.service >/dev/null 2>&1 || true
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl start r3panel-helper.service >/dev/null 2>&1 || true
+    fi
 }
 
 verify_panel_health() {
@@ -722,19 +758,25 @@ perform_rollback() {
     ROLLBACK_ACTIVE=1
     ROLLBACK_OK=0
     stage "activation failed; rolling back to r3panel $OLD_VERSION"
-    systemctl stop r3panel-queue.path r3panel-helper.timer r3panel.service r3panel-helper.service \
+    systemctl stop r3panel-queue.path r3panel-helper.timer r3panel.service \
         >/dev/null 2>&1 || true
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl stop r3panel-helper.service >/dev/null 2>&1 || true
+    fi
     if restore_backup; then
         SWITCHED=0
         resume_services
         if verify_panel_health "$OLD_VERSION"; then
             echo "r3panel-update: rolled back to r3panel $OLD_VERSION; backup retained at $BACKUP_DIR" >&2
             ROLLBACK_OK=1
+            JOB_STAGE=rolled_back
         else
             echo "r3panel-update: CRITICAL restore finished but old panel health check failed; backup at $BACKUP_DIR" >&2
+            JOB_STAGE=rollback_failed
         fi
     else
         echo "r3panel-update: CRITICAL rollback failed; backup at $BACKUP_DIR" >&2
+        JOB_STAGE=rollback_failed
     fi
     ROLLBACK_ACTIVE=0
 }
@@ -777,6 +819,12 @@ on_exit() {
                 echo "r3panel-update: CRITICAL old panel did not recover after abort; check systemctl status r3panel.service" >&2
                 rc=1
             fi
+        fi
+        if [ -n "$HELPER_JOB_ID" ]; then
+            if [ -z "$JOB_ERROR" ]; then
+                JOB_ERROR="update failed (exit $rc)"
+            fi
+            record_job_result failed "$JOB_STAGE" "${BACKUP_DIR:-}" "$JOB_ERROR" || true
         fi
     fi
     if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
@@ -865,7 +913,9 @@ main_update() {
         r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
     systemctl start r3panel.service || fail "could not start r3panel.service"
     verify_panel_health "$NEW_VERSION" || fail "new r3panel panel failed its health check"
-    systemctl start r3panel-helper.service || fail "r3panel-helper failed after update"
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl start r3panel-helper.service || fail "r3panel-helper failed after update"
+    fi
     if [ "$QUEUE_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-queue.path || fail "could not start r3panel-queue.path"
         systemctl is-active --quiet r3panel-queue.path || fail "r3panel-queue.path is not active"
@@ -879,6 +929,9 @@ main_update() {
     META_STATUS=installed
     write_meta || true
     prune_backups || true
+    if [ "$FROM_HELPER" -eq 1 ]; then
+        record_job_result completed completed "$BACKUP_DIR" "" || true
+    fi
     echo "r3panel updated: $OLD_VERSION -> $NEW_VERSION"
     echo "  backup: $BACKUP_DIR"
     echo "  health: ok (/v1/health); hosted services were not restarted"
@@ -942,6 +995,11 @@ while [ "$#" -gt 0 ]; do
             BACKUP_INPUT=$2
             shift
             ;;
+        --helper-job)
+            [ "$#" -ge 2 ] || fail "--helper-job needs a job id"
+            HELPER_JOB_ID=$2
+            shift
+            ;;
         --dry-run) DRY_RUN=1 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
         --rollback) MODE_ROLLBACK=1 ;;
@@ -957,9 +1015,14 @@ esac
 [ "$HEALTH_TIMEOUT" -ge 1 ] && [ "$HEALTH_TIMEOUT" -le 600 ] \
     || fail "R3PANEL_UPDATE_HEALTH_TIMEOUT must be between 1 and 600"
 
+if [ -n "$HELPER_JOB_ID" ]; then
+    case "$HELPER_JOB_ID" in
+        *[!0-9]*|0|'') fail "--helper-job id must be a positive integer" ;;
+    esac
+fi
 if [ "$MODE_ROLLBACK" -eq 1 ]; then
-    [ -z "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ] \
-        || fail "--rollback cannot be combined with --version/--package"
+    [ -z "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ] && [ -z "$HELPER_JOB_ID" ] \
+        || fail "--rollback cannot be combined with --version/--package/--helper-job"
     [ "$DRY_RUN" -eq 0 ] || fail "--dry-run is only supported for updates"
     if [ -n "$CHECKSUMS_PATH" ] || [ -n "$SIGNATURE_PATH" ] || [ -n "$TRUSTED_KEY_PATH" ] || [ -n "$BASE_URL" ]; then
         fail "package/source options cannot be combined with --rollback"
@@ -973,6 +1036,11 @@ else
     if [ -z "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ]; then
         usage >&2
         fail "specify --version X.Y.Z, --package FILE or --rollback"
+    fi
+    if [ -n "$HELPER_JOB_ID" ]; then
+        [ -n "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ] \
+            || fail "--helper-job requires --version and cannot use --package"
+        FROM_HELPER=1
     fi
     if [ -n "$TARGET_VERSION" ]; then
         TARGET_VERSION=${TARGET_VERSION#v}

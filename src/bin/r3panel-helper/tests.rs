@@ -1571,3 +1571,38 @@ fn bandwidth_tally_prunes_usage_older_than_retention() {
     assert_eq!(fixture.store.bandwidth_summary("2025-12").unwrap().0, 20);
     assert_eq!(fixture.store.bandwidth_summary("2026-01").unwrap().0, 30);
 }
+
+#[test]
+fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
+    let mut fixture = fixture("update-claim");
+    let job = fixture.store.add_update_job("0.9.1", 30).unwrap();
+    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    assert!(queue::update_requested(&fixture.config.run_dir).unwrap());
+    let claimed = claim_update_job(&fixture.config, &mut fixture.store)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.id, job.id);
+    assert_eq!(claimed.status, "running");
+    assert_eq!(claimed.target_version, "0.9.1");
+    assert!(!queue::update_requested(&fixture.config.run_dir).unwrap());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "update.helper.start"));
+
+    // A stale marker for a running job is cleared without claiming it again.
+    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    assert!(claim_update_job(&fixture.config, &mut fixture.store)
+        .unwrap()
+        .is_none());
+    assert!(!queue::update_requested(&fixture.config.run_dir).unwrap());
+
+    fixture
+        .store
+        .finish_update_job(job.id, "failed", "rolled_back", "", "boom", 40)
+        .unwrap();
+    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    assert!(claim_update_job(&fixture.config, &mut fixture.store)
+        .unwrap()
+        .is_none());
+    assert!(!queue::update_requested(&fixture.config.run_dir).unwrap());
+}

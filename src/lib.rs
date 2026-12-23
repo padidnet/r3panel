@@ -50,6 +50,7 @@ pub mod token;
 pub mod tokens;
 pub mod tui;
 pub mod txt;
+pub mod update_job;
 
 #[cfg(test)]
 mod parity;

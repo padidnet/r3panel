@@ -559,7 +559,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(17));
+    assert_eq!(status["schema_version"], json!(18));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture
@@ -568,6 +568,57 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     fixture.json(&["jobs", "--json"], None);
     let openapi: Value = serde_json::from_str(&fixture.ok(&["openapi"], None)).unwrap();
     assert_eq!(openapi["openapi"], json!("3.0.3"));
+
+    // Unprivileged update jobs are queued for the root helper.
+    let update = fixture.json(&["update", "0.9.0", "--json"], None);
+    assert_eq!(update["target_version"], json!("0.9.0"));
+    assert_eq!(update["status"], json!("pending"));
+    let update_id = update["id"].as_i64().unwrap().to_string();
+    assert!(fixture.root.join("run/queue/update.req").exists());
+    fixture.rejects(&["update", "0.9.1", "--json"], None);
+    let update_status = fixture.json(&["update", "status", "--json"], None);
+    assert_eq!(
+        update_status["id"],
+        json!(update_id.parse::<i64>().unwrap())
+    );
+    let failed = fixture.json(
+        &[
+            "update",
+            "record",
+            &update_id,
+            "failed",
+            "--stage",
+            "rolled_back",
+            "--backup-dir",
+            "/var/backups/r3panel/updates/test",
+            "--error",
+            "activation failed",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(failed["status"], json!("failed"));
+    assert_eq!(failed["stage"], json!("rolled_back"));
+    assert_eq!(failed["error"], json!("activation failed"));
+    assert!(!fixture.root.join("run/queue/update.req").exists());
+    let next_update = fixture.json(&["update", "0.9.1", "--json"], None);
+    let next_id = next_update["id"].as_i64().unwrap().to_string();
+    let completed = fixture.json(
+        &[
+            "update",
+            "record",
+            &next_id,
+            "completed",
+            "--stage",
+            "completed",
+            "--backup-dir",
+            "/var/backups/r3panel/updates/ok",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(completed["status"], json!("completed"));
+    fixture.json(&["update", "status", "--json"], None);
 
     // Unknown options must be rejected by option-parsing surfaces.
     for args in [
@@ -607,6 +658,31 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         vec!["audit", "not-a-limit"],
         vec!["metrics", "--unknown-option"],
         vec!["jobs", "--unknown-option"],
+        vec!["update", "v0.9.1", "--json"],
+        vec!["update", "0.9.1", "extra"],
+        vec!["update", "0.9.1", "--unknown-option"],
+        vec!["update", "status", "extra"],
+        vec!["update", "status", "--unknown-option"],
+        vec!["update", "record", "abc", "completed"],
+        vec!["update", "record", "1", "pending"],
+        vec![
+            "update",
+            "record",
+            "1",
+            "completed",
+            "--backup-dir",
+            "relative",
+        ],
+        vec!["update", "record", "1", "completed", "--unknown-option"],
+        vec![
+            "update",
+            "record",
+            "1",
+            "completed",
+            "--stage",
+            "x",
+            "extra",
+        ],
         // Read/list commands reject unexpected suffixes and options.
         vec!["user", "list", "extra"],
         vec!["user", "list", "--unknown-option"],

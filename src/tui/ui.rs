@@ -1068,7 +1068,7 @@ mod tests {
         Data {
             status: Status {
                 version: "0.2.0".to_string(),
-                schema_version: 17,
+                schema_version: 18,
                 state_dir: "/var/lib/r3panel".to_string(),
                 user_root: "/home".to_string(),
                 run_dir: "/run/r3panel".to_string(),
@@ -1330,7 +1330,7 @@ mod tests {
         let state = TuiState::new(sample_data());
         let screen = draw(&state);
         assert!(screen.contains("r3panel 0.2.0"));
-        assert!(screen.contains("schema v17"));
+        assert!(screen.contains("schema v18"));
         assert!(screen.contains("1:Dashboard"));
         assert!(screen.contains("9:Jobs"));
         assert!(screen.contains("2 total / 1 running / 1 stopped"));

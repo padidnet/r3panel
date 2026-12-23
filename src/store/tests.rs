@@ -33,8 +33,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 17);
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.schema_version().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 18);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +71,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -642,7 +642,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -676,7 +676,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -766,7 +766,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -835,7 +835,7 @@ fn api_tokens_store_hashes_scopes_expiry_and_cascade() {
 }
 
 #[test]
-fn v16_database_migrates_to_v17_with_resource_limits_and_helper_state() {
+fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
     let path = temp_db("migrate-v16");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -847,7 +847,7 @@ fn v16_database_migrates_to_v17_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 17);
+    assert_eq!(store.migrate().unwrap(), 18);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -893,13 +893,73 @@ fn v16_database_migrates_to_v17_with_resource_limits_and_helper_state() {
 }
 
 #[test]
+fn v17_database_migrates_to_v18_with_update_jobs() {
+    let path = temp_db("migrate-v17");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 18);
+    assert!(store.latest_update_job().unwrap().is_none());
+    let job = store.add_update_job("0.9.0", 10).unwrap();
+    assert_eq!(job.status, "pending");
+    assert_eq!(job.target_version, "0.9.0");
+}
+
+#[test]
+fn update_jobs_allow_one_active_and_finish_once() {
+    let mut store = open("update-jobs");
+    let job = store.add_update_job("0.9.1", 10).unwrap();
+    assert_eq!(job.status, "pending");
+    assert!(matches!(
+        store.add_update_job("0.9.2", 11),
+        Err(StoreError::UpdateJobActive)
+    ));
+    assert_eq!(store.latest_update_job().unwrap().unwrap().id, job.id);
+    assert!(store.claim_update_job(job.id, 12).unwrap());
+    assert!(!store.claim_update_job(job.id, 13).unwrap());
+    let running = store.update_job(job.id).unwrap().unwrap();
+    assert_eq!(running.status, "running");
+    assert_eq!(running.stage, "claimed");
+    assert_eq!(running.started_at, Some(12));
+    assert!(matches!(
+        store.add_update_job("0.9.2", 13),
+        Err(StoreError::UpdateJobActive)
+    ));
+    assert!(store
+        .finish_update_job(
+            job.id,
+            "completed",
+            "completed",
+            "/var/backups/r3panel/updates/test",
+            "",
+            14
+        )
+        .unwrap());
+    assert!(!store
+        .finish_update_job(job.id, "failed", "late", "", "late", 15)
+        .unwrap());
+    let done = store.update_job(job.id).unwrap().unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!(done.finished_at, Some(14));
+    let next = store.add_update_job("0.9.3", 16).unwrap();
+    assert_eq!(next.status, "pending");
+}
+
+#[test]
 fn snapshot_copies_state_to_a_new_file() {
     let mut store = open("snapshot");
     add(&mut store, "shop", 30_000);
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 17);
+    assert_eq!(copy.schema_version().unwrap(), 18);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

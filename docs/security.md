@@ -43,7 +43,8 @@ SFTP client → sshd → user uid (chroot root, start directory /id)
 WebDAV/browser/automation → nginx auth_request (cookie/Basic/scoped token) → files.sock → user Dufs
 browser → nginx :8443 static UI (/usr/share/r3panel/web) and same-origin /v1/ → unix socket → r3panel (cookie + CSRF or scoped token)
 automation → nginx /v1/ → unix socket → r3panel (Bearer/Basic scoped API token)
-release assets → r3panel-update (root) → pinned Ed25519 key verifies SHA256SUMS → staged binaries/web → state backup/preflight → r3panel/helper/web activation
+CLI/panel state → update_jobs + id-only queue marker → r3panel-queue.path → r3panel-helper (root) claims job → fixed worker r3panel-update
+release assets → r3panel-update (root worker) → pinned Ed25519 key verifies SHA256SUMS → staged binaries/web → state backup/preflight → r3panel/helper/web activation → update_jobs result
 ```
 
 The panel has **no TCP listener** and no outbound network:
@@ -137,7 +138,8 @@ Residual risks, accepted for now:
 | `systemd-socket-proxyd` (files) | user uid | socket-activated bridge from root:`r3panel-web` `files.sock` to private `dufs/dufs.sock` |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
-| **r3panel-update** | root | root-only offline updater: `flock`, pinned Ed25519 signature + SHA-256 verification, staged extraction, root-only backups, fixed install paths, control-plane unit stop/start only, preflight + health check + rollback; not reachable from the panel or network |
+| **r3panel-helper update job** | root | claims a validated pending job from SQLite after the id-only queue marker; fixed worker path/argv, no marker commands/URLs/paths, one active job, closes DB before worker, does not stop itself; helper sandbox writes only fixed control-plane/backup/staging paths |
+| **r3panel-update** | root | root-only worker: `flock`, pinned Ed25519 signature + SHA-256 verification, staged extraction, root-only backups, fixed install paths, control-plane unit stop/start only, preflight + health check + rollback; invoked by helper job or root maintenance, never network/panel input |
 | GitHub release signing key | offline/CI secret | Ed25519 private key exists only as the repository secret; public key pinned in `scripts/release-key.pub.pem`; release workflow fails closed if missing/mismatched |
 
 The panel cannot author a php-fpm pool (a root master would trust it), cannot
@@ -260,16 +262,24 @@ that user's database. That is the isolation boundary.
     with `timeout(1)`/`ulimit -v`/log redirection; disabled jobs are skipped,
     legacy per-user crontabs are cleared, and stop/delete/rename update or
     remove generated schedule state. Uninstall removes the include.
-23. Control-plane updates run as root through `r3panel-update` under an
-    exclusive `flock`; release artifacts are accepted only after an Ed25519
-    signature over `SHA256SUMS` verifies against the pinned root-owned key and
-    the target tarball matches its SHA-256, with unsafe archive paths/symlinks
-    and version downgrades rejected. The updater replaces only panel/helper/
-    updater binaries and static WebUI, takes a root-only backup and preflights
-    migrations against a state copy before live changes, health-checks the new
-    panel and automatically restores state/binaries on failure. It never
-    edits operator config/nginx/units and never restarts nginx, php-fpm,
-    MariaDB, cron, sshd, Dufs/files or hosted-site units.
+23. Update jobs are local unprivileged intent only: `r3panel update <X.Y.Z>`
+    runs as the panel state owner, validates the version, inserts one
+    `update_jobs` row (schema v18), audits and writes an id-only
+    `/run/r3panel/queue/update.req` marker; no HTTP/WebUI update endpoint
+    exists. The root helper validates the stored version, atomically claims
+    one pending job, removes the marker, drops its database handle and runs
+    the fixed worker path/argv under an exclusive `flock`; it never parses
+    commands, URLs or paths from the marker. Release artifacts are accepted
+    only after an Ed25519 signature over `SHA256SUMS` verifies against the
+    pinned root-owned key and the target tarball matches its SHA-256, with
+    unsafe archive paths/symlinks and downgrades rejected. The worker replaces
+    only panel/helper/updater binaries and static WebUI, takes a root-only
+    backup, preflights migrations against a state copy, health-checks the new
+    panel, records the job result and automatically restores state/binaries on
+    failure. It never edits operator config/nginx/units and never restarts
+    nginx, php-fpm, MariaDB, cron, sshd, Dufs/files or hosted-site units; the
+    helper sandbox permits writes only to fixed control-plane, backup, lock
+    and staging paths.
 
 ## Risk register
 
@@ -294,6 +304,9 @@ that user's database. That is the isolation boundary.
 | Malicious or unsigned release artifact | critical | HTTPS plus pinned Ed25519 signature over `SHA256SUMS`; SHA-256 package check; archive path/symlink rejection; staged version check; downgrade refusal |
 | Failed update or migration breaks panel/state | high | control-plane-only stop, root-only offline backup of state/binaries/config, migration preflight on state copy, health check, automatic atomic rollback and explicit `--rollback` |
 | Update disrupts hosted sites | high | updater has no commands for nginx/php-fpm/MariaDB/cron/sshd/Dufs/hosted units; queue drained before snapshot; integration asserts hosted service PIDs and site response are unchanged across update/rollback |
+| Compromised panel requests updates | high (bounded) | local CLI only (no network/API endpoint); job stores only validated version; helper/worker verify pinned Ed25519 signature and SHA-256, reject downgrades/unsafe archives, enforce one active job and flock; cannot get arbitrary code/path/URL execution |
+| Marker/queue spoofing | medium | marker carries no commands; helper reads version/state from validated SQLite row, removes marker, treats directory/symlink safely, and the signed worker revalidates target version/package |
+| Update job race/crash | medium | one active job via unique partial index; atomic claim; flock; helper drops DB before worker; worker state snapshot/backup/rollback; stale `running` job can be explicitly recorded failed; parent helper exits after worker |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
 | Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files, PAM SSH/SFTP sessions and transient cron units, HTTP `limit_rate` shaping; PHP-FPM shared-master isolation remains external/future work |

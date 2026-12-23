@@ -24,6 +24,8 @@ use crate::hosting;
 
 /// Request file suffix.
 const SUFFIX: &str = ".req";
+/// Update job marker file name (content is the numeric update job id).
+pub const UPDATE_REQUEST: &str = "update.req";
 /// Maximum accepted request file size.
 const MAX_REQUEST_BYTES: u64 = 64;
 /// Queue directory mode.
@@ -34,16 +36,20 @@ pub fn dir(run_dir: &Path) -> PathBuf {
     run_dir.join("queue")
 }
 
+fn ensure_queue_dir(queue: &Path) -> io::Result<()> {
+    match fs::create_dir(queue) {
+        Ok(()) => fs::set_permissions(queue, fs::Permissions::from_mode(QUEUE_MODE)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Enqueue a tenant id, replacing any existing request for it.
 pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
     hosting::validate_id(id)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "tenant id"))?;
     let queue = dir(run_dir);
-    match fs::create_dir(&queue) {
-        Ok(()) => fs::set_permissions(&queue, fs::Permissions::from_mode(QUEUE_MODE))?,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
+    ensure_queue_dir(&queue)?;
 
     let target = queue.join(format!("{id}{SUFFIX}"));
     let nonce = SystemTime::now()
@@ -63,6 +69,58 @@ pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
     }
     fs::rename(&temp, &target)?;
     Ok(target)
+}
+
+/// Request one helper update job by id (content is metadata; helper reads the
+/// target version and state from SQLite).
+pub fn request_update(run_dir: &Path, job_id: i64) -> io::Result<PathBuf> {
+    if job_id <= 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "update job id"));
+    }
+    let queue = dir(run_dir);
+    ensure_queue_dir(&queue)?;
+    let target = queue.join(UPDATE_REQUEST);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = queue.join(format!(".update.{nonce}.tmp"));
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        writeln!(file, "{job_id}")?;
+        file.sync_all()?;
+    }
+    fs::rename(&temp, &target)?;
+    Ok(target)
+}
+
+/// Whether the update marker exists (regular file or unexpected entry); the
+/// helper only reads job state from SQLite and never follows the marker.
+pub fn update_requested(run_dir: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(dir(run_dir).join(UPDATE_REQUEST)) {
+        Ok(metadata) => Ok(!metadata.file_type().is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Remove the update marker, ignoring a missing entry or a caller-created dir.
+pub fn remove_update_request(run_dir: &Path) -> io::Result<()> {
+    let path = dir(run_dir).join(UPDATE_REQUEST);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(_) => match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Parse a request file name, returning a validated tenant id.
@@ -196,6 +254,41 @@ mod tests {
         ] {
             assert_eq!(request_id(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn update_request_marker_is_separate_from_tenant_queue() {
+        let run = temp("update-marker");
+        enqueue(&run, 30000).unwrap();
+        assert!(!update_requested(&run).unwrap());
+        request_update(&run, 7).unwrap();
+        assert!(update_requested(&run).unwrap());
+        assert_eq!(pending(&run).unwrap(), vec![30000]);
+        assert_eq!(
+            fs::read_to_string(dir(&run).join(UPDATE_REQUEST)).unwrap(),
+            "7\n"
+        );
+        remove_update_request(&run).unwrap();
+        assert!(!update_requested(&run).unwrap());
+        remove_update_request(&run).unwrap();
+    }
+
+    #[test]
+    fn update_marker_rejects_symlinks_and_directories() {
+        let run = temp("update-marker-invalid");
+        let queue = dir(&run);
+        fs::create_dir_all(&queue).unwrap();
+        let target = queue.join("target");
+        fs::write(&target, b"x").unwrap();
+        std::os::unix::fs::symlink(&target, queue.join(UPDATE_REQUEST)).unwrap();
+        assert!(update_requested(&run).unwrap());
+        remove_update_request(&run).unwrap();
+        assert!(!queue.join(UPDATE_REQUEST).exists());
+        assert!(target.exists());
+        fs::create_dir(queue.join(UPDATE_REQUEST)).unwrap();
+        assert!(!update_requested(&run).unwrap());
+        remove_update_request(&run).unwrap();
+        assert!(queue.join(UPDATE_REQUEST).is_dir());
     }
 
     #[test]

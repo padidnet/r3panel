@@ -1218,12 +1218,17 @@ fn update_script_is_wired_for_signed_safe_updates() {
     let update = include_str!("../scripts/update.sh");
     let uninstall = include_str!("../scripts/uninstall.sh");
     let key = include_str!("../scripts/release-key.pub.pem");
+    let helper = include_str!("bin/r3panel-helper/main.rs");
+    let cli_update = include_str!("bin/r3panel/update.rs");
     for needle in [
         "\"$SCRIPT_DIR/release-key.pub.pem\"",
         "/usr/local/sbin/r3panel-update",
         "/etc/r3panel/release-key.pub.pem",
         "data_dir|/var/backups/r3panel",
         "record file /etc/r3panel/release-key.pub.pem",
+        "ensure_dir /var/backups/r3panel 0700 root:root dir",
+        "d /var/backups/r3panel 0700 root root -",
+        "/run/lock /var/lib/r3panel /var/lib/r3panel-verified /var/log /var/spool/cron/crontabs /var/tmp /var/backups/r3panel /usr/local/bin /usr/local/libexec /usr/local/sbin /usr/share/r3panel",
     ] {
         assert!(
             install.contains(needle),
@@ -1244,11 +1249,40 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "restore_backup",
         "refusing downgrade",
         "--rollback",
+        "--helper-job",
+        "FROM_HELPER=1",
+        "record_job_result",
+        "update record",
+        "\"$HELPER_PATH\" --config \"$CONFIG_PATH\" drain",
         "pending helper queue could not be drained",
     ] {
         assert!(
             update.contains(needle),
             "safe updater marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "claim_update_job",
+        "update.helper.start",
+        "UPDATE_BIN",
+        "/usr/local/sbin/r3panel-update",
+        "\"drain\" => reconcile",
+        "record_update_failure",
+    ] {
+        assert!(
+            helper.contains(needle),
+            "helper update job marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "control::request_update",
+        "control::record_update_result",
+        "present::update_job",
+        "update status",
+    ] {
+        assert!(
+            cli_update.contains(needle),
+            "CLI update marker missing: {needle}"
         );
     }
     for forbidden in [

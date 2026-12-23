@@ -30,15 +30,20 @@ use safe_fs::Dir;
 
 use r3panel::{
     auth, config, cron, databases, domains, hosting, keys, map, names, os_password, packages, plan,
-    queue, quota, secrets, store, txt,
+    queue, quota, secrets, store, txt, update_job,
 };
+
+const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
+const R3PANEL_BIN: &str = "/usr/local/bin/r3panel";
 
 const USAGE: &str = "\
 r3panel-helper <command>
 
 Commands:
   boot        recreate per-user runtime directories/readiness before nginx/fpm
-  reconcile   converge users named in the queue, then purge expired ones
+  reconcile   converge users named in the queue, run a pending update job,
+              then purge expired ones
+  drain       converge the user queue once without update handling
   purge       remove users whose retention period expired
   version     print the version
 
@@ -98,9 +103,26 @@ fn run(args: Vec<String>) -> Result<(), String> {
     );
 
     let started_at = now();
+    if command == "reconcile" {
+        let result = reconcile(&config, &mut store, &mut runner);
+        if result.is_ok() {
+            if let Some(job) = claim_update_job(&config, &mut store)? {
+                drop(store);
+                drop(runner);
+                return run_update_job(&config_path, &job);
+            }
+        }
+        let finished_at = now();
+        let ok = result.is_ok();
+        let error = result.as_ref().err().cloned().unwrap_or_default();
+        if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
+            eprintln!("r3panel-helper: failed to record helper state: {record_error}");
+        }
+        return result;
+    }
     let result = match command.as_str() {
         "boot" => boot(&config, &store, &mut runner),
-        "reconcile" => reconcile(&config, &mut store, &mut runner),
+        "drain" => reconcile(&config, &mut store, &mut runner),
         "purge" => purge(&config, &mut store, &mut runner),
         other => Err(format!("unknown command `{other}`")),
     };
@@ -111,6 +133,93 @@ fn run(args: Vec<String>) -> Result<(), String> {
         eprintln!("r3panel-helper: failed to record helper state: {record_error}");
     }
     result
+}
+
+/// Claim the pending update job named by the queue marker. The marker has no
+/// command payload; target version and state come from SQLite.
+fn claim_update_job(
+    config: &config::Config,
+    store: &mut store::Store,
+) -> Result<Option<store::UpdateJob>, String> {
+    if !queue::update_requested(&config.run_dir).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let Some(job) = store
+        .active_update_job()
+        .map_err(|error| error.to_string())?
+    else {
+        let _ = queue::remove_update_request(&config.run_dir);
+        return Ok(None);
+    };
+    if job.status != "pending" {
+        let _ = queue::remove_update_request(&config.run_dir);
+        return Ok(None);
+    }
+    let version = update_job::validate_version(&job.target_version)?;
+    let started = now();
+    if !store
+        .claim_update_job(job.id, started)
+        .map_err(|error| error.to_string())?
+    {
+        let _ = queue::remove_update_request(&config.run_dir);
+        return Ok(None);
+    }
+    if let Err(error) = store.audit(
+        None,
+        None,
+        "update.helper.start",
+        &format!("job {} version {version}", job.id),
+        started,
+    ) {
+        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
+        let _ = store.finish_update_job(job.id, "failed", "claim_failed", "", &detail, started);
+        let _ = queue::remove_update_request(&config.run_dir);
+        return Err(detail);
+    }
+    queue::remove_update_request(&config.run_dir).map_err(|error| error.to_string())?;
+    store
+        .update_job(job.id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("claimed update job {} disappeared", job.id))
+        .map(Some)
+}
+
+fn run_update_job(config_path: &Path, job: &store::UpdateJob) -> Result<(), String> {
+    let status = Command::new(UPDATE_BIN)
+        .arg("--helper-job")
+        .arg(job.id.to_string())
+        .arg("--version")
+        .arg(&job.target_version)
+        .status();
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("update job {} exited with {status}", job.id)),
+        Err(error) => {
+            let detail = format!("could not launch updater: {error}");
+            record_update_failure(config_path, job.id, &detail);
+            Err(format!("update job {}: {detail}", job.id))
+        }
+    }
+}
+
+fn record_update_failure(config_path: &Path, job_id: i64, error: &str) {
+    let detail = update_job::single_line(error, update_job::MAX_ERROR_LEN);
+    let _ = Command::new(R3PANEL_BIN)
+        .arg("--config")
+        .arg(config_path)
+        .args([
+            "update",
+            "record",
+            &job_id.to_string(),
+            "failed",
+            "--stage",
+            "failed",
+            "--backup-dir",
+            "",
+            "--error",
+            &detail,
+        ])
+        .status();
 }
 
 /// Execute privileged commands. `mock` records commands instead of running
