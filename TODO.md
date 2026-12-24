@@ -354,3 +354,15 @@ each item is a concrete change, not a framework.
   `revoke`; allowed db/table/schema/SQL/import/export/row operations remain.
 - [x] Added parity markers, integration 403/200 checks and deployment/security
   docs; CSS hiding remains UI polish while wrapper+MariaDB grants enforce.
+- [x] Committed as `330565a` (plus CI rerun commit `ef88415` after an unrelated
+  runner apt hang); CI `51645015020` passed including integration. Released
+  `v0.9.12` with signed artifacts verified.
+- [x] Installed the updated root-owned `/usr/share/r3panel/index.php` wrapper
+  on `botsaz-pizza` (backup
+  `/root/r3panel-adminer-wrapper.before-action-guard`) and updated via
+  `r3panel update 0.9.12`: job id 12 completed, backup
+  `/var/backups/r3panel/updates/20261224T184113Z-0.9.11-to-0.9.12`, config
+  unchanged, hosted PIDs unchanged, health ok, ACME timer active. Live checks:
+  blocked GET routes and POST actions return `403` with the wrapper message,
+  while database/alter/create-table/SQL/select pages return `200` with a
+  logged-in Adminer session; temporary session/probe table cleaned up.
