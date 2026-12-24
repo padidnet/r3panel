@@ -166,7 +166,7 @@ Each user's MariaDB account is named `<username>` and authenticated by
 | User app connects over `localhost` | authenticated by uid, no secret |
 | User app tries another user's database | `GRANT` denies it |
 | User tries `CREATE DATABASE` via Adminer/SQL | denied: no global `CREATE` privilege and Adminer create route returns `403` |
-| User creates/alters/drops/truncates tables | allowed: explicit database-scoped grant includes `DROP`; table actions are not panel-managed |
+| User creates/alters/drops/truncates tables | allowed: database-scoped grant includes `DROP` (MariaDB may display it as `ALL PRIVILEGES ON <db>.*`, never `ON *.*`); table actions are not panel-managed |
 | User tries database deletion via Adminer UI | denied: wrapper blocks database-list `drop` POST and database route; panel/helper deletes as root |
 | User issues direct SQL `DROP DATABASE` on own database | possible because MariaDB `DROP` is database-scoped; Adminer wrapper/panel lifecycle are the database create/delete boundary |
 | A different Unix user tries the account | `unix_socket` rejects the uid |

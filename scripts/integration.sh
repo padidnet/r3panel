@@ -244,8 +244,12 @@ if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER"
 fi
 log "tenant database grants allow table DDL and deny database creation"
 GRANTS="$("$MYSQL_BIN" --protocol=socket -uroot -N -e "SHOW GRANTS FOR '$SHOP_USER'@'localhost'")"
-printf '%s\n' "$GRANTS" | grep -q 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP'
-! printf '%s\n' "$GRANTS" | grep -q 'ALL PRIVILEGES'
+# MariaDB may render the full database-scoped list as ALL PRIVILEGES ON
+# `shop_shopdb`.*; there must be no global (ON *.*) privilege or grant option.
+printf '%s\n' "$GRANTS" | grep -Eq 'ON `shop_shopdb`\.\* TO'
+GLOBAL_GRANTS="$(printf '%s\n' "$GRANTS" | grep -E 'ON \*\.\* TO' | grep -v '^GRANT USAGE ON \*\.\* TO' || true)"
+test -z "$GLOBAL_GRANTS"
+! printf '%s\n' "$GRANTS" | grep -q 'WITH GRANT OPTION'
 runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \
     "CREATE TABLE privilege_probe (id INT PRIMARY KEY, label VARCHAR(20)); INSERT INTO privilege_probe VALUES (1, 'ok'); ALTER TABLE privilege_probe ADD COLUMN note VARCHAR(20); ALTER TABLE privilege_probe DROP COLUMN note; TRUNCATE TABLE privilege_probe;"
 if runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \

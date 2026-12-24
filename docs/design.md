@@ -415,7 +415,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER,
 ```
 
 The explicit list is scoped to one database and includes `DROP` so tenants can
-create, alter, truncate and drop their own tables. MariaDB still denies
+create, alter, truncate and drop their own tables (MariaDB may render the full
+database-scoped list as `ALL PRIVILEGES ON <db>.*`, never `ON *.*`). MariaDB still denies
 `CREATE DATABASE` because no global `CREATE` privilege exists; database
 creation and deletion are blocked in the Adminer wrapper/UI and each database
 is created/deleted by the helper under the panel lifecycle and audit log. The
