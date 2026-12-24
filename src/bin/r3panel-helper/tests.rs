@@ -1616,8 +1616,8 @@ fn orphaned_update_failure_records_only_active_jobs() {
         .claim_update_job(job.id, 51)
         .unwrap()
         .is_some());
-    record_orphaned_update_failure(&fixture.config, job.id, "worker_failed", "boom\nline").unwrap();
-    let stored = fixture.store.update_job(job.id).unwrap().unwrap();
+    record_orphaned_update_failure(&fixture.config, &job, "worker_failed", "boom\nline").unwrap();
+    let stored = fixture.store.latest_update_job().unwrap().unwrap();
     assert_eq!(stored.status, "failed");
     assert_eq!(stored.stage, "worker_failed");
     assert_eq!(stored.error, "boom line");
@@ -1632,8 +1632,8 @@ fn orphaned_update_failure_records_only_active_jobs() {
         .finish_update_job(next.id, "completed", "completed", "/tmp/backup", "", 61)
         .unwrap()
         .is_some());
-    record_orphaned_update_failure(&fixture.config, next.id, "worker_failed", "late").unwrap();
-    let completed = fixture.store.update_job(next.id).unwrap().unwrap();
+    record_orphaned_update_failure(&fixture.config, &next, "worker_failed", "late").unwrap();
+    let completed = fixture.store.latest_update_job().unwrap().unwrap();
     assert_eq!(completed.status, "completed");
     assert_eq!(completed.error, "");
 }

@@ -29,6 +29,12 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   request/claim cleanup errors are propagated (or recorded in the audit detail)
   instead of discarded; `queue::request_update` returns `()`; updater
   transaction steps are split into smaller single-purpose functions.
+- Updater source is split into `scripts/update-lib.sh` helpers and a small
+  `scripts/update.sh` CLI entry point; install/release builds bundle them into
+  the single deployed `/usr/local/sbin/r3panel-update` to keep self-updates
+  layout-compatible.
+- Shared `control::fail_update_job` now handles control request/helper claim
+  failure cleanup consistently; removed the unused `Store::update_job` lookup.
 
 ## v0.9.0 — 2026-12-23
 

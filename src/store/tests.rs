@@ -927,7 +927,7 @@ fn update_jobs_allow_one_active_and_finish_once() {
     assert_eq!(running.status, "running");
     assert_eq!(running.stage, "claimed");
     assert_eq!(running.started_at, Some(12));
-    assert_eq!(store.update_job(job.id).unwrap().unwrap(), running);
+    assert_eq!(store.latest_update_job().unwrap().unwrap(), running);
     assert!(matches!(
         store.add_update_job("0.9.2", 13),
         Err(StoreError::UpdateJobActive)
@@ -947,7 +947,7 @@ fn update_jobs_allow_one_active_and_finish_once() {
         .finish_update_job(job.id, "failed", "late", "", "late", 15)
         .unwrap()
         .is_none());
-    let done = store.update_job(job.id).unwrap().unwrap();
+    let done = store.latest_update_job().unwrap().unwrap();
     assert_eq!(done.status, "completed");
     assert_eq!(done.finished_at, Some(14));
     let next = store.add_update_job("0.9.3", 16).unwrap();

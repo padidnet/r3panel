@@ -1209,6 +1209,11 @@ r3panel update status           # latest job: status, stage, backup, error
 r3panel update status --json
 ```
 
+The updater source keeps shared transaction helpers in
+`scripts/update-lib.sh` and a small CLI entry point in `scripts/update.sh`;
+installer/release builds concatenate both into the single standalone
+`/usr/local/sbin/r3panel-update` so self-updates stay layout-compatible.
+
 `r3panel update` runs as the unprivileged `r3panel` state owner (root CLI
 invocations drop privileges like other local commands). It validates `X.Y.Z`,
 inserts one pending `update_jobs` row (schema v18; partial unique index allows

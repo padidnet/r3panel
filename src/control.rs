@@ -1568,36 +1568,78 @@ pub fn revoke_api_token(
     Ok(())
 }
 
+/// Mark an update job failed, audit it, and optionally remove its trigger
+/// marker. Returns whether an active row was changed and any cleanup failures.
+#[allow(clippy::too_many_arguments)]
+pub fn fail_update_job(
+    store: &mut store::Store,
+    config: &config::Config,
+    job: &store::UpdateJob,
+    stage: &str,
+    detail: &str,
+    now: i64,
+    require_active: bool,
+    remove_marker: bool,
+) -> Result<bool, String> {
+    let detail = update_job::single_line(detail, update_job::MAX_ERROR_LEN);
+    let mut problems = Vec::new();
+    let finished = match store.finish_update_job(job.id, "failed", stage, "", &detail, now) {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            if require_active {
+                problems.push(format!("job {} was no longer active", job.id));
+            }
+            false
+        }
+        Err(error) => {
+            problems.push(format!("marking failed: {error}"));
+            false
+        }
+    };
+    if require_active || finished {
+        let audit_detail = update_job::single_line(
+            &format!(
+                "job {} version {} {stage} error {detail}",
+                job.id, job.target_version
+            ),
+            update_job::MAX_ERROR_LEN,
+        );
+        if let Err(error) = audit_global(store, None, "update.failed", &audit_detail, now) {
+            problems.push(format!("auditing failure: {error}"));
+        }
+    }
+    if remove_marker {
+        if let Err(error) = queue::remove_update_request(&config.run_dir) {
+            problems.push(format!("removing update marker: {error}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(finished)
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
 fn abort_update_request(
     store: &mut store::Store,
     config: &config::Config,
     job: &store::UpdateJob,
-    version: &str,
     stage: &str,
     cause: ControlError,
     now: i64,
 ) -> ControlError {
-    let mut problems = Vec::new();
-    let detail = update_job::single_line(&cause.to_string(), update_job::MAX_ERROR_LEN);
-    match store.finish_update_job(job.id, "failed", stage, "", &detail, now) {
-        Ok(Some(_)) => {}
-        Ok(None) => problems.push(format!("job {} was no longer active", job.id)),
-        Err(error) => problems.push(format!("marking failed: {error}")),
-    }
-    let audit_detail = update_job::single_line(
-        &format!("job {} version {version} {stage} error {detail}", job.id),
-        update_job::MAX_ERROR_LEN,
-    );
-    if let Err(error) = audit_global(store, None, "update.failed", &audit_detail, now) {
-        problems.push(format!("auditing failure: {error}"));
-    }
-    if let Err(error) = queue::remove_update_request(&config.run_dir) {
-        problems.push(format!("removing update marker: {error}"));
-    }
-    if problems.is_empty() {
-        cause
-    } else {
-        ControlError::UpdateInvalid(format!("{cause}; cleanup: {}", problems.join("; ")))
+    match fail_update_job(
+        store,
+        config,
+        job,
+        stage,
+        &cause.to_string(),
+        now,
+        true,
+        true,
+    ) {
+        Ok(_) => cause,
+        Err(cleanup) => ControlError::UpdateInvalid(format!("{cause}; cleanup: {cleanup}")),
     }
 }
 
@@ -1630,7 +1672,6 @@ pub fn request_update(
             store,
             config,
             &job,
-            &version,
             "audit_failed",
             error,
             now,
@@ -1641,7 +1682,6 @@ pub fn request_update(
             store,
             config,
             &job,
-            &version,
             "queue_failed",
             error.into(),
             now,

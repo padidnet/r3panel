@@ -29,8 +29,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    auth, config, cron, databases, domains, hosting, keys, map, names, os_password, packages, plan,
-    queue, quota, secrets, store, txt, update_job,
+    auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
+    packages, plan, queue, quota, secrets, store, txt, update_job,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -169,19 +169,19 @@ fn claim_update_job(
         started,
     ) {
         let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
-        let mut problems = Vec::new();
-        match store.finish_update_job(job.id, "failed", "claim_failed", "", &detail, started) {
-            Ok(Some(_)) => {}
-            Ok(None) => problems.push(format!("job {} was no longer active", job.id)),
-            Err(cleanup_error) => problems.push(format!("marking failed: {cleanup_error}")),
-        }
-        if let Err(cleanup_error) = queue::remove_update_request(&config.run_dir) {
-            problems.push(format!("removing update marker: {cleanup_error}"));
-        }
-        if !problems.is_empty() {
-            return Err(format!("{detail}; cleanup: {}", problems.join("; ")));
-        }
-        return Err(detail);
+        return match control::fail_update_job(
+            store,
+            config,
+            &job,
+            "claim_failed",
+            &detail,
+            started,
+            true,
+            true,
+        ) {
+            Ok(_) => Err(detail),
+            Err(cleanup) => Err(format!("{detail}; cleanup: {cleanup}")),
+        };
     }
     queue::remove_update_request(&config.run_dir)
         .map_err(|error| format!("remove update marker: {error}"))?;
@@ -199,12 +199,12 @@ fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(),
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
             let detail = format!("update worker exited with {status}");
-            record_orphaned_update_failure(config, job.id, "worker_failed", &detail)?;
+            record_orphaned_update_failure(config, job, "worker_failed", &detail)?;
             Err(format!("update job {}: {detail}", job.id))
         }
         Err(error) => {
             let detail = format!("could not launch updater: {error}");
-            record_orphaned_update_failure(config, job.id, "spawn_failed", &detail)?;
+            record_orphaned_update_failure(config, job, "spawn_failed", &detail)?;
             Err(format!("update job {}: {detail}", job.id))
         }
     }
@@ -215,36 +215,16 @@ fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(),
 /// have migrated or restored the state database.
 fn record_orphaned_update_failure(
     config: &config::Config,
-    job_id: i64,
+    job: &store::UpdateJob,
     stage: &str,
     error: &str,
 ) -> Result<(), String> {
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)
         .map_err(|error| format!("reopen state to record update failure: {error}"))?;
-    let detail = update_job::single_line(error, update_job::MAX_ERROR_LEN);
-    let recorded_at = now();
-    let Some(job) = store
-        .finish_update_job(job_id, "failed", stage, "", &detail, recorded_at)
-        .map_err(|error| format!("record update failure: {error}"))?
-    else {
-        return Ok(());
-    };
-    store
-        .audit(
-            None,
-            None,
-            "update.failed",
-            &update_job::single_line(
-                &format!(
-                    "job {} version {} status failed {stage} error {detail}",
-                    job.id, job.target_version
-                ),
-                update_job::MAX_ERROR_LEN,
-            ),
-            recorded_at,
-        )
-        .map_err(|error| format!("audit update failure: {error}"))
+    control::fail_update_job(&mut store, config, job, stage, error, now(), false, false)
+        .map(|_| ())
+        .map_err(|error| format!("record update failure: {error}"))
 }
 
 /// Execute privileged commands. `mock` records commands instead of running

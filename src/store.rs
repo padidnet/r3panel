@@ -1651,20 +1651,6 @@ impl Store {
         })
     }
 
-    /// Look up one update job.
-    pub fn update_job(&self, id: i64) -> Result<Option<UpdateJob>, StoreError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id, target_version, status, stage, backup_dir, error,
-                        requested_at, started_at, finished_at
-                   FROM update_jobs WHERE id = ?1",
-                params![id],
-                row_to_update_job,
-            )
-            .optional()?)
-    }
-
     /// Latest update job, if any.
     pub fn latest_update_job(&self) -> Result<Option<UpdateJob>, StoreError> {
         Ok(self
