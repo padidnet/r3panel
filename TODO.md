@@ -233,3 +233,20 @@ each item is a concrete change, not a framework.
 - [x] Wired the theme into `scripts/install.sh`, release packages, docs,
       parity assertions and integration checks (authenticated CSS 200 matching
       the source, unauthenticated 401, dark stylesheet suppressed).
+- [x] Committed as `b354f47`; local `scripts/ci.sh`, web checks and GitHub CI
+      `51618526782` passed (`web`, `check`, `deps`, `integration`). Released
+      `v0.9.7`; verified signed `SHA256SUMS.sig` with the pinned key and the
+      target package containing `scripts/adminer.css`.
+- [x] Installed `/usr/share/r3panel/adminer.css` root-owned `0644` on
+      `botsaz-pizza` (recorded in the install manifest) and updated via
+      `r3panel update 0.9.7`: job id 7 went `pending` → `running` →
+      `completed`; versions/helper now `0.9.7`, `/v1/health` ok, config hash
+      unchanged, ACME renewal timer active, hosted PIDs unchanged
+      (`nginx=679937`, `php8.2-fpm=657`, `mariadb=797`, `cron=642`, `ssh=751`),
+      backup retained at
+      `/var/backups/r3panel/updates/20261224T155611Z-0.9.6-to-0.9.7`.
+- [x] Live verification with a temporary session (removed afterward): Adminer
+      emits `default.css` plus `adminer.css?v=...` (no bundled dark
+      stylesheet), authenticated theme CSS returns 200 with matching hash and
+      `root:root 0644`, and unauthenticated `/adminer/<user>/adminer.css` and
+      `/adminer/<user>/` return 401.
