@@ -438,3 +438,10 @@ each item is a concrete change, not a framework.
 - [x] Added self-hosted inline SVG mask icons for Adminer navigation, SQL/
       import/export, table/login lists, header db/language controls and logout.
 - [x] Added parity markers; version bumped to 0.9.16.
+- [x] CI run `51661063498` passed on main `c6044c0`; release workflow
+      `51661462993` published signed **v0.9.16**. Installed root-owned
+      `adminer.css` `0644` (`0bed8d75…`) and ran `r3panel update 0.9.16` on
+      `botsaz-pizza` (job 16 completed, backup
+      `/var/backups/r3panel/updates/20261224T203008Z-0.9.15-to-0.9.16`).
+      Verified health ok, config hash and PIDs unchanged, ACME active, and
+      served Adminer theme hash/markers match the new top-header icon layout.
