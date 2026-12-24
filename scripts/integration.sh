@@ -112,6 +112,7 @@ sshd -t
 nginx -t
 
 log "static WebUI serving and security headers"
+wait_for "panel API ready" sh -c 'curl -sS --unix-socket /run/r3panel/api.sock http://localhost/v1/health >/dev/null 2>&1'
 curl -sS -H "Host: $PANEL_HOST" https://127.0.0.1:8443/v1/branding >/tmp/branding.json
 jq -e '.title == "r3panel" and .description == "rock-style control panel" and (.logo | startswith("data:image/svg+xml,"))' /tmp/branding.json >/dev/null
 curl -sS -D /tmp/ui.headers -o /tmp/ui.html -H "Host: $PANEL_HOST" https://127.0.0.1:8443/
