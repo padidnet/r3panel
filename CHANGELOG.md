@@ -3,6 +3,27 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## Unreleased
+
+### Added
+
+- ACME HTTP-01 readiness for trusted IP certificates: `r3panel-site.conf`
+  serves `/.well-known/acme-challenge/` from root-owned
+  `/var/lib/r3panel-acme-www` before host-map routing (so nginx/hosted sites
+  stay up), tmpfiles/installer maintain root-owned ACME state/webroot dirs, and
+  `/usr/local/sbin/r3panel-acme-deploy` validates and installs renewed
+  certificate/key pairs atomically with nginx test/reload and rollback.
+  Documentation adds a pinned lego v5.10.3 Let's Encrypt IP-certificate recipe
+  and systemd renewal timer (no ACME client is bundled in the panel/helper).
+
+### Fixed
+
+- Dufs Strata theme hides upload/new file/new folder/edit/rename/delete controls
+  when Dufs runs without `--auth` (r3panel's nginx `auth_request` model). The
+  installer now patches the pinned v1.0.0 bundle with exact-match verification
+  so write controls follow `allow_upload`/`allow_delete` and hides the unusable
+  Dufs sign-in button; integration checks assert the patched UI.
+
 ## v0.9.3 — 2026-12-24
 
 ### Added

@@ -263,6 +263,12 @@ record_line "data_dir|/var/backups/r3panel"
 ensure_dir /var/lib/r3panel-verified 0700 root:root dir
 chown root:root /var/lib/r3panel-verified
 record_line "data_dir|/var/lib/r3panel-verified"
+ensure_dir /var/lib/r3panel-acme 0700 root:root dir
+chown root:root /var/lib/r3panel-acme
+record_line "data_dir|/var/lib/r3panel-acme"
+ensure_dir /var/lib/r3panel-acme-www 0755 root:root dir
+chown root:root /var/lib/r3panel-acme-www
+record_line "data_dir|/var/lib/r3panel-acme-www"
 ensure_dir /run/r3panel 0751 r3panel:r3panel-web dir
 ensure_dir /run/r3panel/queue 0700 r3panel:r3panel-web dir
 if [ ! -d /usr/local/libexec ]; then
@@ -288,6 +294,9 @@ install -m 0755 "$BIN_DIR/r3panel-helper" /usr/local/libexec/r3panel-helper
 record file /usr/local/libexec/r3panel-helper
 install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/sbin/r3panel-update
 record file /usr/local/sbin/r3panel-update
+[ -f "$SCRIPT_DIR/acme-deploy.sh" ] || fail "ACME deploy hook $SCRIPT_DIR/acme-deploy.sh is missing"
+install -m 0755 "$SCRIPT_DIR/acme-deploy.sh" /usr/local/sbin/r3panel-acme-deploy
+record file /usr/local/sbin/r3panel-acme-deploy
 install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 record file /etc/r3panel/release-key.pub.pem
 
@@ -348,6 +357,32 @@ if [ "$INSTALL_THEME" -eq 1 ]; then
     unzip -q "$DL_TMP/dufs-strata.zip" -d "$DL_TMP/theme"
     [ -f "$DL_TMP/theme/strata/index.html" ] && [ ! -L "$DL_TMP/theme/strata/index.html" ] || fail "theme archive missing regular index.html"
     [ -f "$DL_TMP/theme/strata/config.json" ] && [ ! -L "$DL_TMP/theme/strata/config.json" ] || fail "theme archive missing regular config.json"
+    # Strata 1.0.0 only enables write controls when Dufs returns an auth user,
+    # but r3panel runs Dufs without --auth behind nginx auth_request. Follow
+    # Dufs's allow_upload/allow_delete flags and hide the unusable sign-in UI.
+    awk \
+        -v old1='let re=!!p.user,ie=re&&p.allow_upload,ae=re&&p.allow_delete' \
+        -v new1='let re=!!p.user,ie=p.allow_upload,ae=p.allow_delete' \
+        -v old2='):(0,H.jsxs)(`button`,{onClick:s,className:N(P.outline,P.icon,`sm:w-auto sm:px-3`),"aria-label":`sign in`,children:[(0,H.jsx)(wr,{className:`w-3.5 h-3.5`}),(0,H.jsx)(`span`,{className:`max-sm:hidden`,children:`sign in`})]})' \
+        -v new2='):null' '
+        {
+            line = $0
+            pos = index(line, old1)
+            if (pos > 0) {
+                line = substr(line, 1, pos - 1) new1 substr(line, pos + length(old1))
+                n1++
+            }
+            pos = index(line, old2)
+            if (pos > 0) {
+                line = substr(line, 1, pos - 1) new2 substr(line, pos + length(old2))
+                n2++
+            }
+            print line
+        }
+        END { if (n1 != 1 || n2 != 1) exit 1 }
+    ' "$DL_TMP/theme/strata/index.html" > "$DL_TMP/theme/strata/index.patched.html" \
+        || fail "Dufs theme patch failed (unexpected strata v${THEME_VERSION} bundle)"
+    mv "$DL_TMP/theme/strata/index.patched.html" "$DL_TMP/theme/strata/index.html"
     ensure_dir /usr/share/r3panel/dufs-assets 0755 root:root dir
     ensure_dir /usr/share/r3panel/dufs-assets/strata 0755 root:root dir
     for asset in index.html config.json; do
@@ -497,6 +532,14 @@ server {
     index index.php index.html;
     client_max_body_size 64m;
     disable_symlinks on;
+
+    # ACME HTTP-01 challenges are served before host-map routing so an IP or
+    # not-yet-routed hostname can be validated without touching hosted sites.
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/r3panel-acme-www;
+        default_type text/plain;
+        try_files $uri =404;
+    }
 
     include /etc/nginx/r3panel/locations.conf;
 }
@@ -697,6 +740,8 @@ write_file /etc/tmpfiles.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
 d /run/r3panel       0751 r3panel r3panel-web -
 d /run/r3panel/queue 0700 r3panel r3panel-web -
 d /var/lib/r3panel-verified 0700 root root -
+d /var/lib/r3panel-acme 0700 root root -
+d /var/lib/r3panel-acme-www 0755 root root -
 d /var/backups/r3panel 0700 root root -
 __R3PANEL_EOF__
 write_file /etc/ssh/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'

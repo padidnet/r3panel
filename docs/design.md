@@ -983,8 +983,12 @@ Like Adminer, Dufs is an external root-owned dependency. `scripts/install.sh` pi
 Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release tarball,
 verifies both tarball and extracted binary SHA-256, and installs it
 root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
-or a local cache/mirror; runtime services remain local. Rejected: vendoring the
-binary in Git (large opaque blob), unpinned latest download (supply-chain drift).
+or a local cache/mirror; runtime services remain local. The optional pinned
+Strata theme is patched at install time (with exact-match verification) so its
+write UI follows Dufs `allow_upload`/`allow_delete` flags when Dufs runs
+without `--auth` behind nginx, and its unusable Dufs sign-in button is hidden.
+Rejected: vendoring the binary in Git (large opaque blob), unpinned latest
+download (supply-chain drift), and enabling Dufs `--auth` just for theme UI.
 
 ## ADR-051 — Boot convergence, per-domain PHP, bounded cron, integration CI
 

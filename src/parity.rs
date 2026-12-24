@@ -1205,6 +1205,11 @@ fn web_build_is_wired_into_the_static_installer() {
         "Cache-Control \"no-store\"",
         "public, max-age=31536000, immutable",
         "try_files $uri $uri/ /index.html;",
+        "location ^~ /.well-known/acme-challenge/",
+        "root /var/lib/r3panel-acme-www;",
+        "r3panel-acme-deploy",
+        "ie=p.allow_upload,ae=p.allow_delete",
+        "\"aria-label\":`sign in`",
     ] {
         assert!(
             install.contains(needle),
@@ -1313,6 +1318,7 @@ fn release_workflow_signs_release_checksums_with_pinned_key() {
     let release = include_str!("../.github/workflows/release.yml");
     for needle in [
         "scripts/update.sh",
+        "scripts/acme-deploy.sh",
         "scripts/release-key.pub.pem",
         "SHA256SUMS.sig",
         "secrets.R3PANEL_RELEASE_SIGNING_KEY",

@@ -176,7 +176,8 @@ The installer writes:
 - `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
   `files.conf`, and the initial `generated/tenants.map` (which maps
   `$r3panel_bw_limit` to each user's over-limit marker and `$r3panel_rate` to
-  the per-host response rate cap).
+  the per-host response rate cap). `site.conf` also serves the ACME HTTP-01
+  webroot at `/.well-known/acme-challenge/` before host-map routing.
 - systemd units in `/etc/systemd/system/`: `r3panel.service`,
   `r3panel-helper.service`, `r3panel-helper-boot.service`,
   `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
@@ -341,27 +342,107 @@ de-route a host.
 
 ## 7. TLS (optional, operator-managed)
 
-r3panel does not issue, store or renew certificates. nginx terminates TLS with
-files supplied by the operator or a companion ACME component. The map and
-readiness files are unchanged, so routing and exact-over-wildcard precedence
-are identical over HTTPS.
+r3panel does not issue, store or renew certificates in its Rust core. nginx
+terminates TLS with files supplied by the operator or an operator-run ACME
+component. The map and readiness files are unchanged, so routing and
+exact-over-wildcard precedence are identical over HTTPS.
 
 The installer's zero-dependency default is a self-signed certificate covering
 the configured hostname, loopback and the host's non-loopback interface
 addresses, so an IP-only panel URL at least matches a SAN. It is still
 self-signed and browsers will warn until you trust it or supply a publicly
-trusted certificate. ACME is deliberately not bundled by default: it requires
-an external ACME client/account, a public challenge path on port 80 or 443, and
-automatic renewal/reload. Publicly trusted **IP address** certificates are
-available from Let's Encrypt since 2026, but only with the `shortlived` profile
-(about 160 hours), an ACME client that supports IP identifiers (Certbot 5.4+
-`--ip-address` with `--preferred-profile shortlived`), and a reachable
-HTTP-01/TLS-ALPN challenge. Do not use a standalone challenge server on a
-hosting node because it would stop nginx and hosted sites; use a webroot or
-TLS-ALPN challenge and a deploy hook that validates and installs the cert/key
-under `/etc/r3panel/tls/` and reloads nginx. Until then, supply an
-operator-issued certificate with `scripts/install.sh --cert FILE --key FILE` or
-edit the nginx `ssl_certificate` paths.
+trusted certificate.
+
+### Automated Let's Encrypt IP certificate (lego recipe)
+
+Publicly trusted **IP address** certificates are available from Let's Encrypt
+since 2026, but only with the `shortlived` profile (about 160 hours), an ACME
+client that supports IP identifiers, and a reachable HTTP-01/TLS-ALPN
+challenge. The installer makes the host ready without stopping nginx or hosted
+sites:
+
+- `r3panel-site.conf` (`:80`) serves `/.well-known/acme-challenge/` from the
+  root-owned `/var/lib/r3panel-acme-www` webroot before host-map routing, so an
+  IP or not-yet-routed hostname can be validated. The directory is maintained
+  by tmpfiles.
+- `/usr/local/sbin/r3panel-acme-deploy` is installed from
+  `scripts/acme-deploy.sh`. It validates the certificate/key pair, atomically
+  installs them as `/etc/r3panel/tls/panel.crt` and `panel.key`, runs
+  `nginx -t`, reloads nginx gracefully, and restores the previous pair on
+  failure.
+- `/var/lib/r3panel-acme` (`0700 root:root`) is the ACME account/certificate
+  state directory.
+
+The recipe uses the single-binary [lego](https://github.com/go-acme/lego)
+client. Pinned release `v5.10.3`: Linux x86_64 tarball SHA-256
+`7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24`;
+Linux arm64 tarball SHA-256
+`0332bfe7917da3799c1d0e0cba9e4720bdcb757cd7bd2d25495580079be42999`.
+Install `lego` root-owned at `/usr/local/bin/lego` (the release tarball contains
+one static `lego` binary), then issue the IP certificate:
+
+```sh
+IP=85.17.118.197   # replace with this host's public IP
+lego run --server letsencrypt --accept-tos \
+  --domains "$IP" --profile shortlived \
+  --http --http.webroot /var/lib/r3panel-acme-www \
+  --path /var/lib/r3panel-acme \
+  --deploy-hook /usr/local/sbin/r3panel-acme-deploy \
+  --force-cert-domains
+```
+
+Keep it renewed with a root-owned oneshot service and timer (for example every
+6 hours; the certificate lives about 160 hours and lego renews around half its
+lifetime):
+
+```ini
+# /etc/systemd/system/r3panel-acme-renew.service
+[Unit]
+Description=r3panel Let's Encrypt IP certificate renewal
+Wants=network-online.target
+After=network-online.target nginx.service
+ConditionPathExists=/usr/local/bin/lego
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lego run --server letsencrypt --accept-tos \
+  --domains 85.17.118.197 --profile shortlived \
+  --http --http.webroot /var/lib/r3panel-acme-www \
+  --path /var/lib/r3panel-acme \
+  --deploy-hook /usr/local/sbin/r3panel-acme-deploy \
+  --force-cert-domains
+TimeoutStartSec=5min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ReadWritePaths=/etc/r3panel/tls /var/lib/r3panel-acme /var/lib/r3panel-acme-www
+
+# /etc/systemd/system/r3panel-acme-renew.timer
+[Unit]
+Description=Renew r3panel Let's Encrypt IP certificate
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+Persistent=true
+Unit=r3panel-acme-renew.service
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl daemon-reload && systemctl enable --now
+r3panel-acme-renew.timer`. Do not run lego in standalone mode on a hosting node
+(that takes port 80 from nginx); HTTP-01 webroot keeps hosted sites serving.
+No email address is required for the lego account (`noemail@example.com` is
+used); Let's Encrypt expiry notices are therefore disabled, which is fine with
+automated renewal. Re-run the issuance command with `--server
+letsencrypt-staging` first if changing the setup.
+
+To use any other publicly trusted certificate, supply it at install time with
+`scripts/install.sh --cert FILE --key FILE` or install a fullchain certificate
+and matching key at `/etc/r3panel/tls/panel.crt` and `panel.key` (`0644`/`0600`
+root:root), run `nginx -t`, and reload nginx.
 
 ### Coverage
 
@@ -908,8 +989,14 @@ upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
 `scripts/install.sh` downloads the pinned Dufs strata theme (v1.0.0, SHA-256 verified)
 and installs it root-owned under `/usr/share/r3panel/dufs-assets/strata`,
 setting `R3PANEL_DUFS_ASSETS` in `/etc/r3panel/files.env` (pass `--no-theme` to
-skip). Dufs serves every file in the assets directory without authentication,
-so keep only reviewed theme files there.
+skip). Strata 1.0.0 shows upload/new-file/new-folder/edit/rename/delete controls
+only when Dufs reports an authenticated Dufs user, but r3panel deliberately runs
+Dufs without `--auth` behind nginx `auth_request`. The installer therefore
+applies two verified replacements to the pinned theme bundle: write controls
+follow Dufs's `allow_upload`/`allow_delete` flags instead of requiring a Dufs
+login, and the unusable Dufs sign-in button is hidden. Dufs serves every file in
+the assets directory without authentication, so keep only reviewed theme files
+there.
 
 ## 13. Databases
 

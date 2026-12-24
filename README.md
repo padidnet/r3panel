@@ -20,7 +20,9 @@ Privileged work is a separate `r3panel-helper` binary started by systemd, never
 called by the server. HTTP, host routing, static files and FastCGI are delegated to
 [nginx][nginx]; sandboxing and scheduling to systemd; isolation between users
 to the kernel (uid, permissions, sockets, database grants). TLS is optional and
-operator-managed, not part of the core.
+operator-managed, not part of the core; the installer includes a root-owned
+ACME HTTP-01 challenge path and deploy hook for an external client such as lego
+(see `docs/deployment.md` for the Let's Encrypt IP certificate recipe).
 
 [nginx]: https://nginx.org
 

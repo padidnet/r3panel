@@ -125,6 +125,14 @@ curl -sS -D /tmp/ui-deep.headers -o /dev/null -H "Host: $PANEL_HOST" https://127
 grep -qi '^content-type: text/html' /tmp/ui-deep.headers
 grep -qi '^cache-control: no-store' /tmp/ui-deep.headers
 
+log "ACME HTTP-01 challenge path bypasses host-map routing"
+grep -q 'location \^~ /\.well-known/acme-challenge/' /etc/nginx/r3panel/site.conf
+install -d -m 0755 /var/lib/r3panel-acme-www/.well-known/acme-challenge
+printf 'acme-probe-ok\n' > /var/lib/r3panel-acme-www/.well-known/acme-challenge/r3panel-probe
+chmod 0644 /var/lib/r3panel-acme-www/.well-known/acme-challenge/r3panel-probe
+test "$(curl -sS -H "Host: $PANEL_HOST" http://127.0.0.1/.well-known/acme-challenge/r3panel-probe)" = "acme-probe-ok"
+rm -f /var/lib/r3panel-acme-www/.well-known/acme-challenge/r3panel-probe
+
 wait_active() { systemctl is-active --quiet "$1"; }
 
 log "bootstrap root user and create hosting user via CLI"
@@ -257,6 +265,9 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
     -D /tmp/files-ui.headers -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
     "https://127.0.0.1:8443/files/$SHOP_USER/"
 grep -q '<script' /tmp/files.html
+grep -q 'ie=p.allow_upload,ae=p.allow_delete' /tmp/files.html
+! grep -q 'ie=re&&p.allow_upload' /tmp/files.html
+! grep -q 'aria-label:`sign in`' /tmp/files.html
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/files-ui.headers
 
 log "scoped API tokens for JSON and Dufs/WebDAV automation"
@@ -726,8 +737,8 @@ FAKEHELPER
     chmod 0755 "$build_dir/$UPDATE_TOP/r3panel" "$build_dir/$UPDATE_TOP/r3panel-helper"
     cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
     cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
-        "$REPO/scripts/uninstall.sh" "$REPO/scripts/release-key.pub.pem" \
-        "$build_dir/$UPDATE_TOP/scripts/"
+        "$REPO/scripts/uninstall.sh" "$REPO/scripts/acme-deploy.sh" \
+        "$REPO/scripts/release-key.pub.pem" "$build_dir/$UPDATE_TOP/scripts/"
     (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
     (cd "$build_dir" && sha256sum "$UPDATE_PKG_NAME" > SHA256SUMS)
     openssl pkeyutl -sign -inkey "$UPDATE_TEST/test-key.pem" -rawin \
@@ -941,6 +952,7 @@ fi
 cat /tmp/uninstall.log
 test ! -e /usr/local/bin/r3panel
 test ! -e /usr/local/libexec/r3panel-helper
+test ! -e /usr/local/sbin/r3panel-acme-deploy
 test ! -e /etc/r3panel/r3panel.conf
 test ! -e /etc/r3panel/install-manifest
 test ! -e /etc/systemd/system/r3panel.service

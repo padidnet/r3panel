@@ -57,10 +57,12 @@ session cookie is `__Host-r3panel` with `Secure`, `HttpOnly` and
 TLS is outside the core. If the operator enables it, certificates and the `:443`
 include are operator-owned files; the panel neither reads nor writes them. The
 installer's self-signed default includes the hostname, loopback and local
-interface IP SANs; ACME issuance is not bundled by default because it adds an
-external client/account and challenge/renewal path (IP certificates from Let's
-Encrypt require the ~160-hour `shortlived` profile and a reachable HTTP-01 or
-TLS-ALPN challenge).
+interface IP SANs. For a publicly trusted IP certificate the installer ships a
+root-owned HTTP-01 challenge location (`/var/lib/r3panel-acme-www`, served
+before host routing) and a validating deploy hook
+(`/usr/local/sbin/r3panel-acme-deploy`); the operator runs the ACME client
+(lego recipe in `docs/deployment.md`) and renewal timer. No ACME client or
+long-lived CA key is part of the Rust panel or its privileged helper.
 
 ## Routing policy boundary
 
@@ -334,8 +336,10 @@ that user's database. That is the isolation boundary.
 
 ## Deliberate omissions
 
-- **No certificate management.** No ACME, no zone model, no automatic HTTPS. TLS
-  is an operator-supplied include, as in established panels.
+- **No built-in certificate management.** No ACME client, certificate store, CA
+  or zone model in the core. TLS is operator-managed; the installer only ships
+  the HTTP-01 challenge route and a root-owned deploy hook for an external
+  client such as lego.
 - **No general secret store or KMS.** Database access is by uid by default;
   application secrets live in user files. Only opt-in per-database password
   users are encrypted at rest with the local `secrets.key` (ADR-046); there is
