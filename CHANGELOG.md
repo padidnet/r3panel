@@ -3,6 +3,20 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.16 — 2026-12-24
+
+### Changed
+
+- Reworked the Adminer theme layout into an r3panel-style app shell using CSS
+  only over stock upstream Adminer: sticky top header (brand, database selector,
+  SQL/Import/Export navigation, horizontal table strip, compact language
+  selector and user/logout capsule), centered max-width 1400px content canvas,
+  card-style main forms and a responsive wrapping header instead of the dark
+  left sidebar.
+- Added self-hosted inline SVG mask icons to Adminer header controls,
+  navigation links, content action links, table/login lists and logout/user
+  capsule, with light/dark theme-aware icons and no external assets.
+
 ## v0.9.15 — 2026-12-24
 
 ### Fixed

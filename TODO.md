@@ -428,3 +428,13 @@ each item is a concrete change, not a framework.
       Verified health ok, config hash and hosted PIDs unchanged, ACME timer
       active, new WebUI assets served, and live Adminer create-table page
       includes the hint/validation script with InnoDB selected by default.
+
+
+## Done — v0.9.16 Adminer theme layout and icons
+
+- [x] Restyled stock Adminer via CSS into an r3panel-like top-header shell:
+      sticky header, centered 1400px content, card-style main forms, horizontal
+      table strip, compact language/db controls and user/logout capsule.
+- [x] Added self-hosted inline SVG mask icons for Adminer navigation, SQL/
+      import/export, table/login lists, header db/language controls and logout.
+- [x] Added parity markers; version bumped to 0.9.16.

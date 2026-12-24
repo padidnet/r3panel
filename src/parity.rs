@@ -1253,6 +1253,9 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "filter: none",
         ".r3-create-hint",
         ".r3-create-error",
+        "#foot.foot",
+        "r3-icon-user",
+        "mask-image: var(--r3-icon",
     ] {
         assert!(
             css.contains(selector),

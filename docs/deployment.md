@@ -876,8 +876,13 @@ stock upstream Adminer. nginx serves it only through the auth-gated
 `/adminer/<username>/adminer.css` location, and the stylesheet mirrors the
 WebUI palette and logo with no external assets or third-party theme dependency.
 It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
-loads its bundled dark stylesheet first, then this root-owned override) and
-hides panel-managed or unavailable controls (database creation/deletion
+loads its bundled dark stylesheet first, then this root-owned override), moves
+Adminer's sidebar into an r3panel-style sticky top header (brand, database
+selector, SQL/Import/Export navigation, horizontal table strip, language and
+user/logout capsule), centers content in the same max-width 1400px canvas as the
+WebUI, and adds self-hosted inline SVG mask icons to header controls, navigation
+and table/action links. It also hides panel-managed or unavailable controls
+(database creation/deletion
 controls, server privileges/process/variables/status/user links and
 kill/grant/revoke actions). Table creation, alteration, move, truncate and drop
 controls remain visible. The root-owned wrapper additionally blocks database
