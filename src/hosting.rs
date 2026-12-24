@@ -100,7 +100,10 @@ impl fmt::Display for HostingError {
             Self::Php(v) => write!(f, "unsupported PHP version `{v}`"),
             Self::State(v) => write!(f, "unknown state `{v}`"),
             Self::Role(v) => write!(f, "role `{v}` must be root or user"),
-            Self::Reserved(v) => write!(f, "username `{v}` is reserved"),
+            Self::Reserved(v) => write!(
+                f,
+                "username `{v}` is reserved; choose a non-system name (use --role root for an administrator)"
+            ),
             Self::DisplayName => write!(f, "display name must be at most 64 printable characters"),
         }
     }

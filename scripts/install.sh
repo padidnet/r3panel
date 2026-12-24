@@ -553,6 +553,7 @@ proxy_set_header Connection "";
 proxy_connect_timeout 2s;
 proxy_read_timeout 15s;
 client_max_body_size 64k;
+include /etc/nginx/r3panel/security-headers.conf;
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/adminer.conf 0644 root:root <<'__R3PANEL_EOF__'
 # Adminer route for the dedicated panel HTTPS server.
@@ -642,7 +643,9 @@ location ~ "^/files/(?<r3panel_files_user>[a-z][a-z0-9_]{1,31})(/.*)?$" {
 }
 __R3PANEL_EOF__
 
-# Shared browser security headers for the panel UI and API responses.
+# Strict browser security headers for the static panel UI and JSON API.
+# Adminer and Dufs render inline application UI and Adminer sets its own
+# nonce-based CSP, so do not include this file in their locations.
 write_file /etc/nginx/r3panel/security-headers.conf 0644 root:root <<'__R3PANEL_EOF__'
 add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 add_header X-Content-Type-Options "nosniff" always;
@@ -664,7 +667,6 @@ server {
     ssl_session_cache shared:r3panel_tls:10m;
     ssl_session_timeout 1d;
     client_max_body_size 64m;
-    include /etc/nginx/r3panel/security-headers.conf;
     location /v1/ {
         include /etc/nginx/r3panel/api.conf;
     }
@@ -682,6 +684,7 @@ server {
     location / {
         root /usr/share/r3panel/web;
         index index.html;
+        include /etc/nginx/r3panel/security-headers.conf;
         try_files $uri $uri/ /index.html;
     }
     include /etc/nginx/r3panel/adminer.conf;
@@ -965,8 +968,25 @@ else
         tls_cn=$(printf '%s' "$tls_host" | cut -c1-64)
         tls_san="IP:127.0.0.1"
         if [ "${#tls_host}" -le 253 ]; then
-            tls_san="DNS:$tls_host,$tls_san"
+            if printf '%s\n' "$tls_host" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$'; then
+                tls_san="IP:$tls_host,$tls_san"
+            else
+                tls_san="DNS:$tls_host,$tls_san"
+            fi
         fi
+        # Include this host's non-loopback addresses so an IP-based panel URL
+        # matches a SAN even when no DNS name is configured.
+        for tls_ip in $(hostname -I 2>/dev/null || true); do
+            case "$tls_ip" in
+                127.*|::1|fe80:*|*%*) continue ;;
+            esac
+            if printf '%s\n' "$tls_ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:]*$'; then
+                case ",$tls_san," in
+                    *",IP:$tls_ip,"*) ;;
+                    *) tls_san="$tls_san,IP:$tls_ip" ;;
+                esac
+            fi
+        done
         if ! openssl req -x509 -newkey rsa:2048 -nodes -days 825 \
             -subj "/CN=$tls_cn" -addext "subjectAltName=$tls_san" \
             -keyout /etc/r3panel/tls/panel.key -out /etc/r3panel/tls/panel.crt >"$DL_TMP/openssl.log" 2>&1; then

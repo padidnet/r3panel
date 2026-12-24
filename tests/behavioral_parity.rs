@@ -736,6 +736,7 @@ fn run_tui() -> Fixture {
             username: "carol".to_string(),
             display_name: "Carol".to_string(),
             password: PASSWORD.to_string(),
+            allow_weak_password: false,
             role: "user".to_string(),
             php: None,
             quota_mb: None,

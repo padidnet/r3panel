@@ -14,6 +14,12 @@ import type { User } from "../lib/types";
 const createFields: FieldSpec[] = [
   { name: "username", label: "Username", required: true, placeholder: "shop" },
   { name: "password", label: "Initial password", type: "password", required: true },
+  {
+    name: "allow_weak_password",
+    label: "Allow weak password",
+    type: "checkbox",
+    hint: "Bypass the 12-character minimum for this new user (unsafe; explicit override).",
+  },
   { name: "display_name", label: "Display name", placeholder: "Shop Inc" },
   {
     name: "role",

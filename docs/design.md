@@ -720,10 +720,10 @@ Dufs `--auth` copies.
 
 Schema v11 makes the username an OS account, home directory and DB prefix, so
 reserved system/r3panel names (`root`, daemons, `mysql`, `nginx`, `cron`,
-`admin`, `sudo`, etc.) are rejected by `hosting::validate_username`. The
-grammar is lowercase `[a-z][a-z0-9_]{2,31}`. This avoids OS account/group
-collisions without needing a separate display identity; `display_name` carries
-human-facing labels.
+`admin`, `sudo`, etc.) are rejected by `hosting::validate_username` before any
+password prompt or hash. The grammar is lowercase `[a-z][a-z0-9_]{2,31}`. This
+avoids OS account/group collisions without needing a separate display identity;
+`display_name` carries human-facing labels.
 
 ## ADR-029 — Audit and logs
 
@@ -1191,8 +1191,11 @@ inside the target release packages. `scripts/install.sh` copies either
 `scripts/uninstall.sh` removes manifest-tracked files. Static responses carry
 `Cache-Control: no-store` for `index.html`, immutable caching for hashed
 `/assets/`, a strict self-only CSP without inline scripts/styles, `nosniff` and
-`no-referrer` headers. The SPA fallback sits below `/v1/`, `/files/` and
-Adminer locations and is never installed on hosted-site `:80` blocks.
+`no-referrer` headers. The strict CSP is scoped to the panel UI/API locations;
+Dufs and Adminer render their own inline application UIs, and Adminer emits its
+own nonce-based CSP, so the panel header is not inherited by those routes. The
+SPA fallback sits below `/v1/`, `/files/` and Adminer locations and is never
+installed on hosted-site `:80` blocks.
 
 The frontend keeps shared UI primitives, typed API helpers and clean route/
 feature files. `web/openapi.json` is a checked-in snapshot of the generated API

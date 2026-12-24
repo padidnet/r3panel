@@ -538,6 +538,10 @@
       "CreateUser": {
         "additionalProperties": false,
         "properties": {
+          "allow_weak_password": {
+            "description": "Explicitly bypass the 12-character password minimum for this new user.",
+            "type": "boolean"
+          },
           "bandwidth_mb": {
             "minimum": 0,
             "type": "integer"

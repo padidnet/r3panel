@@ -48,7 +48,7 @@
     "body_params": [
       "username", "password", "display_name", "role", "php", "package_id",
       "quota_mb", "quota_inodes", "bandwidth_mb", "max_domains",
-      "max_databases", "max_ssh_keys", "max_cron_jobs"
+      "max_databases", "max_ssh_keys", "max_cron_jobs", "allow_weak_password"
     ]
   },
   {

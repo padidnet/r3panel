@@ -445,6 +445,10 @@
         "max_cron_jobs": {
           "type": "integer",
           "minimum": 0
+        },
+        "allow_weak_password": {
+          "type": "boolean",
+          "description": "Explicitly bypass the 12-character password minimum for this new user."
         }
       }
     },

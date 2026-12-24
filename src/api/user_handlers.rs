@@ -60,15 +60,23 @@ impl App {
                 "max_ssh_keys",
                 "max_cron_jobs",
                 "package_id",
+                "allow_weak_password",
             ],
         )?;
         self.store
             .prune_idempotency(now() - super::IDEMPOTENCY_RETENTION)
             .map_err(ApiError::internal)?;
-        let username =
-            auth::validate_username(field_str(&body, "username")?).map_err(ApiError::bad)?;
+        let username = hosting::validate_username(field_str(&body, "username")?)
+            .map_err(|error| ApiError::bad(error.to_string()))?;
         let password = field_str(&body, "password")?;
-        auth::validate_password(password).map_err(ApiError::bad)?;
+        let allow_weak_password = match body.get("allow_weak_password") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| ApiError::bad("`allow_weak_password` must be a boolean"))?,
+            None => false,
+        };
+        auth::validate_password_with_policy(password, allow_weak_password)
+            .map_err(ApiError::bad)?;
         let role = match body.get("role") {
             Some(value) => field_str_value(value, "role")?.to_string(),
             None => "user".to_string(),
@@ -143,6 +151,7 @@ impl App {
             },
             &hash,
             password,
+            allow_weak_password,
             package_id,
             &overrides,
             Some(auth.user.id),

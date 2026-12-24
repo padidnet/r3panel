@@ -252,8 +252,12 @@ test "$(cat "/home/$SHOP_USER/dufs.txt")" = "dufs-ok"
 test "$(stat -c %u "/home/$SHOP_USER/dufs.txt")" = "$SHOP_ID"
 test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/files/$SHOP_USER/dufs.txt")" = "dufs-ok"
-curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
+    -H 'User-Agent: Mozilla/5.0' -H 'Accept: text/html' \
+    -D /tmp/files-ui.headers -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
     "https://127.0.0.1:8443/files/$SHOP_USER/"
+grep -q '<script' /tmp/files.html
+! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/files-ui.headers
 
 log "scoped API tokens for JSON and Dufs/WebDAV automation"
 api POST "/v1/auth/tokens" '{"name":"files-auto","scopes":["files:read","files:write"]}' >/tmp/token-files.json
@@ -293,9 +297,11 @@ rm -f "/home/$SHOP_USER/token.txt"
 
 log "Adminer wrapper auto-login against MariaDB"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
-    -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
+    -D /tmp/adminer.headers -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/"
 grep -q "r3panel_adminer_autologin" /tmp/adminer.html
+grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
+! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \

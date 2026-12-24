@@ -55,7 +55,12 @@ session cookie is `__Host-r3panel` with `Secure`, `HttpOnly` and
 `SameSite=Strict`, so plain-HTTP deployments cannot authenticate.
 
 TLS is outside the core. If the operator enables it, certificates and the `:443`
-include are operator-owned files; the panel neither reads nor writes them.
+include are operator-owned files; the panel neither reads nor writes them. The
+installer's self-signed default includes the hostname, loopback and local
+interface IP SANs; ACME issuance is not bundled by default because it adds an
+external client/account and challenge/renewal path (IP certificates from Let's
+Encrypt require the ~160-hour `shortlived` profile and a reachable HTTP-01 or
+TLS-ALPN challenge).
 
 ## Routing policy boundary
 
@@ -199,7 +204,12 @@ that user's database. That is the isolation boundary.
     happen. Backup directories contain `secrets.key` and are never user-readable.
 14. Every generated file is validated before a reload, with the previous one kept.
 15. Panel passwords are argon2id; session tokens and API tokens are stored as
-    SHA-256 hashes. Observability metrics expose aggregate counts only:
+    SHA-256 hashes. User creation defaults to a 12-character password minimum
+    and rejects reserved OS/service usernames before prompting or hashing;
+    `--allow-weak-password` / `allow_weak_password: true` explicitly bypasses
+    only the minimum for a newly created account (audited), while empty,
+    newline/NUL or over-1024-byte passwords remain rejected and password changes
+    retain the default minimum. Observability metrics expose aggregate counts only:
     JSON metrics are root-only; public Prometheus output uses matched route
     patterns/status and aggregate user/domain/bandwidth/helper counters, never
     usernames, hostnames, raw paths or secrets. The session cookie is `__Host-` and session mutations
@@ -314,7 +324,7 @@ that user's database. That is the isolation boundary.
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
 | Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
-| XSS/CSRF in UI | medium | static self-only SolidJS/Vite assets, strict CSP, no inline JS/styles, `nosniff`/`no-referrer`, in-memory per-session CSRF token, Solid escaping, no dynamic `innerHTML` |
+| XSS/CSRF in UI | medium | static self-only SolidJS/Vite assets, strict CSP on panel UI/API only (Dufs/Adminer keep their upstream inline UIs; Adminer supplies a nonce CSP), `nosniff`/`no-referrer`, in-memory per-session CSRF token, Solid escaping, no dynamic `innerHTML` |
 | Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files, PAM sessions and cron transient units, per-job `timeout`/`ulimit`; PHP-FPM shared-master isolation remains external/future work |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |

@@ -3,6 +3,27 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.3 — 2026-12-24
+
+### Added
+
+- `r3panel user add --allow-weak-password` and API
+  `allow_weak_password: true` (plus TUI/WebUI forms) explicitly bypass only
+  the 12-character password minimum for new legacy/import accounts; the
+  override is audited and empty/control-character/over-1024-byte passwords
+  remain rejected.
+
+### Fixed
+
+- Reserved OS/service usernames are rejected before password prompting or
+  hashing, with a clearer error pointing administrators to `--role root`.
+- Dufs and Adminer work again behind the panel HTTPS server: the strict CSP is
+  scoped to the static WebUI/API locations instead of being inherited by
+  `/files/` and `/adminer/` (Dufs inline UI assets and Adminer's own nonce CSP
+  plus auto-login script were being blocked).
+- Default self-signed panel certificates now include the host's non-loopback
+  IP SANs (so IP-based URLs match a SAN) in addition to hostname/loopback.
+
 ## v0.9.1 — 2026-12-23
 
 ### Changed

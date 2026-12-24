@@ -86,7 +86,11 @@ r3panel serve
 User commands accept either a username or numeric id (Linux-style usernames are
 the default in documentation). `user add` and `user password` prompt twice with
 hidden input on a terminal; non-interactive scripts pipe one password line on
-stdin. Add `--json` to `init`, `doctor`, and `user`, `package`, `domain`, `key`,
+stdin. Reserved OS/service names (`root`, `admin`, daemons, `r3panel_*`) cannot
+be usernames; use an ordinary login with `--role root` for an administrator.
+`user add --allow-weak-password` explicitly bypasses only the 12-character
+minimum for legacy/import accounts (audited; default policy is unchanged). Add
+`--json` to `init`, `doctor`, and `user`, `package`, `domain`, `key`,
 `database`, `cron`, `status`, `audit`, `metrics` or `jobs` commands for
 automation; errors are emitted as `{"error": "..."}` on stderr when `--json` is
 present. `doctor` exits non-zero if any check fails. `tui` is local-only, uses

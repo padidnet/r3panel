@@ -301,6 +301,7 @@ mod tests {
                 username: "carol".to_string(),
                 display_name: String::new(),
                 password: "correct horse battery".to_string(),
+                allow_weak_password: false,
                 role: "user".to_string(),
                 php: None,
                 quota_mb: None,

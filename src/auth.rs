@@ -140,10 +140,20 @@ pub fn validate_username(name: &str) -> Result<String, String> {
     }
 }
 
-/// Validate a new password.
+/// Validate a new password with the default 12-character minimum.
 pub fn validate_password(password: &str) -> Result<(), String> {
-    if password.chars().count() < 12 {
+    validate_password_with_policy(password, false)
+}
+
+/// Validate a new password, optionally bypassing only the 12-character
+/// minimum for an explicit weak-password user-creation override.
+pub fn validate_password_with_policy(password: &str, allow_weak: bool) -> Result<(), String> {
+    let length = password.chars().count();
+    if !allow_weak && length < 12 {
         return Err("password must be at least 12 characters".to_string());
+    }
+    if allow_weak && length == 0 {
+        return Err("password must not be empty".to_string());
     }
     if password.len() > MAX_PASSWORD {
         return Err(format!("password must be at most {MAX_PASSWORD} bytes"));
@@ -209,6 +219,11 @@ mod tests {
         assert!(validate_password("short").is_err());
         assert!(validate_password("123456789012\n").is_err());
         assert!(validate_password(&"x".repeat(MAX_PASSWORD + 1)).is_err());
+        assert!(validate_password_with_policy("short", false).is_err());
+        assert!(validate_password_with_policy("short", true).is_ok());
+        assert!(validate_password_with_policy("", true).is_err());
+        assert!(validate_password_with_policy("bad\n", true).is_err());
+        assert!(validate_password_with_policy(&"x".repeat(MAX_PASSWORD + 1), true).is_err());
         assert!(validate_role("root").is_ok());
         assert!(validate_role("admin").is_err());
     }

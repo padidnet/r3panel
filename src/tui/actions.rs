@@ -216,6 +216,7 @@ const B_CREATE_USER: &[&str] = &[
     "max_ssh_keys",
     "max_cron_jobs",
     "package_id",
+    "allow_weak_password",
 ];
 const F_CREATE_USER: &[&str] = B_CREATE_USER;
 
@@ -774,7 +775,12 @@ fn field_default(
             "Password",
             String::new(),
             FieldKind::Secret,
-            "at least 12 characters",
+            "at least 12 characters unless weak override is enabled",
+        ),
+        (AddUser, "allow_weak_password") => bool_field(
+            "Allow weak password",
+            false,
+            "bypass the 12-character minimum (unsafe)",
         ),
         (AddUser, "role") => text("Role", "user".to_string(), "root or user"),
         (AddUser, "php") => text("PHP", String::new(), "empty = package/config default"),
@@ -1175,12 +1181,16 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
     let v = |key| form.value(key);
     match form.kind {
         AddUser => {
+            let username = crate::hosting::validate_username(&required(v("username"), "username")?)
+                .map_err(|error| error.to_string())?;
             let password = v("password").to_string();
-            auth::validate_password(&password)?;
+            let allow_weak_password = bool_value(v("allow_weak_password"), "allow_weak_password")?;
+            auth::validate_password_with_policy(&password, allow_weak_password)?;
             Ok(Effect::AddUser {
-                username: required(v("username"), "username")?,
+                username,
                 display_name: trim(v("display_name")).to_string(),
                 password,
+                allow_weak_password,
                 role: validated_role(if trim(v("role")).is_empty() {
                     "user".to_string()
                 } else {

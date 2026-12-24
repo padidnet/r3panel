@@ -391,6 +391,8 @@ pub enum Effect {
         display_name: String,
         /// Plaintext password for hashing/OS handoff.
         password: String,
+        /// Explicit weak-password override (bypasses the 12-character minimum).
+        allow_weak_password: bool,
         /// Role.
         role: String,
         /// Explicit PHP override (with package).

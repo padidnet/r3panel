@@ -374,6 +374,56 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
 }
 
 #[test]
+fn weak_password_creation_requires_explicit_flag_and_reserved_names_fail_early() {
+    let mut fixture = fixture("weak-password");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+
+    let weak = |body: &str, idempotency: &str| {
+        let mut request = authed("POST", "/v1/users", &root_cookie, &root_csrf, Some(body));
+        request
+            .headers
+            .push(("idempotency-key".to_string(), idempotency.to_string()));
+        request
+    };
+    let rejected = app.handle(weak(
+        r#"{"username":"weak","password":"short"}"#,
+        "weak-default",
+    ));
+    assert_eq!(rejected.status, 400);
+    assert_eq!(
+        value(&rejected)["message"],
+        json!("password must be at least 12 characters")
+    );
+    let empty_override = app.handle(weak(
+        r#"{"username":"weak","password":"","allow_weak_password":true}"#,
+        "weak-empty",
+    ));
+    assert_eq!(empty_override.status, 400);
+    assert_eq!(
+        value(&empty_override)["message"],
+        json!("password must not be empty")
+    );
+    let created = app.handle(weak(
+        r#"{"username":"weak","password":"short","allow_weak_password":true}"#,
+        "weak-flag",
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(value(&created)["username"], json!("weak"));
+
+    let reserved = app.handle(weak(
+        r#"{"username":"root","password":"correct horse battery"}"#,
+        "reserved",
+    ));
+    assert_eq!(reserved.status, 400);
+    assert!(value(&reserved)["message"]
+        .as_str()
+        .unwrap()
+        .contains("is reserved"));
+}
+
+#[test]
 #[allow(clippy::cognitive_complexity)]
 fn domains_follow_user_scope_and_web_path() {
     let mut fixture = fixture("domains");
@@ -3100,6 +3150,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => {
                             json!(2)
                         }
+                        "allow_weak_password" => json!(true),
                         other => panic!("no optional probe value for createUser.{other}"),
                     }
                 }

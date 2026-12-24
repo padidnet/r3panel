@@ -262,6 +262,7 @@ impl Operation {
                 "max_ssh_keys",
                 "max_cron_jobs",
                 "package_id",
+                "allow_weak_password",
             ],
             UpdateUser => &["user_id", "password", "role", "disabled", "display_name"],
             RequestRename => &["user_id", "new_username", "confirm"],

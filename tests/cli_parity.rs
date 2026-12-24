@@ -250,6 +250,22 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
             .len(),
         2
     );
+    let weak = fixture.json(
+        &["user", "add", "weak", "--allow-weak-password", "--json"],
+        Some("short\n"),
+    );
+    assert_eq!(weak["username"], json!("weak"));
+    fixture.rejects(&["user", "add", "weaker", "--json"], Some("short\n"));
+    let (reserved_ok, _stdout, reserved_stderr) = fixture.run(
+        &["user", "add", "root", "--role", "root", "--json"],
+        Some("short\n"),
+    );
+    assert!(!reserved_ok, "reserved username was accepted");
+    assert!(reserved_stderr.contains("is reserved"), "{reserved_stderr}");
+    assert!(
+        !reserved_stderr.contains("password must be"),
+        "reserved username must fail before password validation: {reserved_stderr}"
+    );
     fixture.json(&["user", "package", "carol", "none", "--json"], None);
     fixture.json(&["user", "package", "carol", "starter", "--json"], None);
     let overrides = fixture.json(

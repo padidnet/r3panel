@@ -234,6 +234,7 @@ pub fn create_user(
     new: &store::NewUser,
     password_hash: &str,
     password: &str,
+    allow_weak_password: bool,
     package_id: Option<i64>,
     overrides: &packages::UserOverrides,
     actor: Option<i64>,
@@ -257,7 +258,8 @@ pub fn create_user(
     );
     hosting::validate_php(&effective.php)?;
     require_php(config, &effective.php)?;
-    auth::validate_password(password).map_err(ControlError::InvalidPassword)?;
+    auth::validate_password_with_policy(password, allow_weak_password)
+        .map_err(ControlError::InvalidPassword)?;
     let user = store.add_user(new, password_hash, now, config.id_base, &config.user_root)?;
     store.set_user_limits(
         user.id,
@@ -277,7 +279,12 @@ pub fn create_user(
     let user = store
         .user(user.id)?
         .ok_or(ControlError::MissingUser(user.id))?;
-    audit(store, actor, user.id, "user.create", &user.username, now)?;
+    let detail = if allow_weak_password {
+        format!("{} allow_weak_password=true", user.username)
+    } else {
+        user.username.clone()
+    };
+    audit(store, actor, user.id, "user.create", &detail, now)?;
     Ok(user)
 }
 

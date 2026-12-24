@@ -15,7 +15,7 @@ use r3panel::{auth, config, control, hosting, present, store, system};
 use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
 use serde_json::json;
 
-const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] | \
+const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] [--allow-weak-password] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
@@ -73,8 +73,9 @@ fn add(
     store: &mut store::Store,
     args: &[String],
 ) -> Result<(), Box<dyn Error>> {
-    let username = auth::validate_username(required(args, 1, "username")?)?;
+    let username = hosting::validate_username(required(args, 1, "username")?)?;
     let mut role = "user".to_string();
+    let mut allow_weak_password = false;
     let mut display_name = String::new();
     let mut package_name: Option<String> = None;
     let mut explicit_quota: Option<u64> = None;
@@ -137,6 +138,10 @@ fn add(
                 display_name = required(args, index + 1, "--display-name value")?.to_string();
                 index += 2;
             }
+            "--allow-weak-password" => {
+                allow_weak_password = true;
+                index += 1;
+            }
             "--json" => index += 1,
             other => return Err(format!("unknown option `{other}`").into()),
         }
@@ -179,7 +184,7 @@ fn add(
     } else {
         explicit_quota.unwrap_or(0)
     };
-    let password = read_password()?;
+    let password = read_password(allow_weak_password)?;
     let hash = auth::hash_password(&password)?;
     let user = control::create_user(
         store,
@@ -193,6 +198,7 @@ fn add(
         },
         &hash,
         &password,
+        allow_weak_password,
         package_id,
         &overrides,
         None,
@@ -218,7 +224,7 @@ fn password(
     let user = store
         .user_by_login(&username)?
         .ok_or_else(|| format!("user {username} does not exist"))?;
-    let password = read_password()?;
+    let password = read_password(false)?;
     control::set_user_password(store, config, user.id, &password, None, super::now()?)?;
     output(
         args,
@@ -568,12 +574,12 @@ fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str,
         .ok_or_else(|| format!("{name} is required").into())
 }
 
-fn read_password() -> Result<String, Box<dyn Error>> {
+fn read_password(allow_weak: bool) -> Result<String, Box<dyn Error>> {
     if io::stdin().is_terminal() {
-        read_password_interactive()
+        read_password_interactive(allow_weak)
     } else {
         let password = read_password_line()?;
-        auth::validate_password(&password)?;
+        auth::validate_password_with_policy(&password, allow_weak)?;
         Ok(password)
     }
 }
@@ -605,11 +611,11 @@ fn read_hidden(prompt: &str) -> Result<String, Box<dyn Error>> {
     password
 }
 
-fn read_password_interactive() -> Result<String, Box<dyn Error>> {
+fn read_password_interactive(allow_weak: bool) -> Result<String, Box<dyn Error>> {
     const ATTEMPTS: usize = 3;
     for attempt in 1..=ATTEMPTS {
         let first = read_hidden("New password: ")?;
-        if let Err(error) = auth::validate_password(&first) {
+        if let Err(error) = auth::validate_password_with_policy(&first, allow_weak) {
             eprintln!("r3panel: {error}");
             if attempt == ATTEMPTS {
                 return Err(error.into());

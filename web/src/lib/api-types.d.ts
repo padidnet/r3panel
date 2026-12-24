@@ -806,6 +806,8 @@ export interface components {
             quota_mb?: number;
         };
         CreateUser: {
+            /** @description Explicitly bypass the 12-character password minimum for this new user. */
+            allow_weak_password?: boolean;
             bandwidth_mb?: number;
             display_name?: string;
             max_cron_jobs?: number;

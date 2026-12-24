@@ -220,6 +220,17 @@ line on stdin (`printf '%s\n' "$PW" | r3panel user add shop ...`); passwords
 are never accepted in argv. User-targeting commands accept either a username
 or the numeric id.
 
+New usernames are checked against the OS/service reserved-name list before any
+password prompt; `root`, `admin`, daemons and `r3panel_*` are rejected, so
+create an administrator with an ordinary login and `--role root` (for example
+`r3panel user add siteadmin --role root`). The default password policy requires
+at least 12 characters. `user add --allow-weak-password` (API
+`"allow_weak_password": true`) is an explicit unsafe override that bypasses
+only that minimum for legacy/import accounts; it is recorded in the audit
+detail, while empty passwords, control characters/newlines and passwords over
+1024 bytes remain rejected. `user password` and self-service password changes
+keep the 12-character minimum.
+
 Adding the user writes a queue request; systemd starts the helper, which
 creates the Unix user, home, quota, MariaDB `unix_socket` account (no default
 database), pool, root-owned SSH key file, sshd Match block, and always-on
@@ -334,6 +345,23 @@ r3panel does not issue, store or renew certificates. nginx terminates TLS with
 files supplied by the operator or a companion ACME component. The map and
 readiness files are unchanged, so routing and exact-over-wildcard precedence
 are identical over HTTPS.
+
+The installer's zero-dependency default is a self-signed certificate covering
+the configured hostname, loopback and the host's non-loopback interface
+addresses, so an IP-only panel URL at least matches a SAN. It is still
+self-signed and browsers will warn until you trust it or supply a publicly
+trusted certificate. ACME is deliberately not bundled by default: it requires
+an external ACME client/account, a public challenge path on port 80 or 443, and
+automatic renewal/reload. Publicly trusted **IP address** certificates are
+available from Let's Encrypt since 2026, but only with the `shortlived` profile
+(about 160 hours), an ACME client that supports IP identifiers (Certbot 5.4+
+`--ip-address` with `--preferred-profile shortlived`), and a reachable
+HTTP-01/TLS-ALPN challenge. Do not use a standalone challenge server on a
+hosting node because it would stop nginx and hosted sites; use a webroot or
+TLS-ALPN challenge and a deploy hook that validates and installs the cert/key
+under `/etc/r3panel/tls/` and reloads nginx. Until then, supply an
+operator-issued certificate with `scripts/install.sh --cert FILE --key FILE` or
+edit the nginx `ssl_certificate` paths.
 
 ### Coverage
 
@@ -611,7 +639,7 @@ Endpoints:
 | `POST` | `/v1/auth/tokens` | session auth + CSRF; `{name,scopes,expires_at?}`; returns the `r3t_...` secret once |
 | `DELETE` | `/v1/auth/tokens/<token-id>` | session auth + CSRF; revoke one own API token |
 | `GET` | `/v1/users` | root; list hosting users |
-| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?}`; `Idempotency-Key` required |
+| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?,allow_weak_password?}`; `Idempotency-Key` required; reserved usernames rejected; `allow_weak_password:true` bypasses only the 12-character minimum |
 | `GET` | `/v1/users/<id>` | root or self |
 | `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled`, `display_name` |
 | `POST` | `/v1/users/<id>/actions` | root or self `{action:"start"}`/`{action:"stop"}`; `delete` root-only with `confirm:true` |
@@ -1179,9 +1207,12 @@ required because the cookie is `Secure`. File access links to Dufs
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri
 'none'; form-action 'self'; frame-ancestors 'none'`), `X-Content-Type-Options:
-nosniff` and `Referrer-Policy: no-referrer`. `index.html` is `no-store`; hashed
-`/assets/` files are immutable for one year. The SPA fallback serves
-`index.html` for client-side routes below `/v1/`, `/files/` and Adminer.
+nosniff` and `Referrer-Policy: no-referrer` to the static panel UI and JSON API.
+That CSP is intentionally not applied to `/files/` or `/adminer/`: Dufs serves
+inline-script UI assets, and Adminer sets its own nonce-based CSP and inline
+login script. `index.html` is `no-store`; hashed `/assets/` files are immutable
+for one year. The SPA fallback serves `index.html` for client-side routes below
+`/v1/`, `/files/` and Adminer.
 
 OpenAPI source snapshot and frontend types are kept in lockstep:
 
