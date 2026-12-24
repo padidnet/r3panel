@@ -1,6 +1,7 @@
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { Show, Switch, Match, createResource, createSignal } from "solid-js";
 import { ErrorBanner, PageHeader, TabBar } from "../components/ui/Feedback";
+import { ExternalLinkIcon } from "../components/ui/Icons";
 import { api, apiErrorMessage } from "../lib/api";
 import { currentUser, isRoot } from "../lib/session";
 import type { User } from "../lib/types";
@@ -34,7 +35,6 @@ export function UserDetailPage() {
 
 export function UserDetailContent(props: {
   id: number;
-  embedded?: boolean;
   onDeleted?: () => void;
 }) {
   const [user, userActions] = createResource(() => props.id, (id) =>
@@ -50,7 +50,7 @@ export function UserDetailContent(props: {
       { id: "limits", label: "Limits & bandwidth" },
       { id: "domains", label: "Domains" },
       { id: "databases", label: "Databases" },
-      { id: "cron", label: "Cron" },
+      { id: "cron", label: "Cronjobs" },
       { id: "keys", label: "SSH keys" },
     ];
     if (isSelf()) items.push({ id: "tokens", label: "API tokens" });
@@ -74,24 +74,26 @@ export function UserDetailContent(props: {
               subtitle={`Account #${account().id} · @${account().username} · ${account().role}`}
               actions={
                 <div class="page-actions">
-                  <Show when={root() && !props.embedded}>
+                  <Show when={root()}>
                     <A href="/users" class="btn btn-secondary btn-sm">Back to users</A>
                   </Show>
                   <a
-                    class="btn btn-secondary btn-sm"
+                    class="btn btn-secondary btn-sm btn-external"
                     href={`/files/${account().username}/`}
                     target="_blank"
                     rel="noopener"
                   >
                     Files
+                    <ExternalLinkIcon class="btn-external-icon" />
                   </a>
                   <a
-                    class="btn btn-secondary btn-sm"
+                    class="btn btn-secondary btn-sm btn-external"
                     href={`/adminer/${account().username}/`}
                     target="_blank"
                     rel="noopener"
                   >
                     Adminer
+                    <ExternalLinkIcon class="btn-external-icon" />
                   </a>
                 </div>
               }

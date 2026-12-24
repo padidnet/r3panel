@@ -18,27 +18,37 @@ export function DataTable<T>(props: {
       when={props.rows.length > 0}
       fallback={<EmptyState title={props.empty ?? "Nothing here yet."} />}
     >
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <For each={props.columns}>
-                {(column) => <th class={column.class}>{column.header}</th>}
+      <div class="table-container">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <For each={props.columns}>
+                  {(column) => (
+                    <th scope="col" class={column.class}>
+                      {column.header}
+                    </th>
+                  )}
+                </For>
+              </tr>
+            </thead>
+            <tbody>
+              <For each={props.rows}>
+                {(row) => (
+                  <tr>
+                    <For each={props.columns}>
+                      {(column) => (
+                        <td class={column.class} data-label={column.header}>
+                          {column.render(row)}
+                        </td>
+                      )}
+                    </For>
+                  </tr>
+                )}
               </For>
-            </tr>
-          </thead>
-          <tbody>
-            <For each={props.rows}>
-              {(row) => (
-                <tr>
-                  <For each={props.columns}>
-                    {(column) => <td class={column.class}>{column.render(row)}</td>}
-                  </For>
-                </tr>
-              )}
-            </For>
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
     </Show>
   );

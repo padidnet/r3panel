@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#1f2937"/>
-  <path d="M19 45V19h13c7 0 11 4 11 10 0 4-2 7-5 9l7 7h-8l-6-6h-5v6zm7-12h6c3 0 5-1 5-4s-2-4-5-4h-6z" fill="#f8fafc"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 502.4 502.4">
+  <polygon fill="#707F7D" points="125.6,467.2 0,251.2 125.6,35.2 376.8,35.2 502.4,251.2 376.8,467.2"/>
+  <polygon fill="#617270" points="125.6,467.2 0,251.2 219.2,180.8 376.8,35.2 502.4,251.2 350.4,427.2"/>
 </svg>

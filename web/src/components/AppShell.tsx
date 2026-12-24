@@ -1,17 +1,29 @@
 import { A, useNavigate } from "@solidjs/router";
 import { For, Show, type ParentProps } from "solid-js";
 import { currentUser, isRoot, logout } from "../lib/session";
+import { Logo } from "./Logo";
 import { Badge } from "./ui/Feedback";
 import { Button } from "./ui/Button";
+import { ExternalLinkIcon } from "./ui/Icons";
 import { ToastHost, toast } from "./ui/Toast";
 
 interface NavItem {
   href: string;
   label: string;
   end?: boolean;
+  external?: boolean;
 }
 
-const rootNav: NavItem[] = [
+const userNav = (username: string): NavItem[] => [
+  { href: `/files/${username}/`, label: "Files", external: true },
+  { href: "/databases", label: "Databases" },
+  { href: "/domains", label: "Domains" },
+  { href: "/cronjobs", label: "Cronjobs" },
+  { href: "/security", label: "Security" },
+  { href: "/account", label: "Account" },
+];
+
+const adminNav: NavItem[] = [
   { href: "/", label: "Dashboard", end: true },
   { href: "/users", label: "Users" },
   { href: "/packages", label: "Packages" },
@@ -20,12 +32,14 @@ const rootNav: NavItem[] = [
   { href: "/metrics", label: "Metrics" },
 ];
 
-const accountNav: NavItem[] = [{ href: "/", label: "My account", end: true }];
-
 export function AppShell(props: ParentProps) {
   const navigate = useNavigate();
   const user = () => currentUser();
-  const nav = () => (isRoot() ? rootNav : accountNav);
+  const nav = () => {
+    const account = user();
+    if (!account) return [];
+    return isRoot() ? [...userNav(account.username), ...adminNav] : userNav(account.username);
+  };
 
   async function signOut(): Promise<void> {
     try {
@@ -40,38 +54,33 @@ export function AppShell(props: ParentProps) {
     <div class="shell">
       <aside class="sidebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">r3</span>
+          <span class="brand-logo">
+            <Logo />
+          </span>
           <div>
             <strong>r3panel</strong>
-            <span>rock-solid hosting</span>
+            <span class="brand-subtitle">rock-solid hosting</span>
           </div>
         </div>
         <nav class="nav" aria-label="Primary">
           <For each={nav()}>
             {(item) => (
-              <A href={item.href} end={item.end} class="nav-link" activeClass="nav-link-active">
-                {item.label}
-              </A>
+              <Show
+                when={item.external}
+                fallback={
+                  <A href={item.href} end={item.end} class="nav-link" activeClass="nav-link-active">
+                    {item.label}
+                  </A>
+                }
+              >
+                <a class="nav-link nav-link-external" href={item.href} target="_blank" rel="noopener">
+                  <span>{item.label}</span>
+                  <ExternalLinkIcon class="nav-external-icon" />
+                </a>
+              </Show>
             )}
           </For>
         </nav>
-        <Show when={user()}>
-          {(account) => (
-            <div class="sidebar-links">
-              <span class="sidebar-heading">Shortcuts</span>
-              <a class="nav-link" href={`/files/${account().username}/`} target="_blank" rel="noopener">
-                Files (Dufs)
-              </a>
-              <a class="nav-link" href={`/adminer/${account().username}/`} target="_blank" rel="noopener">
-                Database (Adminer)
-              </a>
-            </div>
-          )}
-        </Show>
-        <div class="sidebar-footer">
-          <span>No network listener</span>
-          <span>Unix socket API</span>
-        </div>
       </aside>
       <div class="main">
         <header class="topbar">

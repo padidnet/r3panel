@@ -105,7 +105,7 @@ export function UserDomainsPanel(props: { user: User }) {
   return (
     <div class="stack">
       <Card
-        title="Domains"
+        title="Manage domains"
         subtitle="Hostnames bind to the user's relative web path after DNS TXT ownership verification."
         actions={
           <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>

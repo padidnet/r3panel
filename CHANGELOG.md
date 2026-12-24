@@ -3,6 +3,20 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.5 — 2026-12-24
+
+### Changed
+
+- WebUI self-service navigation is now Files (Dufs, opens a new tab with an
+  external-arrow indicator), Databases (with an Open database dashboard button
+  for Adminer), Domains, Cronjobs, Security (SSH keys + API tokens) and Account
+  (profile + limits + bandwidth). Root administration pages are appended after
+  the user menus; the old Shortcuts section and sidebar footer are removed.
+- Tables use container-query card rows with field labels when their available
+  width is narrow, while keeping normal tables on wider screens.
+- Added the r3panel logo to the brand/login/favicon and based the light and dark
+  UI palette on its `#707F7D` and `#617270` colors.
+
 ## v0.9.4 — 2026-12-24
 
 ### Added

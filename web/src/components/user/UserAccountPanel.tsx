@@ -139,7 +139,7 @@ export function UserAccountPanel(props: {
   return (
     <div class="stack">
       <Card
-        title="Account"
+        title="Profile"
         subtitle="Panel identity, OS account and lifecycle state."
         actions={
           <div class="row-actions">

@@ -126,7 +126,7 @@ export function UserDatabasesPanel(props: { user: User }) {
   return (
     <div class="stack">
       <Card
-        title="Databases"
+        title="Manage databases"
         subtitle={`Prefixed MariaDB databases owned by ${props.user.username}.`}
         actions={
           <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>

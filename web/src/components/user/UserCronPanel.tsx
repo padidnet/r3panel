@@ -104,7 +104,7 @@ export function UserCronPanel(props: { user: User }) {
   return (
     <div class="stack">
       <Card
-        title="Cron jobs"
+        title="Manage cronjobs"
         subtitle="Root cron dispatches transient systemd units inside the user's standard slice."
         actions={
           <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>

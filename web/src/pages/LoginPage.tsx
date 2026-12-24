@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { Button } from "../components/ui/Button";
 import { ErrorBanner } from "../components/ui/Feedback";
 import { Field, TextInput } from "../components/ui/Inputs";
+import { Logo } from "../components/Logo";
 import { apiErrorMessage } from "../lib/api";
 import { login } from "../lib/session";
 
@@ -32,7 +33,7 @@ export function LoginPage() {
     <div class="login-screen">
       <form class="login-card" onSubmit={(event) => void submit(event)}>
         <div class="login-brand">
-          <span class="brand-mark" aria-hidden="true">r3</span>
+          <Logo class="login-logo" />
           <div>
             <h1>r3panel</h1>
             <p>Sign in to manage your hosting account.</p>
