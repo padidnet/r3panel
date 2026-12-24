@@ -197,3 +197,30 @@ each item is a concrete change, not a framework.
 - [x] Note: `r3panel update` intentionally does not edit nginx/cert files; the
       live nginx and cert changes were applied separately and match the
       updated installer for future installs.
+
+## Done — trusted Let's Encrypt IP cert and Dufs theme write controls
+
+- [x] Added ACME HTTP-01 challenge routing before host-map routing in
+      `r3panel-site.conf`, root-owned `/var/lib/r3panel-acme` +
+      `/var/lib/r3panel-acme-www` dirs/tmpfiles, and `scripts/acme-deploy.sh`
+      installed as `/usr/local/sbin/r3panel-acme-deploy` (validates pair,
+      atomic install, `nginx -t`, reload, rollback). Release packages include
+      the hook; docs add pinned lego v5.10.3 IP-cert recipe + renewal timer.
+- [x] On `botsaz-pizza`: installed static lego 5.10.3, obtained a trusted
+      Let's Encrypt IP certificate for `85.17.118.197` (`shortlived` profile,
+      issuer `YE1`, SAN `IP:85.17.118.197`, expires 2026-12-31 04:35 UTC),
+      installed via deploy hook, and enabled `r3panel-acme-renew.timer`
+      (oneshot service verified `Result=success`, renewal skipped until due).
+      Public `https://85.17.118.197:8443/` returns `200` with
+      `ssl_verify_result=0`; old self-signed cert backed up under
+      `/root/r3panel-tls-before-letsencrypt`.
+- [x] Fixed Dufs Strata v1.0.0 theme write UI: the bundle gated upload/new
+      file/new folder/edit/rename/delete on Dufs `user` from `--auth`, but
+      r3panel uses nginx `auth_request` with Dufs `auth:false,user:null`.
+      Installer now applies two exact-match verified replacements so write
+      controls follow `allow_upload`/`allow_delete` and hides the unusable
+      Dufs sign-in button; live theme patched and Dufs restarted (backup at
+      `/root/dufs-strata-index.before-write-fix`). Integration test asserts the
+      patched UI and ACME challenge route.
+- [x] Committed as `7a184ab`; local `scripts/ci.sh` and GitHub CI
+      `51604241330` passed (`web`, `check`, `deps`, `integration`).
