@@ -68,7 +68,6 @@ CONFIG=/etc/r3panel/r3panel.conf
 test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
 test -f /usr/share/r3panel/adminer.php
-test -f /usr/share/r3panel/dufs-assets/strata/index.html
 test -f /usr/share/r3panel/web/index.html
 test -f /usr/share/r3panel/web/favicon.svg
 test -x /usr/local/sbin/r3panel-update
@@ -113,7 +112,7 @@ log "static WebUI serving and security headers"
 curl -sS -D /tmp/ui.headers -o /tmp/ui.html -H "Host: $PANEL_HOST" https://127.0.0.1:8443/
 grep -qi '^content-type: text/html' /tmp/ui.headers
 grep -qi '^cache-control: no-store' /tmp/ui.headers
-grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" /tmp/ui.headers
+grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" /tmp/ui.headers
 grep -qi '^x-content-type-options: nosniff' /tmp/ui.headers
 grep -qi '^referrer-policy: no-referrer' /tmp/ui.headers
 UI_ASSET="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' /tmp/ui.html | head -1)"
@@ -265,9 +264,6 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
     -D /tmp/files-ui.headers -o /tmp/files.html -w 'dufs UI %{http_code}\n' \
     "https://127.0.0.1:8443/files/$SHOP_USER/"
 grep -q '<script' /tmp/files.html
-grep -q 'ie=p.allow_upload,ae=p.allow_delete' /tmp/files.html
-! grep -q 'ie=re&&p.allow_upload' /tmp/files.html
-! grep -q 'aria-label:`sign in`' /tmp/files.html
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/files-ui.headers
 
 log "scoped API tokens for JSON and Dufs/WebDAV automation"

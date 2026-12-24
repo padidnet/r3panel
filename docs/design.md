@@ -983,12 +983,11 @@ Like Adminer, Dufs is an external root-owned dependency. `scripts/install.sh` pi
 Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release tarball,
 verifies both tarball and extracted binary SHA-256, and installs it
 root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
-or a local cache/mirror; runtime services remain local. The optional pinned
-Strata theme is patched at install time (with exact-match verification) so its
-write UI follows Dufs `allow_upload`/`allow_delete` flags when Dufs runs
-without `--auth` behind nginx, and its unusable Dufs sign-in button is hidden.
+or a local cache/mirror; runtime services remain local. No third-party Dufs
+theme is downloaded; the WebUI Files page uses the Dufs HTTP API natively and
+Dufs's upstream built-in UI remains available as an unmodified fallback.
 Rejected: vendoring the binary in Git (large opaque blob), unpinned latest
-download (supply-chain drift), and enabling Dufs `--auth` just for theme UI.
+download (supply-chain drift), and enabling Dufs `--auth` just for UI access.
 
 ## ADR-051 — Boot convergence, per-domain PHP, bounded cron, integration CI
 
@@ -1184,9 +1183,12 @@ SolidJS, TypeScript and Vite. The build output is plain `index.html`, hashed
 JavaScript/CSS and static icon assets; nginx serves it root-owned at
 `/usr/share/r3panel/web` only from the dedicated panel HTTPS server. The
 browser uses the existing same-origin `/v1/` API, `__Host-r3panel` session
-cookie, per-session CSRF header, Dufs `/files/` links and Adminer links. No
-Node runtime, SSR server, extra network listener or backend framework is added
-to hosts; Node/npm are development and CI/release-build tools only.
+cookie, per-session CSRF header, a native Files page that consumes the existing
+Dufs JSON/WebDAV endpoints (listing/search, uploads, new file/folder, move,
+delete, download/zip, text editor, image/audio/video/sandboxed PDF preview),
+and Adminer links. No Node runtime, SSR server, extra network listener or
+backend framework is added to hosts; Node/npm are development and CI/release-build
+tools only.
 
 Release CI builds the frontend once with a pinned Node 22 and lockfile, publishes
 `r3panel-web-<version>.tar.gz` plus SHA-256, and bundles the same static output

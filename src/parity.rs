@@ -1208,8 +1208,6 @@ fn web_build_is_wired_into_the_static_installer() {
         "location ^~ /.well-known/acme-challenge/",
         "root /var/lib/r3panel-acme-www;",
         "r3panel-acme-deploy",
-        "ie=p.allow_upload,ae=p.allow_delete",
-        "\"aria-label\":`sign in`",
     ] {
         assert!(
             install.contains(needle),

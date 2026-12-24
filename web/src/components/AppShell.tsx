@@ -4,18 +4,16 @@ import { currentUser, isRoot, logout } from "../lib/session";
 import { Logo } from "./Logo";
 import { Badge } from "./ui/Feedback";
 import { Button } from "./ui/Button";
-import { ExternalLinkIcon } from "./ui/Icons";
 import { ToastHost, toast } from "./ui/Toast";
 
 interface NavItem {
   href: string;
   label: string;
   end?: boolean;
-  external?: boolean;
 }
 
-const userNav = (username: string): NavItem[] => [
-  { href: `/files/${username}/`, label: "Files", external: true },
+const userNav: NavItem[] = [
+  { href: "/files", label: "Files" },
   { href: "/databases", label: "Databases" },
   { href: "/domains", label: "Domains" },
   { href: "/cronjobs", label: "Cronjobs" },
@@ -35,11 +33,7 @@ const adminNav: NavItem[] = [
 export function AppShell(props: ParentProps) {
   const navigate = useNavigate();
   const user = () => currentUser();
-  const nav = () => {
-    const account = user();
-    if (!account) return [];
-    return isRoot() ? [...userNav(account.username), ...adminNav] : userNav(account.username);
-  };
+  const nav = () => (isRoot() ? [...userNav, ...adminNav] : userNav);
 
   async function signOut(): Promise<void> {
     try {
@@ -65,19 +59,9 @@ export function AppShell(props: ParentProps) {
         <nav class="nav" aria-label="Primary">
           <For each={nav()}>
             {(item) => (
-              <Show
-                when={item.external}
-                fallback={
-                  <A href={item.href} end={item.end} class="nav-link" activeClass="nav-link-active">
-                    {item.label}
-                  </A>
-                }
-              >
-                <a class="nav-link nav-link-external" href={item.href} target="_blank" rel="noopener">
-                  <span>{item.label}</span>
-                  <ExternalLinkIcon class="nav-external-icon" />
-                </a>
-              </Show>
+              <A href={item.href} end={item.end} class="nav-link" activeClass="nav-link-active">
+                {item.label}
+              </A>
             )}
           </For>
         </nav>

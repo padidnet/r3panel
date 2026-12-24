@@ -3,6 +3,25 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.6 — 2026-12-24
+
+### Added
+
+- Native SolidJS **Files** page (`/files`) implementing the original upstream
+  Dufs built-in UI feature set against the existing Dufs HTTP endpoints:
+  breadcrumbs, sortable directory listings, search, upload queue with progress
+  and resume, drag/drop files and folders, new file/folder, move/rename,
+  delete, download/zip, readonly/edit text view, and image/audio/video/sandboxed
+  PDF preview. The Files nav item now stays inside the panel.
+
+### Changed
+
+- Removed the Strata Dufs theme download/patch and `--no-theme` installer flag;
+  `R3PANEL_DUFS_ASSETS` is empty so Dufs's unmodified built-in UI remains an
+  optional direct-URL fallback.
+- Panel CSP now allows `media-src 'self'` and `frame-src 'self'` for native
+  audio/video and sandboxed PDF previews.
+
 ## v0.9.5 — 2026-12-24
 
 ### Changed

@@ -26,10 +26,9 @@ upstream assets at install time with verified SHA-256 checksums:
 | Adminer | 6.3.2 | `ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3` |
 | Dufs x86_64 tarball | 0.47.0 | `c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4` |
 | Dufs aarch64 tarball | 0.47.0 | `faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a` |
-| Dufs strata theme | 1.0.0 | `94ef40c9a38e6d0d82b4f35e9fdebf40088f208501e7290846236ea99fe3f313` |
 
 The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
-`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/dufs-assets/strata/`);
+`/usr/share/r3panel/adminer.php`);
 the static WebUI is installed from `--web-dir`, a local `web/dist` build, or the
 packaged `web/` directory to `/usr/share/r3panel/web`. The upstream assets are
 not vendored in this repository; the WebUI is built from `web/` source in CI.
@@ -42,7 +41,6 @@ Options:
 --web-dir DIR      built static WebUI directory (default: web/ next to scripts,
                    then web/dist in a source checkout)
 --no-packages      skip apt-get installation when the host stack is already present
---no-theme         skip the pinned Dufs strata theme download
 --cert FILE --key FILE  install an operator TLS certificate/key instead of
                    generating a self-signed one
 ```
@@ -986,17 +984,12 @@ panel token/scope check is the only client-facing authorization layer.
 
 The unit denies symlink escape (`--allow-symlink` is not enabled), enables
 upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
-`scripts/install.sh` downloads the pinned Dufs strata theme (v1.0.0, SHA-256 verified)
-and installs it root-owned under `/usr/share/r3panel/dufs-assets/strata`,
-setting `R3PANEL_DUFS_ASSETS` in `/etc/r3panel/files.env` (pass `--no-theme` to
-skip). Strata 1.0.0 shows upload/new-file/new-folder/edit/rename/delete controls
-only when Dufs reports an authenticated Dufs user, but r3panel deliberately runs
-Dufs without `--auth` behind nginx `auth_request`. The installer therefore
-applies two verified replacements to the pinned theme bundle: write controls
-follow Dufs's `allow_upload`/`allow_delete` flags instead of requiring a Dufs
-login, and the unusable Dufs sign-in button is hidden. Dufs serves every file in
-the assets directory without authentication, so keep only reviewed theme files
-there.
+`R3PANEL_DUFS_ASSETS` is empty by default, so Dufs serves its upstream built-in
+UI as a fallback at `/files/<username>/`; the normal operator experience is the
+native WebUI **Files** page (`/files`), which is a SolidJS client of the same
+Dufs JSON/WebDAV endpoints (listing/search/sort, uploads with progress and
+resume, new file/folder, move/rename, delete, download/zip, view/edit). No
+third-party Dufs theme is downloaded or patched.
 
 ## 13. Databases
 
@@ -1287,19 +1280,22 @@ sudo ./scripts/install.sh --web-dir web/dist
 Node and npm are build-time tools only; the target host runs no Node service and
 the panel still has no TCP listener. The WebUI calls the same-origin `/v1/` API
 using the `__Host-r3panel` cookie and `X-CSRF-Token` from `/v1/auth/me`; HTTPS is
-required because the cookie is `Secure`. File access links to Dufs
-(`/files/<username>/`) and database browsing links to Adminer
-(`/adminer/<username>/`) instead of reimplementing either in the UI.
+required because the cookie is `Secure`. The native Files page (`/files`) talks
+to the same-origin Dufs endpoints under `/files/<username>/...` with the panel
+cookie; Adminer links (`/adminer/<username>/`) open the database dashboard from
+the Databases page instead of reimplementing SQL browsing in the UI.
 
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
-'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri
-'none'; form-action 'self'; frame-ancestors 'none'`), `X-Content-Type-Options:
-nosniff` and `Referrer-Policy: no-referrer` to the static panel UI and JSON API.
-That CSP is intentionally not applied to `/files/` or `/adminer/`: Dufs serves
-inline-script UI assets, and Adminer sets its own nonce-based CSP and inline
-login script. `index.html` is `no-store`; hashed `/assets/` files are immutable
-for one year. The SPA fallback serves `index.html` for client-side routes below
-`/v1/`, `/files/` and Adminer.
+'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src
+'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors
+'none'`), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`
+to the static panel UI and JSON API. That CSP is intentionally not applied to
+`/files/` or `/adminer/` directly: Dufs's built-in fallback UI and Adminer emit
+their own inline-script pages/CSPs, while the native Files page only downloads
+user files/media through same-origin fetch/`<img>`/`<video>`/sandboxed PDF frame.
+`index.html` is `no-store`; hashed `/assets/` files are immutable for one year.
+The SPA fallback serves `index.html` for client-side routes below `/v1/`,
+`/files/` and Adminer.
 
 OpenAPI source snapshot and frontend types are kept in lockstep:
 

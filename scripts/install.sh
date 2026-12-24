@@ -2,11 +2,11 @@
 # r3panel POSIX installer.
 #
 # Installs r3panel, embedded units/configuration/Adminer wrapper, pinned
-# upstream Dufs/Adminer/theme downloads with SHA-256 verification, a self-signed
+# upstream Dufs/Adminer downloads with SHA-256 verification, a self-signed
 # HTTPS panel endpoint on :8443, and records everything it creates in
 # /etc/r3panel/install-manifest for scripts/uninstall.sh.
 #
-# Usage: ./scripts/install.sh [--bin-dir DIR] [--no-packages] [--no-theme]
+# Usage: ./scripts/install.sh [--bin-dir DIR] [--no-packages]
 #                     [--cert FILE --key FILE] [--help]
 set -eu
 
@@ -16,7 +16,6 @@ MANIFEST=/etc/r3panel/install-manifest
 BIN_DIR=
 WEB_DIR=
 NO_PACKAGES=0
-INSTALL_THEME=1
 CERT_SRC=
 KEY_SRC=
 DL_TMP=
@@ -30,15 +29,14 @@ Options:
   --bin-dir DIR     directory containing r3panel and r3panel-helper binaries
   --web-dir DIR     built static WebUI directory (default: web/ next to scripts)
   --no-packages     skip apt-get dependency installation (host stack already present)
-  --no-theme        skip the pinned Dufs strata theme download
   --cert FILE       install an operator TLS certificate (requires --key)
   --key FILE        install an operator TLS private key (requires --cert)
   --help, -h        show this help
 
-Defaults: installs required apt packages, downloads pinned Adminer, Dufs and
-Dufs strata theme with verified SHA-256 checksums, writes all embedded configs
-and units, and serves the panel over HTTPS on :8443 with a self-signed
-certificate when --cert/--key are not supplied.
+Defaults: installs required apt packages, downloads pinned Adminer and Dufs
+with verified SHA-256 checksums, writes all embedded configs and units, and
+serves the panel over HTTPS on :8443 with a self-signed certificate when
+--cert/--key are not supplied.
 USAGE
 }
 
@@ -64,7 +62,6 @@ trap cleanup 0 1 2 3 15
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --no-packages) NO_PACKAGES=1 ;;
-        --no-theme) INSTALL_THEME=0 ;;
         --bin-dir)
             [ "$#" -ge 2 ] || fail "--bin-dir needs a directory"
             BIN_DIR=$2
@@ -158,7 +155,7 @@ install_packages() {
     [ "$NO_PACKAGES" -eq 1 ] && return 0
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required unless --no-packages is used"
     php_packages=${R3PANEL_PHP_PACKAGES:-"php-fpm php-cli php-mysql"}
-    packages="nginx mariadb-server cron openssh-server curl wget tar unzip openssl ca-certificates bind9-dnsutils $php_packages"
+    packages="nginx mariadb-server cron openssh-server curl wget tar openssl ca-certificates bind9-dnsutils $php_packages"
     newly_installed=
     for pkg in $packages; do
         if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'install ok installed'; then
@@ -182,9 +179,6 @@ for cmd in install systemctl useradd groupadd usermod getent sha256sum tar opens
 done
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     fail "curl or wget is required for pinned downloads"
-fi
-if [ "$INSTALL_THEME" -eq 1 ]; then
-    command -v unzip >/dev/null 2>&1 || fail "unzip is required for the Dufs theme (or pass --no-theme)"
 fi
 
 if [ -z "$BIN_DIR" ]; then
@@ -300,7 +294,7 @@ record file /usr/local/sbin/r3panel-acme-deploy
 install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 record file /etc/r3panel/release-key.pub.pem
 
-# Pinned upstream downloads: Dufs, Adminer and optional Dufs strata theme.
+# Pinned upstream downloads: Dufs and Adminer.
 download() {
     url=$1
     dest=$2
@@ -346,51 +340,6 @@ download "https://github.com/vrana/adminer/releases/download/v${ADMINER_VERSION}
 verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
 install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
 record file /usr/share/r3panel/adminer.php
-
-THEME_VERSION=1.0.0
-THEME_SHA=94ef40c9a38e6d0d82b4f35e9fdebf40088f208501e7290846236ea99fe3f313
-DUFS_ASSETS=
-if [ "$INSTALL_THEME" -eq 1 ]; then
-    download "https://github.com/mcking-07/dufs-strata/releases/download/v${THEME_VERSION}/dufs-strata.zip" "$DL_TMP/dufs-strata.zip"
-    verify_sha "$THEME_SHA" "$DL_TMP/dufs-strata.zip"
-    mkdir "$DL_TMP/theme"
-    unzip -q "$DL_TMP/dufs-strata.zip" -d "$DL_TMP/theme"
-    [ -f "$DL_TMP/theme/strata/index.html" ] && [ ! -L "$DL_TMP/theme/strata/index.html" ] || fail "theme archive missing regular index.html"
-    [ -f "$DL_TMP/theme/strata/config.json" ] && [ ! -L "$DL_TMP/theme/strata/config.json" ] || fail "theme archive missing regular config.json"
-    # Strata 1.0.0 only enables write controls when Dufs returns an auth user,
-    # but r3panel runs Dufs without --auth behind nginx auth_request. Follow
-    # Dufs's allow_upload/allow_delete flags and hide the unusable sign-in UI.
-    awk \
-        -v old1='let re=!!p.user,ie=re&&p.allow_upload,ae=re&&p.allow_delete' \
-        -v new1='let re=!!p.user,ie=p.allow_upload,ae=p.allow_delete' \
-        -v old2='):(0,H.jsxs)(`button`,{onClick:s,className:N(P.outline,P.icon,`sm:w-auto sm:px-3`),"aria-label":`sign in`,children:[(0,H.jsx)(wr,{className:`w-3.5 h-3.5`}),(0,H.jsx)(`span`,{className:`max-sm:hidden`,children:`sign in`})]})' \
-        -v new2='):null' '
-        {
-            line = $0
-            pos = index(line, old1)
-            if (pos > 0) {
-                line = substr(line, 1, pos - 1) new1 substr(line, pos + length(old1))
-                n1++
-            }
-            pos = index(line, old2)
-            if (pos > 0) {
-                line = substr(line, 1, pos - 1) new2 substr(line, pos + length(old2))
-                n2++
-            }
-            print line
-        }
-        END { if (n1 != 1 || n2 != 1) exit 1 }
-    ' "$DL_TMP/theme/strata/index.html" > "$DL_TMP/theme/strata/index.patched.html" \
-        || fail "Dufs theme patch failed (unexpected strata v${THEME_VERSION} bundle)"
-    mv "$DL_TMP/theme/strata/index.patched.html" "$DL_TMP/theme/strata/index.html"
-    ensure_dir /usr/share/r3panel/dufs-assets 0755 root:root dir
-    ensure_dir /usr/share/r3panel/dufs-assets/strata 0755 root:root dir
-    for asset in index.html config.json; do
-        install -m 0644 "$DL_TMP/theme/strata/$asset" "/usr/share/r3panel/dufs-assets/strata/$asset"
-        record file "/usr/share/r3panel/dufs-assets/strata/$asset"
-    done
-    DUFS_ASSETS=/usr/share/r3panel/dufs-assets/strata
-fi
 
 # Static WebUI assets are built in CI/release and copied root-owned for nginx.
 if [ -L /usr/share/r3panel/web ]; then
@@ -480,21 +429,12 @@ function adminer_object()
 require __DIR__ . '/adminer.php';
 __R3PANEL_EOF__
 
-if [ -n "$DUFS_ASSETS" ]; then
-    write_file /etc/r3panel/files.env 0644 root:root <<__R3PANEL_EOF__
-R3PANEL_DUFS_BIN=/usr/bin/dufs
-R3PANEL_TENANT_ROOT=/home
-R3PANEL_RUN_DIR=/run/r3panel
-R3PANEL_DUFS_ASSETS=$DUFS_ASSETS
-__R3PANEL_EOF__
-else
-    write_file /etc/r3panel/files.env 0644 root:root <<'__R3PANEL_EOF__'
+write_file /etc/r3panel/files.env 0644 root:root <<'__R3PANEL_EOF__'
 R3PANEL_DUFS_BIN=/usr/bin/dufs
 R3PANEL_TENANT_ROOT=/home
 R3PANEL_RUN_DIR=/run/r3panel
 R3PANEL_DUFS_ASSETS=
 __R3PANEL_EOF__
-fi
 
 
 # Embedded nginx routing/configuration.
@@ -690,7 +630,7 @@ __R3PANEL_EOF__
 # Adminer and Dufs render inline application UI and Adminer sets its own
 # nonce-based CSP, so do not include this file in their locations.
 write_file /etc/nginx/r3panel/security-headers.conf 0644 root:root <<'__R3PANEL_EOF__'
-add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 add_header X-Content-Type-Options "nosniff" always;
 add_header Referrer-Policy "no-referrer" always;
 __R3PANEL_EOF__
