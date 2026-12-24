@@ -337,3 +337,11 @@ each item is a concrete change, not a framework.
   SQL/schema/row/import/export actions visible.
 - [x] Added parity/integration assertions and deployment notes; MariaDB grants
   remain the security boundary (UI hiding is cosmetic).
+- [x] Committed as `20991bc`; CI `51640003154` passed including integration.
+  Released `v0.9.11` with signed artifacts verified.
+- [x] Installed the updated `adminer.css` root-owned `0644` on `botsaz-pizza`
+  and updated via `r3panel update 0.9.11` (job id 11 completed, backup
+  `/var/backups/r3panel/updates/20261224T180833Z-0.9.10-to-0.9.11`, config
+  hash unchanged, hosted PIDs unchanged, health ok, ACME timer active).
+  Verified the served stylesheet contains the hide rules; cleaned up temporary
+  session/probe table.
