@@ -1029,8 +1029,14 @@ The API accepts a lowercase suffix using letters, digits and `_`, starting
 with a letter/digit; the stored name is `<username>_<suffix>` (for example
 `shop_shopdb`), globally unique, and capped at 64 bytes. The helper creates the
 MariaDB database and grants it to the user's single `<username>@localhost`
-unix_socket account; deletion marks the row and the helper drops the database,
-clears database grants and re-grants the user's remaining active databases.
+unix_socket account with an explicit table/data/DDL privilege list (SELECT,
+INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, temporary tables,
+locking, views, routines, events, triggers, DELETE HISTORY) but without global
+CREATE or database-level DROP. Tenants therefore cannot create untracked
+databases or drop/truncate their database tables from Adminer/SQL; deletion
+marks the row and the helper drops the database as root, clears database
+grants and re-grants the user's remaining active databases. The optional
+per-database password account receives the same restricted privilege list.
 
 Pass `password_user: true` (CLI `--password-user`) or
 `PATCH /v1/users/{user_id}/databases/{database_id}` with

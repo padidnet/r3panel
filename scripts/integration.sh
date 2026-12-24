@@ -242,6 +242,26 @@ if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER"
     echo "old database password still works after rotation" >&2
     exit 1
 fi
+log "tenant database grants deny destructive DDL"
+GRANTS="$("$MYSQL_BIN" --protocol=socket -uroot -N -e "SHOW GRANTS FOR '$SHOP_USER'@'localhost'")"
+printf '%s\n' "$GRANTS" | grep -q 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE'
+! printf '%s\n' "$GRANTS" | grep -q 'ALL PRIVILEGES'
+! printf '%s\n' "$GRANTS" | grep -Eq '(^|[ ,])DROP([ ,]|$)'
+runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \
+    "CREATE TABLE privilege_probe (id INT PRIMARY KEY, label VARCHAR(20)); INSERT INTO privilege_probe VALUES (1, 'ok'); ALTER TABLE privilege_probe ADD COLUMN note VARCHAR(20); ALTER TABLE privilege_probe DROP COLUMN note;"
+for statement in "DROP TABLE privilege_probe" "TRUNCATE TABLE privilege_probe" "DROP DATABASE shop_shopdb" "CREATE DATABASE shop_bypass"; do
+    if runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e "$statement" >/dev/null 2>&1; then
+        echo "tenant SQL unexpectedly allowed: $statement" >&2
+        exit 1
+    fi
+done
+if MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    shop_shopdb -e "DROP TABLE privilege_probe" >/dev/null 2>&1; then
+    echo "password database user unexpectedly allowed DROP TABLE" >&2
+    exit 1
+fi
+"$MYSQL_BIN" --protocol=socket -uroot -e 'DROP TABLE IF EXISTS shop_shopdb.privilege_probe'
+
 api POST "/v1/users/$SHOP_ID/databases/$DB_ID/backups" \
     '{"label":"nightly","size_bytes":1234,"status":"verified"}' >/tmp/backup.json
 BACKUP_ID="$(jq -r .id /tmp/backup.json)"

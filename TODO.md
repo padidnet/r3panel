@@ -307,3 +307,13 @@ each item is a concrete change, not a framework.
   defaults intact, `/v1/auth/me` includes empty `email`, and Adminer emits
   bundled `dark.css` (media) before the updated custom `adminer.css` with dark
   `prefers-color-scheme` palette (`401` unauthenticated).
+
+## Done — v0.9.10 tenant database grants without DROP
+
+- [x] Replaced tenant `GRANT ALL PRIVILEGES ON db.*` with an explicit list
+  (SELECT/INSERT/UPDATE/DELETE/CREATE/REFERENCES/INDEX/ALTER/temp tables/locks/
+  EXECUTE/views/routines/EVENT/TRIGGER/DELETE HISTORY) plus idempotent
+  `REVOKE DROP` for both unix_socket and optional password database accounts.
+- [x] Updated helper/plan tests, docs, security/audit notes and integration
+  checks verifying DROP TABLE/TRUNCATE/DROP DATABASE/CREATE DATABASE denial and
+  normal table/alter/index SQL.

@@ -408,11 +408,19 @@ created by the helper and granted to that one account:
 ```sql
 CREATE USER 'shop'@'localhost' IDENTIFIED VIA unix_socket;
 CREATE DATABASE `shop_shopdb`;
-GRANT ALL PRIVILEGES ON `shop_shopdb`.* TO 'shop'@'localhost';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER,
+      CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW,
+      CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY
+  ON `shop_shopdb`.* TO 'shop'@'localhost';
+REVOKE DROP ON `shop_shopdb`.* FROM 'shop'@'localhost';
 ```
 
-The kernel uid is the credential: nothing to store, rotate or leak, and another
-user cannot use the account even if it knows the name. Each database can also
+`DROP` is intentionally withheld: MariaDB denies `CREATE DATABASE` because no
+global `CREATE` privilege exists, and denying `DROP` blocks dropping/truncating
+tables or the database itself, so database deletion stays a panel/helper action
+with audit and retention. The kernel uid is the credential: nothing to store,
+rotate or leak, and another user cannot use the account even if it knows the
+name. Each database can also
 opt into one password-authenticated account named `r3panel_db_<database>` at
 `localhost` (`r3panel_db_` cannot collide with a hosting username because
 `r3panel_` is reserved). The panel generates a 64-character secret, stores only

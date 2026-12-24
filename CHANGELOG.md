@@ -3,6 +3,18 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.10 — 2026-12-24
+
+### Changed
+
+- Tenant database grants are now an explicit MariaDB privilege list instead of
+  `ALL PRIVILEGES`: tenants can use tables, rows, alter/index/views/routines and
+  normal SQL, but lack global `CREATE DATABASE` and database-level `DROP`.
+  `DROP DATABASE`, `DROP TABLE` and `TRUNCATE` are denied by MariaDB, keeping
+  database deletion in the audited panel/helper workflow. The helper converges
+  existing accounts with an idempotent `REVOKE DROP`; the optional per-database
+  password account receives the same restricted list.
+
 ## v0.9.9 — 2026-12-24
 
 ### Added

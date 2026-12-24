@@ -107,7 +107,7 @@ fn starting_user_is_provisioned_and_marked_running() {
     assert!(!runner
         .log
         .iter()
-        .any(|line| line.contains("GRANT ALL PRIVILEGES ON `r3panel_")));
+        .any(|line| line.contains("GRANT ALL PRIVILEGES")));
     assert!(runner
         .log
         .iter()
@@ -179,8 +179,13 @@ fn provision_syncs_keys_databases_and_crontab() {
     );
     assert!(runner.log.iter().any(|line| {
         line.contains("CREATE DATABASE IF NOT EXISTS `shop_db`")
-            && line.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'shop'@'localhost'")
+            && line.contains("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE")
+            && line.contains("ON `shop_db`.* TO 'shop'@'localhost'")
     }));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| { line.contains("REVOKE DROP ON `shop_db`.* FROM 'shop'@'localhost'") }));
     // Disabled jobs are skipped; the helper also clears any legacy user
     // crontabs when migrating to the root dispatcher include.
     assert!(runner
@@ -1015,7 +1020,11 @@ fn password_database_user_is_converged_rotated_disabled_and_redacted() {
             && line.contains("IDENTIFIED BY '<redacted>'")
     }));
     assert!(runner.log.iter().any(|line| {
-        line.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
+        line.contains("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE")
+            && line.contains("ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
+    }));
+    assert!(runner.log.iter().any(|line| {
+        line.contains("REVOKE DROP ON `shop_db`.* FROM 'r3panel_db_shop_db'@'localhost'")
     }));
     assert!(!runner.log.iter().any(|line| line.contains(&first_password)));
 

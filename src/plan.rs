@@ -23,12 +23,28 @@ pub fn database_account_sql(username: &str) -> String {
     )
 }
 
+/// Database-level privileges granted to tenant accounts. `DROP` is withheld so
+/// tenants cannot drop their database, drop/truncate tables, or bypass the
+/// panel's database lifecycle/audit/backup path; the panel helper deletes
+/// databases as root. Existing `ALL PRIVILEGES` grants are tightened with an
+/// idempotent `REVOKE DROP` after the explicit grant.
+pub const DATABASE_PRIVILEGES: &str = "SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, \
+ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
+CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY";
+
+fn grant_database_sql(account: &str, name: &str) -> String {
+    format!(
+        "GRANT {DATABASE_PRIVILEGES} ON `{name}`.* TO '{account}'@'localhost';\n\
+         REVOKE DROP ON `{name}`.* FROM '{account}'@'localhost';\n"
+    )
+}
+
 /// SQL that creates one custom-named database and grants it to the user account.
 pub fn database_create_sql(username: &str, name: &str, charset: &str, collation: &str) -> String {
     let user = names::database_user(username);
     format!(
-        "CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET {charset} COLLATE {collation};\n\
-         GRANT ALL PRIVILEGES ON `{name}`.* TO '{user}'@'localhost';\n"
+        "CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET {charset} COLLATE {collation};\n{}",
+        grant_database_sql(&user, name)
     )
 }
 
@@ -38,8 +54,8 @@ pub fn database_password_upsert_sql(database_name: &str, password: &str) -> Stri
     let escaped = password.replace('\\', "\\\\").replace('\'', "''");
     format!(
         "CREATE USER IF NOT EXISTS '{account}'@'localhost' IDENTIFIED BY '{escaped}';\n\
-         ALTER USER '{account}'@'localhost' IDENTIFIED BY '{escaped}';\n\
-         GRANT ALL PRIVILEGES ON `{database_name}`.* TO '{account}'@'localhost';\n"
+         ALTER USER '{account}'@'localhost' IDENTIFIED BY '{escaped}';\n{}",
+        grant_database_sql(&account, database_name)
     )
 }
 
@@ -57,7 +73,7 @@ pub fn database_create_empty_sql(name: &str, charset: &str, collation: &str) -> 
 /// SQL that grants one database to an existing user account.
 pub fn database_grant_sql(username: &str, name: &str) -> String {
     let user = names::database_user(username);
-    format!("GRANT ALL PRIVILEGES ON `{name}`.* TO '{user}'@'localhost';\n")
+    grant_database_sql(&user, name)
 }
 
 /// SQL that drops one database.
@@ -355,7 +371,14 @@ mod tests {
         assert!(!account.contains("CREATE DATABASE"));
         let sql = database_create_sql("shop", "shop_db", "utf8mb4", "utf8mb4_unicode_ci");
         assert!(sql.contains("CREATE DATABASE IF NOT EXISTS `shop_db`"));
-        assert!(sql.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'shop'@'localhost'"));
+        assert!(sql.contains(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, \
+             CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
+             CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY \
+             ON `shop_db`.* TO 'shop'@'localhost';"
+        ));
+        assert!(sql.contains("REVOKE DROP ON `shop_db`.* FROM 'shop'@'localhost';"));
+        assert!(!sql.contains("GRANT ALL PRIVILEGES"));
         assert!(!sql.contains("ALL PRIVILEGES ON *.*"));
     }
 
@@ -364,9 +387,14 @@ mod tests {
         let sql = database_password_upsert_sql("shop_db", "s3cr'et");
         assert!(sql.contains("CREATE USER IF NOT EXISTS 'r3panel_db_shop_db'@'localhost'"));
         assert!(sql.contains("IDENTIFIED BY 's3cr''et'"));
-        assert!(
-            sql.contains("GRANT ALL PRIVILEGES ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
-        );
+        assert!(sql.contains(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, \
+             CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
+             CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY \
+             ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost';"
+        ));
+        assert!(sql.contains("REVOKE DROP ON `shop_db`.* FROM 'r3panel_db_shop_db'@'localhost';"));
+        assert!(!sql.contains("GRANT ALL PRIVILEGES"));
         assert!(database_password_drop_sql("shop_db")
             .contains("DROP USER IF EXISTS 'r3panel_db_shop_db'@'localhost'"));
     }
