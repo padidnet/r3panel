@@ -373,3 +373,10 @@ each item is a concrete change, not a framework.
 - [x] Overrode bundled dark.css `thead th a` yellow links, `.icon` invert filter,
   checked-row hover and edit-fields hover colors with r3panel theme tokens.
 - [x] Added parity markers; released/deployed updated `adminer.css`.
+- [x] Committed as `4684dd2`; CI `51646396628` passed including integration.
+  Released `v0.9.13` with signed assets verified. Installed `adminer.css`
+  root-owned `0644` on `botsaz-pizza` and updated via `r3panel update 0.9.13`
+  (job id 13 completed, backup
+  `/var/backups/r3panel/updates/20261224T185047Z-0.9.12-to-0.9.13`, config
+  unchanged, hosted PIDs unchanged, health ok); verified served CSS contains
+  `.scrollable thead`, `thead th a`, and `filter: none` fixes.
