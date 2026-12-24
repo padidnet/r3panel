@@ -179,7 +179,7 @@ fn claim_update_job(
             true,
             true,
         ) {
-            Ok(_) => Err(detail),
+            Ok(()) => Err(detail),
             Err(cleanup) => Err(format!("{detail}; cleanup: {cleanup}")),
         };
     }
@@ -223,7 +223,6 @@ fn record_orphaned_update_failure(
     let mut store = store::Store::open(&database)
         .map_err(|error| format!("reopen state to record update failure: {error}"))?;
     control::fail_update_job(&mut store, config, job, stage, error, now(), false, false)
-        .map(|_| ())
         .map_err(|error| format!("record update failure: {error}"))
 }
 

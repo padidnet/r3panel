@@ -1569,7 +1569,7 @@ pub fn revoke_api_token(
 }
 
 /// Mark an update job failed, audit it, and optionally remove its trigger
-/// marker. Returns whether an active row was changed and any cleanup failures.
+/// marker. Returns any cleanup failures.
 #[allow(clippy::too_many_arguments)]
 pub fn fail_update_job(
     store: &mut store::Store,
@@ -1580,7 +1580,7 @@ pub fn fail_update_job(
     now: i64,
     require_active: bool,
     remove_marker: bool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let detail = update_job::single_line(detail, update_job::MAX_ERROR_LEN);
     let mut problems = Vec::new();
     let finished = match store.finish_update_job(job.id, "failed", stage, "", &detail, now) {
@@ -1614,7 +1614,7 @@ pub fn fail_update_job(
         }
     }
     if problems.is_empty() {
-        Ok(finished)
+        Ok(())
     } else {
         Err(problems.join("; "))
     }
@@ -1638,7 +1638,7 @@ fn abort_update_request(
         true,
         true,
     ) {
-        Ok(_) => cause,
+        Ok(()) => cause,
         Err(cleanup) => ControlError::UpdateInvalid(format!("{cause}; cleanup: {cleanup}")),
     }
 }
