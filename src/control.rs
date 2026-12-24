@@ -1568,6 +1568,39 @@ pub fn revoke_api_token(
     Ok(())
 }
 
+fn abort_update_request(
+    store: &mut store::Store,
+    config: &config::Config,
+    job: &store::UpdateJob,
+    version: &str,
+    stage: &str,
+    cause: ControlError,
+    now: i64,
+) -> ControlError {
+    let mut problems = Vec::new();
+    let detail = update_job::single_line(&cause.to_string(), update_job::MAX_ERROR_LEN);
+    match store.finish_update_job(job.id, "failed", stage, "", &detail, now) {
+        Ok(Some(_)) => {}
+        Ok(None) => problems.push(format!("job {} was no longer active", job.id)),
+        Err(error) => problems.push(format!("marking failed: {error}")),
+    }
+    let audit_detail = update_job::single_line(
+        &format!("job {} version {version} {stage} error {detail}", job.id),
+        update_job::MAX_ERROR_LEN,
+    );
+    if let Err(error) = audit_global(store, None, "update.failed", &audit_detail, now) {
+        problems.push(format!("auditing failure: {error}"));
+    }
+    if let Err(error) = queue::remove_update_request(&config.run_dir) {
+        problems.push(format!("removing update marker: {error}"));
+    }
+    if problems.is_empty() {
+        cause
+    } else {
+        ControlError::UpdateInvalid(format!("{cause}; cleanup: {}", problems.join("; ")))
+    }
+}
+
 /// Queue one signed control-plane update job for the root helper.
 pub fn request_update(
     store: &mut store::Store,
@@ -1593,21 +1626,26 @@ pub fn request_update(
         &format!("job {} version {version}", job.id),
         now,
     ) {
-        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
-        let _ = store.finish_update_job(job.id, "failed", "audit_failed", "", &detail, now);
-        return Err(error);
+        return Err(abort_update_request(
+            store,
+            config,
+            &job,
+            &version,
+            "audit_failed",
+            error,
+            now,
+        ));
     }
     if let Err(error) = queue::request_update(&config.run_dir) {
-        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
-        let _ = store.finish_update_job(job.id, "failed", "queue_failed", "", &detail, now);
-        let _ = audit_global(
+        return Err(abort_update_request(
             store,
-            None,
-            "update.failed",
-            &format!("job {} version {version} queue_failed", job.id),
+            config,
+            &job,
+            &version,
+            "queue_failed",
+            error.into(),
             now,
-        );
-        return Err(error.into());
+        ));
     }
     Ok(job)
 }
@@ -1645,25 +1683,13 @@ pub fn record_update_result(
     let backup_dir =
         update_job::validate_backup_dir(backup_dir).map_err(ControlError::UpdateInvalid)?;
     let error = update_job::single_line(error, update_job::MAX_ERROR_LEN);
-    let mut job = store
-        .update_job(id)?
-        .ok_or_else(|| ControlError::UpdateInvalid(format!("update job {id} does not exist")))?;
-    if !matches!(job.status.as_str(), "pending" | "running") {
-        return Err(ControlError::UpdateInvalid(format!(
-            "update job {id} is already finished"
-        )));
-    }
-    if !store.finish_update_job(id, status, &stage, &backup_dir, &error, now)? {
-        return Err(ControlError::UpdateInvalid(format!(
-            "update job {id} changed concurrently"
-        )));
-    }
-    job.status = status.to_string();
-    job.stage = stage;
-    job.backup_dir = backup_dir;
-    job.error = error;
-    job.finished_at = Some(now);
-    let _ = queue::remove_update_request(&config.run_dir);
+    let job = store
+        .finish_update_job(id, status, &stage, &backup_dir, &error, now)?
+        .ok_or_else(|| {
+            ControlError::UpdateInvalid(format!(
+                "update job {id} does not exist or is already finished"
+            ))
+        })?;
     let action = if status == "completed" {
         "update.complete"
     } else {
@@ -1675,6 +1701,12 @@ pub fn record_update_result(
     }
     if !job.error.is_empty() {
         detail.push_str(&format!(" error {}", job.error));
+    }
+    if let Err(error) = queue::remove_update_request(&config.run_dir) {
+        detail.push_str(&format!(
+            " marker_cleanup_error {}",
+            update_job::single_line(&error.to_string(), 128)
+        ));
     }
     let detail = update_job::single_line(&detail, update_job::MAX_ERROR_LEN);
     audit_global(store, None, action, &detail, now)?;

@@ -76,7 +76,7 @@ pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
 
 /// Request helper update work by writing the empty trigger marker. The helper
 /// reads the validated target version and state from SQLite.
-pub fn request_update(run_dir: &Path) -> io::Result<PathBuf> {
+pub fn request_update(run_dir: &Path) -> io::Result<()> {
     let queue = dir(run_dir);
     ensure_queue_dir(&queue)?;
     let target = queue.join(UPDATE_REQUEST);
@@ -94,7 +94,7 @@ pub fn request_update(run_dir: &Path) -> io::Result<PathBuf> {
         file.sync_all()?;
     }
     fs::rename(&temp, &target)?;
-    Ok(target)
+    Ok(())
 }
 
 /// Whether the update marker exists (regular file or unexpected entry); the

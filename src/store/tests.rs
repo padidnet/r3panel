@@ -922,12 +922,12 @@ fn update_jobs_allow_one_active_and_finish_once() {
         Err(StoreError::UpdateJobActive)
     ));
     assert_eq!(store.latest_update_job().unwrap().unwrap().id, job.id);
-    assert!(store.claim_update_job(job.id, 12).unwrap());
-    assert!(!store.claim_update_job(job.id, 13).unwrap());
-    let running = store.update_job(job.id).unwrap().unwrap();
+    let running = store.claim_update_job(job.id, 12).unwrap().unwrap();
+    assert!(store.claim_update_job(job.id, 13).unwrap().is_none());
     assert_eq!(running.status, "running");
     assert_eq!(running.stage, "claimed");
     assert_eq!(running.started_at, Some(12));
+    assert_eq!(store.update_job(job.id).unwrap().unwrap(), running);
     assert!(matches!(
         store.add_update_job("0.9.2", 13),
         Err(StoreError::UpdateJobActive)
@@ -941,10 +941,12 @@ fn update_jobs_allow_one_active_and_finish_once() {
             "",
             14
         )
-        .unwrap());
-    assert!(!store
+        .unwrap()
+        .is_some());
+    assert!(store
         .finish_update_job(job.id, "failed", "late", "", "late", 15)
-        .unwrap());
+        .unwrap()
+        .is_none());
     let done = store.update_job(job.id).unwrap().unwrap();
     assert_eq!(done.status, "completed");
     assert_eq!(done.finished_at, Some(14));

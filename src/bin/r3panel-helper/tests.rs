@@ -1611,7 +1611,11 @@ fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
 fn orphaned_update_failure_records_only_active_jobs() {
     let mut fixture = fixture("update-orphan");
     let job = fixture.store.add_update_job("0.9.2", 50).unwrap();
-    assert!(fixture.store.claim_update_job(job.id, 51).unwrap());
+    assert!(fixture
+        .store
+        .claim_update_job(job.id, 51)
+        .unwrap()
+        .is_some());
     record_orphaned_update_failure(&fixture.config, job.id, "worker_failed", "boom\nline").unwrap();
     let stored = fixture.store.update_job(job.id).unwrap().unwrap();
     assert_eq!(stored.status, "failed");
@@ -1626,7 +1630,8 @@ fn orphaned_update_failure_records_only_active_jobs() {
     assert!(fixture
         .store
         .finish_update_job(next.id, "completed", "completed", "/tmp/backup", "", 61)
-        .unwrap());
+        .unwrap()
+        .is_some());
     record_orphaned_update_failure(&fixture.config, next.id, "worker_failed", "late").unwrap();
     let completed = fixture.store.update_job(next.id).unwrap().unwrap();
     assert_eq!(completed.status, "completed");

@@ -143,26 +143,24 @@ fn claim_update_job(
     if !queue::update_requested(&config.run_dir).map_err(|error| error.to_string())? {
         return Ok(None);
     }
-    let Some(mut job) = store
+    let Some(job) = store
         .active_update_job()
         .map_err(|error| error.to_string())?
     else {
-        let _ = queue::remove_update_request(&config.run_dir);
+        queue::remove_update_request(&config.run_dir)
+            .map_err(|error| format!("remove stale update marker: {error}"))?;
         return Ok(None);
     };
-    if job.status != "pending" {
-        let _ = queue::remove_update_request(&config.run_dir);
-        return Ok(None);
-    }
     let version = update_job::validate_version(&job.target_version)?;
     let started = now();
-    if !store
+    let Some(claimed) = store
         .claim_update_job(job.id, started)
         .map_err(|error| error.to_string())?
-    {
-        let _ = queue::remove_update_request(&config.run_dir);
+    else {
+        queue::remove_update_request(&config.run_dir)
+            .map_err(|error| format!("remove stale update marker: {error}"))?;
         return Ok(None);
-    }
+    };
     if let Err(error) = store.audit(
         None,
         None,
@@ -171,15 +169,23 @@ fn claim_update_job(
         started,
     ) {
         let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
-        let _ = store.finish_update_job(job.id, "failed", "claim_failed", "", &detail, started);
-        let _ = queue::remove_update_request(&config.run_dir);
+        let mut problems = Vec::new();
+        match store.finish_update_job(job.id, "failed", "claim_failed", "", &detail, started) {
+            Ok(Some(_)) => {}
+            Ok(None) => problems.push(format!("job {} was no longer active", job.id)),
+            Err(cleanup_error) => problems.push(format!("marking failed: {cleanup_error}")),
+        }
+        if let Err(cleanup_error) = queue::remove_update_request(&config.run_dir) {
+            problems.push(format!("removing update marker: {cleanup_error}"));
+        }
+        if !problems.is_empty() {
+            return Err(format!("{detail}; cleanup: {}", problems.join("; ")));
+        }
         return Err(detail);
     }
-    queue::remove_update_request(&config.run_dir).map_err(|error| error.to_string())?;
-    job.status = "running".to_string();
-    job.stage = "claimed".to_string();
-    job.started_at = Some(started);
-    Ok(Some(job))
+    queue::remove_update_request(&config.run_dir)
+        .map_err(|error| format!("remove update marker: {error}"))?;
+    Ok(Some(claimed))
 }
 
 fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(), String> {
@@ -218,19 +224,22 @@ fn record_orphaned_update_failure(
         .map_err(|error| format!("reopen state to record update failure: {error}"))?;
     let detail = update_job::single_line(error, update_job::MAX_ERROR_LEN);
     let recorded_at = now();
-    if !store
+    let Some(job) = store
         .finish_update_job(job_id, "failed", stage, "", &detail, recorded_at)
         .map_err(|error| format!("record update failure: {error}"))?
-    {
+    else {
         return Ok(());
-    }
+    };
     store
         .audit(
             None,
             None,
             "update.failed",
             &update_job::single_line(
-                &format!("job {job_id} status failed {stage} error {detail}"),
+                &format!(
+                    "job {} version {} status failed {stage} error {detail}",
+                    job.id, job.target_version
+                ),
                 update_job::MAX_ERROR_LEN,
             ),
             recorded_at,

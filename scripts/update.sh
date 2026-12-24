@@ -216,7 +216,7 @@ install_atomic() {
     return 0
 }
 
-sync_web_dir() {
+sync_web_layout_checks() {
     src=$1
     [ -d "$src" ] && [ ! -L "$src" ] || return 1
     [ -f "$src/index.html" ] && [ ! -L "$src/index.html" ] || return 1
@@ -231,7 +231,10 @@ sync_web_dir() {
     fi
     chown root:root "$WEB_PATH" || return 1
     chmod 0755 "$WEB_PATH" || return 1
+}
 
+sync_web_directories() {
+    src=$1
     (cd "$src" && find . -type d -print) | LC_ALL=C sort > "$STAGE/web-dirs.$$" || return 1
     while IFS= read -r rel; do
         rel=${rel#./}
@@ -244,7 +247,10 @@ sync_web_dir() {
         fi
         install -d -m 0755 -o root -g root "$WEB_PATH/$rel" || return 1
     done < "$STAGE/web-dirs.$$"
+}
 
+sync_web_files() {
+    src=$1
     (cd "$src" && find . -type f -print) | LC_ALL=C sort > "$STAGE/web-files.$$" || return 1
     while IFS= read -r rel; do
         rel=${rel#./}
@@ -264,7 +270,10 @@ sync_web_dir() {
     tmp="$WEB_PATH/index.html.r3panel-new.$$"
     install -m 0644 -o root -g root "$src/index.html" "$tmp" || return 1
     mv -f -- "$tmp" "$WEB_PATH/index.html" || return 1
+}
 
+prune_web_stale() {
+    src=$1
     find "$WEB_PATH" -type f -print > "$STAGE/web-existing.$$" || return 1
     while IFS= read -r existing; do
         rel=${existing#"$WEB_PATH"/}
@@ -286,6 +295,14 @@ sync_web_dir() {
             rmdir -- "$dir" 2>/dev/null || true
         fi
     done < "$STAGE/web-existing-dirs.$$"
+}
+
+sync_web_dir() {
+    src=$1
+    sync_web_layout_checks "$src" || return 1
+    sync_web_directories "$src" || return 1
+    sync_web_files "$src" || return 1
+    prune_web_stale "$src" || return 1
     return 0
 }
 
@@ -408,18 +425,20 @@ capture_service_state() {
     fi
 }
 
-prepare_release() {
+select_release_target() {
     case "$(uname -m)" in
         x86_64) TARGET=x86_64-unknown-linux-musl ;;
         aarch64|arm64) TARGET=aarch64-unknown-linux-musl ;;
         *) fail "unsupported architecture $(uname -m)" ;;
     esac
     PACKAGE_NAME="r3panel-$TARGET.tar.gz"
+}
+
+stage_release_inputs() {
     STAGE=$(mktemp -d /var/tmp/r3panel-update.XXXXXX) || fail "cannot create staging directory"
     chmod 0755 "$STAGE" || fail "cannot set staging directory mode"
     fetch_dir="$STAGE/fetch"
     install -d -m 0755 -o root -g root "$fetch_dir" || fail "cannot create fetch directory"
-
     if [ -n "$PACKAGE_PATH" ]; then
         [ -f "$PACKAGE_PATH" ] || fail "package $PACKAGE_PATH not found"
         [ ! -L "$PACKAGE_PATH" ] || fail "package must not be a symlink"
@@ -434,28 +453,30 @@ prepare_release() {
         cp -- "$SIGNATURE_PATH" "$fetch_dir/SHA256SUMS.sig" || fail "cannot copy signature into staging"
         CHECKSUMS_PATH="$fetch_dir/SHA256SUMS"
         SIGNATURE_PATH="$fetch_dir/SHA256SUMS.sig"
-    else
-        PKG_BASENAME=$PACKAGE_NAME
-        PKG_FILE="$fetch_dir/$PKG_BASENAME"
-        release_base=${BASE_URL:-$DEFAULT_RELEASE_BASE}
-        case "$release_base" in
-            https://*) ;;
-            *) fail "--base-url must use https://" ;;
-        esac
-        release_url="${release_base%/}/v${TARGET_VERSION}"
-        CHECKSUMS_PATH="$fetch_dir/SHA256SUMS"
-        SIGNATURE_PATH="$fetch_dir/SHA256SUMS.sig"
-        download_file "$release_url/SHA256SUMS" "$CHECKSUMS_PATH"
-        download_file "$release_url/SHA256SUMS.sig" "$SIGNATURE_PATH"
-        download_file "$release_url/$PACKAGE_NAME" "$PKG_FILE"
+        return 0
     fi
+    PKG_BASENAME=$PACKAGE_NAME
+    PKG_FILE="$fetch_dir/$PKG_BASENAME"
+    release_base=${BASE_URL:-$DEFAULT_RELEASE_BASE}
+    case "$release_base" in
+        https://*) ;;
+        *) fail "--base-url must use https://" ;;
+    esac
+    release_url="${release_base%/}/v${TARGET_VERSION}"
+    CHECKSUMS_PATH="$fetch_dir/SHA256SUMS"
+    SIGNATURE_PATH="$fetch_dir/SHA256SUMS.sig"
+    download_file "$release_url/SHA256SUMS" "$CHECKSUMS_PATH"
+    download_file "$release_url/SHA256SUMS.sig" "$SIGNATURE_PATH"
+    download_file "$release_url/$PACKAGE_NAME" "$PKG_FILE"
+}
 
+verify_release_artifacts() {
     [ -n "$TRUSTED_KEY_PATH" ] || TRUSTED_KEY_PATH=$TRUSTED_KEY
-    root_owned_regular "$TRUSTED_KEY_PATH" || fail "trusted release key $TRUSTED_KEY_PATH must be root-owned, non-symlink and not group/world writable"
+    root_owned_regular "$TRUSTED_KEY_PATH" \
+        || fail "trusted release key $TRUSTED_KEY_PATH must be root-owned, non-symlink and not group/world writable"
     openssl pkeyutl -verify -pubin -inkey "$TRUSTED_KEY_PATH" -rawin \
         -in "$CHECKSUMS_PATH" -sigfile "$SIGNATURE_PATH" >/dev/null 2>&1 \
         || fail "release checksum signature verification failed"
-
     expected_sha=$(awk -v want="$PKG_BASENAME" '
         {
             name = $2
@@ -470,7 +491,9 @@ prepare_release() {
     printf '%s' "$expected_sha" | grep -Eq '^[0-9a-f]{64}$' || fail "malformed checksum for $PKG_BASENAME"
     PKG_SHA=$(sha256sum "$PKG_FILE" | awk '{print $1}')
     [ "$PKG_SHA" = "$expected_sha" ] || fail "SHA-256 mismatch for $PKG_BASENAME"
+}
 
+extract_release_package() {
     entries="$STAGE/archive.entries"
     tar -tzf "$PKG_FILE" > "$entries" || fail "package is not a valid tar.gz archive"
     [ -s "$entries" ] || fail "package archive is empty"
@@ -505,7 +528,9 @@ prepare_release() {
     done
     [ -d "$NEW_ROOT/web/assets" ] || fail "package is missing web/assets"
     chmod 0755 "$NEW_ROOT/r3panel" "$NEW_ROOT/r3panel-helper" || fail "cannot prepare staged binaries"
+}
 
+validate_staged_release() {
     new_line=$("$NEW_ROOT/r3panel" version 2>/dev/null) || fail "staged r3panel binary cannot run on this host"
     NEW_VERSION=${new_line#r3panel }
     [ "$new_line" = "r3panel $NEW_VERSION" ] && is_version "$NEW_VERSION" \
@@ -516,11 +541,17 @@ prepare_release() {
     if [ -n "$TARGET_VERSION" ] && [ "$NEW_VERSION" != "$TARGET_VERSION" ]; then
         fail "package version $NEW_VERSION does not match requested $TARGET_VERSION"
     fi
-    if ! version_ge "$NEW_VERSION" "$OLD_VERSION"; then
-        if [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
-            fail "refusing downgrade from $OLD_VERSION to $NEW_VERSION (use --allow-downgrade)"
-        fi
+    if ! version_ge "$NEW_VERSION" "$OLD_VERSION" && [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
+        fail "refusing downgrade from $OLD_VERSION to $NEW_VERSION (use --allow-downgrade)"
     fi
+}
+
+prepare_release() {
+    select_release_target
+    stage_release_inputs
+    verify_release_artifacts
+    extract_release_package
+    validate_staged_release
 }
 
 stop_control_plane() {
@@ -552,12 +583,9 @@ stop_control_plane() {
     fi
 }
 
-create_backup() {
-    stage "creating a root-only update backup"
+prepare_backup_directory() {
     for dir in /var/backups "/var/backups/r3panel" "$BACKUP_ROOT"; do
-        if [ -L "$dir" ]; then
-            fail "refusing symlinked backup path $dir"
-        fi
+        [ ! -L "$dir" ] || fail "refusing symlinked backup path $dir"
     done
     if [ ! -d /var/backups ]; then
         install -d -m 0755 -o root -g root /var/backups || fail "cannot create /var/backups"
@@ -578,6 +606,9 @@ create_backup() {
     done
     install -d -m 0700 -o root -g root "$BACKUP_DIR" || fail "cannot create backup"
     install -d -m 0700 -o root -g root "$BACKUP_DIR/state" || fail "cannot create state backup"
+}
+
+copy_backup_control_files() {
     cp -a "$CONFIG_PATH" "$BACKUP_DIR/r3panel.conf" || fail "cannot back up configuration"
     cp -a "$MANIFEST" "$BACKUP_DIR/install-manifest" || fail "cannot back up manifest"
     cp -a "$BIN_PATH" "$BACKUP_DIR/r3panel" || fail "cannot back up r3panel binary"
@@ -593,6 +624,9 @@ create_backup() {
         tar -C "$WEB_ROOT" -czf "$BACKUP_DIR/web.tar.gz" web || fail "cannot back up WebUI"
         HAD_WEB=1
     fi
+}
+
+copy_backup_state_files() {
     for state_file in state.db state.db-wal state.db-shm secrets.key; do
         if [ -e "$STATE_DIR/$state_file" ]; then
             cp -a "$STATE_DIR/$state_file" "$BACKUP_DIR/state/$state_file" \
@@ -600,12 +634,18 @@ create_backup() {
         fi
     done
     [ -f "$BACKUP_DIR/state/state.db" ] || fail "state backup is incomplete"
+}
+
+create_backup() {
+    stage "creating a root-only update backup"
+    prepare_backup_directory
+    copy_backup_control_files
+    copy_backup_state_files
     META_STATUS=prepared
     write_meta || fail "cannot write backup metadata"
 }
 
-preflight_migration() {
-    stage "preflighting database migration against a copy of panel state"
+prepare_preflight_tree() {
     PRE="$STAGE/preflight"
     install -d -m 0755 -o root -g root "$PRE" || fail "cannot create preflight directory"
     install -d -m 0750 -o r3panel -g r3panel-web "$PRE/state" || fail "cannot create preflight state"
@@ -614,6 +654,9 @@ preflight_migration() {
     cp -a "$BACKUP_DIR/state/." "$PRE/state/" || fail "cannot copy state for preflight"
     chown -R r3panel:r3panel-web "$PRE/state" || fail "cannot set preflight state ownership"
     chmod 0750 "$PRE/state" || fail "cannot set preflight state mode"
+}
+
+render_preflight_config() {
     awk -v state="$PRE/state" -v run="$PRE/run" -v tenant_root="$PRE/home" '
         {
             original = $0
@@ -649,6 +692,9 @@ preflight_migration() {
     ' "$CONFIG_PATH" > "$PRE/r3panel.conf" || fail "cannot render preflight config"
     chown root:r3panel-web "$PRE/r3panel.conf" || fail "cannot set preflight config ownership"
     chmod 0640 "$PRE/r3panel.conf" || fail "cannot set preflight config mode"
+}
+
+preflight_init() {
     if ! "$NEW_ROOT/r3panel" --config "$PRE/r3panel.conf" init --json \
         > "$PRE/init.json" 2> "$PRE/init.err"; then
         cat "$PRE/init.err" >&2 || true
@@ -656,13 +702,23 @@ preflight_migration() {
     fi
     SCHEMA_AFTER=$(sed -n 's/.*"schema":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$PRE/init.json" | head -n 1)
     [ -n "$SCHEMA_AFTER" ] || fail "preflight migration returned no schema version"
+}
+
+preflight_migration() {
+    stage "preflighting database migration against a copy of panel state"
+    prepare_preflight_tree
+    render_preflight_config
+    preflight_init
     write_meta || fail "cannot update backup metadata"
 }
 
-restore_backup() {
+validate_restore_inputs() {
     [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ] || return 1
     [ -f "$BACKUP_DIR/r3panel" ] && [ -f "$BACKUP_DIR/r3panel-helper" ] || return 1
     [ -f "$BACKUP_DIR/state/state.db" ] || return 1
+}
+
+restore_release_files() {
     install_atomic "$BACKUP_DIR/r3panel" "$BIN_PATH" 0755 || return 1
     install_atomic "$BACKUP_DIR/r3panel-helper" "$HELPER_PATH" 0755 || return 1
     if [ "$HAD_UPDATER" -eq 1 ] && [ -f "$BACKUP_DIR/r3panel-update" ]; then
@@ -670,19 +726,25 @@ restore_backup() {
     else
         rm -f -- "$UPDATER_PATH" || return 1
     fi
+}
+
+restore_web_backup() {
     if [ "$HAD_WEB" -eq 1 ] && [ -f "$BACKUP_DIR/web.tar.gz" ]; then
         rb="$STAGE/rollback-web"
         rm -rf -- "$rb"
         mkdir -p "$rb" || return 1
         tar -xzf "$BACKUP_DIR/web.tar.gz" -C "$rb" || return 1
         sync_web_dir "$rb/web" || return 1
-    else
-        if [ -L "$WEB_PATH" ]; then
-            rm -f -- "$WEB_PATH" || return 1
-        elif [ -e "$WEB_PATH" ]; then
-            rm -rf -- "$WEB_PATH" || return 1
-        fi
+        return 0
     fi
+    if [ -L "$WEB_PATH" ]; then
+        rm -f -- "$WEB_PATH" || return 1
+    elif [ -e "$WEB_PATH" ]; then
+        rm -rf -- "$WEB_PATH" || return 1
+    fi
+}
+
+restore_state_backup() {
     for state_file in state.db state.db-wal state.db-shm secrets.key; do
         target="$STATE_DIR/$state_file"
         if [ -e "$BACKUP_DIR/state/$state_file" ]; then
@@ -693,6 +755,9 @@ restore_backup() {
             rm -f -- "$target" || return 1
         fi
     done
+}
+
+restore_metadata_backup() {
     if [ -f "$BACKUP_DIR/r3panel.conf" ]; then
         tmp="$CONFIG_PATH.rollback.$$"
         cp -a "$BACKUP_DIR/r3panel.conf" "$tmp" || return 1
@@ -703,6 +768,14 @@ restore_backup() {
         cp -a "$BACKUP_DIR/install-manifest" "$tmp" || return 1
         mv -f -- "$tmp" "$MANIFEST" || return 1
     fi
+}
+
+restore_backup() {
+    validate_restore_inputs || return 1
+    restore_release_files || return 1
+    restore_web_backup || return 1
+    restore_state_backup || return 1
+    restore_metadata_backup || return 1
     return 0
 }
 
@@ -829,19 +902,22 @@ on_exit() {
     exit "$rc"
 }
 
-select_backup() {
+resolve_backup_path() {
     if [ -n "$BACKUP_INPUT" ]; then
         BACKUP_DIR=$BACKUP_INPUT
-    else
-        [ -d "$BACKUP_ROOT" ] || fail "no update backups found under $BACKUP_ROOT"
-        BACKUP_DIR=
-        for candidate in "$BACKUP_ROOT"/*; do
-            if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$candidate/meta" ]; then
-                BACKUP_DIR=$candidate
-            fi
-        done
-        [ -n "$BACKUP_DIR" ] || fail "no update backups found under $BACKUP_ROOT"
+        return 0
     fi
+    [ -d "$BACKUP_ROOT" ] || fail "no update backups found under $BACKUP_ROOT"
+    BACKUP_DIR=
+    for candidate in "$BACKUP_ROOT"/*; do
+        if [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -f "$candidate/meta" ]; then
+            BACKUP_DIR=$candidate
+        fi
+    done
+    [ -n "$BACKUP_DIR" ] || fail "no update backups found under $BACKUP_ROOT"
+}
+
+validate_backup_metadata() {
     valid_abs_path "$BACKUP_DIR" || fail "backup path must be absolute"
     [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ] || fail "backup directory $BACKUP_DIR is missing or a symlink"
     [ "$(stat -c '%u' "$BACKUP_DIR")" = "0" ] || fail "backup directory must be root-owned"
@@ -866,6 +942,68 @@ select_backup() {
     fi
 }
 
+select_backup() {
+    resolve_backup_path
+    validate_backup_metadata
+}
+
+activate_release_files() {
+    stage "activating r3panel $NEW_VERSION"
+    SWITCHED=1
+    install -d -m 0755 -o root -g root /usr/local/sbin || fail "cannot prepare /usr/local/sbin"
+    install_atomic "$NEW_ROOT/r3panel" "$BIN_PATH" 0755 || fail "cannot install r3panel binary"
+    install_atomic "$NEW_ROOT/r3panel-helper" "$HELPER_PATH" 0755 || fail "cannot install helper binary"
+    install_atomic "$NEW_ROOT/scripts/update.sh" "$UPDATER_PATH" 0755 || fail "cannot install updater"
+    sync_web_dir "$NEW_ROOT/web" || fail "cannot install WebUI assets"
+    update_manifest || fail "cannot update install manifest"
+    installed_line=$("$BIN_PATH" version 2>/dev/null) || fail "installed r3panel binary cannot run"
+    [ "$installed_line" = "r3panel $NEW_VERSION" ] || fail "installed version does not match package"
+}
+
+apply_live_migration() {
+    if ! "$BIN_PATH" --config "$CONFIG_PATH" init --json \
+        > "$STAGE/init.json" 2> "$STAGE/init.err"; then
+        cat "$STAGE/init.err" >&2 || true
+        fail "r3panel init failed after activation"
+    fi
+    SCHEMA_AFTER=$(sed -n 's/.*"schema":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STAGE/init.json" | head -n 1)
+    [ -n "$SCHEMA_AFTER" ] || fail "r3panel init returned no schema version"
+    write_meta || fail "cannot write backup metadata"
+}
+
+start_updated_services() {
+    systemctl reset-failed r3panel.service r3panel-helper.service \
+        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
+    systemctl start r3panel.service || fail "could not start r3panel.service"
+    verify_panel_health "$NEW_VERSION" || fail "new r3panel panel failed its health check"
+    if [ "$FROM_HELPER" -eq 0 ]; then
+        systemctl start r3panel-helper.service || fail "r3panel-helper failed after update"
+    fi
+    if [ "$QUEUE_WAS_ACTIVE" -eq 1 ]; then
+        systemctl start r3panel-queue.path || fail "could not start r3panel-queue.path"
+        systemctl is-active --quiet r3panel-queue.path || fail "r3panel-queue.path is not active"
+    fi
+    if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
+        systemctl start r3panel-helper.timer || fail "could not start r3panel-helper.timer"
+        systemctl is-active --quiet r3panel-helper.timer || fail "r3panel-helper.timer is not active"
+    fi
+}
+
+finish_update_commit() {
+    if [ "$FROM_HELPER" -eq 1 ]; then
+        record_job_result completed completed "$BACKUP_DIR" "" \
+            || fail "could not record update job result"
+    fi
+    COMMITTED=1
+    SWITCHED=0
+    META_STATUS=installed
+    write_meta || echo "r3panel-update: warning: could not update backup metadata" >&2
+    prune_backups || echo "r3panel-update: warning: could not prune old backups" >&2
+    echo "r3panel updated: $OLD_VERSION -> $NEW_VERSION"
+    echo "  backup: $BACKUP_DIR"
+    echo "  health: ok (/v1/health); hosted services were not restarted"
+}
+
 main_update() {
     load_environment
     load_current_release
@@ -885,53 +1023,10 @@ main_update() {
     stop_control_plane 1
     create_backup
     preflight_migration
-    stage "activating r3panel $NEW_VERSION"
-    SWITCHED=1
-    install -d -m 0755 -o root -g root /usr/local/sbin || fail "cannot prepare /usr/local/sbin"
-    install_atomic "$NEW_ROOT/r3panel" "$BIN_PATH" 0755 || fail "cannot install r3panel binary"
-    install_atomic "$NEW_ROOT/r3panel-helper" "$HELPER_PATH" 0755 || fail "cannot install helper binary"
-    install_atomic "$NEW_ROOT/scripts/update.sh" "$UPDATER_PATH" 0755 || fail "cannot install updater"
-    sync_web_dir "$NEW_ROOT/web" || fail "cannot install WebUI assets"
-    update_manifest || fail "cannot update install manifest"
-    installed_line=$("$BIN_PATH" version 2>/dev/null) || fail "installed r3panel binary cannot run"
-    [ "$installed_line" = "r3panel $NEW_VERSION" ] || fail "installed version does not match package"
-
-    if ! "$BIN_PATH" --config "$CONFIG_PATH" init --json \
-        > "$STAGE/init.json" 2> "$STAGE/init.err"; then
-        cat "$STAGE/init.err" >&2 || true
-        fail "r3panel init failed after activation"
-    fi
-    SCHEMA_AFTER=$(sed -n 's/.*"schema":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STAGE/init.json" | head -n 1)
-    [ -n "$SCHEMA_AFTER" ] || fail "r3panel init returned no schema version"
-    write_meta || fail "cannot write backup metadata"
-
-    systemctl reset-failed r3panel.service r3panel-helper.service \
-        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
-    systemctl start r3panel.service || fail "could not start r3panel.service"
-    verify_panel_health "$NEW_VERSION" || fail "new r3panel panel failed its health check"
-    if [ "$FROM_HELPER" -eq 0 ]; then
-        systemctl start r3panel-helper.service || fail "r3panel-helper failed after update"
-    fi
-    if [ "$QUEUE_WAS_ACTIVE" -eq 1 ]; then
-        systemctl start r3panel-queue.path || fail "could not start r3panel-queue.path"
-        systemctl is-active --quiet r3panel-queue.path || fail "r3panel-queue.path is not active"
-    fi
-    if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
-        systemctl start r3panel-helper.timer || fail "could not start r3panel-helper.timer"
-        systemctl is-active --quiet r3panel-helper.timer || fail "r3panel-helper.timer is not active"
-    fi
-    if [ "$FROM_HELPER" -eq 1 ]; then
-        record_job_result completed completed "$BACKUP_DIR" "" \
-            || fail "could not record update job result"
-    fi
-    COMMITTED=1
-    SWITCHED=0
-    META_STATUS=installed
-    write_meta || true
-    prune_backups || true
-    echo "r3panel updated: $OLD_VERSION -> $NEW_VERSION"
-    echo "  backup: $BACKUP_DIR"
-    echo "  health: ok (/v1/health); hosted services were not restarted"
+    activate_release_files
+    apply_live_migration
+    start_updated_services
+    finish_update_commit
 }
 
 main_rollback() {

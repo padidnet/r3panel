@@ -1695,18 +1695,23 @@ impl Store {
             .optional()?)
     }
 
-    /// Atomically claim a pending update job for the root helper.
-    pub fn claim_update_job(&mut self, id: i64, now: i64) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
-            "UPDATE update_jobs
-                SET status = 'running', stage = 'claimed', started_at = ?1
-              WHERE id = ?2 AND status = 'pending'",
-            params![now, id],
-        )?;
-        Ok(changed == 1)
+    /// Atomically claim a pending update job and return the updated row.
+    pub fn claim_update_job(&mut self, id: i64, now: i64) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_jobs
+                    SET status = 'running', stage = 'claimed', started_at = ?1
+                  WHERE id = ?2 AND status = 'pending'
+              RETURNING id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at",
+                params![now, id],
+                row_to_update_job,
+            )
+            .optional()?)
     }
 
-    /// Finish a pending/running update job and return whether it changed.
+    /// Finish an active update job and return the updated row, if it existed.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_update_job(
         &mut self,
@@ -1716,15 +1721,20 @@ impl Store {
         backup_dir: &str,
         error: &str,
         now: i64,
-    ) -> Result<bool, StoreError> {
-        let changed = self.conn.execute(
-            "UPDATE update_jobs
-                SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
-                    finished_at = ?5
-              WHERE id = ?6 AND status IN ('pending', 'running')",
-            params![status, stage, backup_dir, error, now, id],
-        )?;
-        Ok(changed == 1)
+    ) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_jobs
+                    SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
+                        finished_at = ?5
+                  WHERE id = ?6 AND status IN ('pending', 'running')
+              RETURNING id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at",
+                params![status, stage, backup_dir, error, now, id],
+                row_to_update_job,
+            )
+            .optional()?)
     }
 
     /// List API token metadata for one user, oldest first.

@@ -25,6 +25,10 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   SQLite state.
 - Removed redundant post-claim/post-finish update-job re-reads, duplicate
   service-state capture in `r3panel-update`, and the generic `result` local.
+- Update claim/finish are single atomic SQLite `UPDATE ... RETURNING` calls;
+  request/claim cleanup errors are propagated (or recorded in the audit detail)
+  instead of discarded; `queue::request_update` returns `()`; updater
+  transaction steps are split into smaller single-purpose functions.
 
 ## v0.9.0 — 2026-12-23
 
