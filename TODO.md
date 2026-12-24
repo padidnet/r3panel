@@ -130,7 +130,7 @@ each item is a concrete change, not a framework.
 ## Done — v0.9.0 CLI/helper update job flow and v0.9.1 live verification
 
 - [x] Schema v18 `update_jobs` + `r3panel update <version>` unprivileged job
-      CLI (`status`, helper-only `record`); id-only queue marker triggers the
+      CLI (`status`, helper-only `record`); empty trigger marker triggers the
       root helper, which validates/claims the job, drops its DB handle and runs
       `r3panel-update --helper-job ID --version V`; worker records result.
 - [x] Helper `reconcile`/`drain` split and helper-job worker mode (does not

@@ -43,7 +43,7 @@ SFTP client → sshd → user uid (chroot root, start directory /id)
 WebDAV/browser/automation → nginx auth_request (cookie/Basic/scoped token) → files.sock → user Dufs
 browser → nginx :8443 static UI (/usr/share/r3panel/web) and same-origin /v1/ → unix socket → r3panel (cookie + CSRF or scoped token)
 automation → nginx /v1/ → unix socket → r3panel (Bearer/Basic scoped API token)
-CLI/panel state → update_jobs + id-only queue marker → r3panel-queue.path → r3panel-helper (root) claims job → fixed worker r3panel-update
+CLI/panel state → update_jobs + empty trigger marker → r3panel-queue.path → r3panel-helper (root) claims job → fixed worker r3panel-update
 release assets → r3panel-update (root worker) → pinned Ed25519 key verifies SHA256SUMS → staged binaries/web → state backup/preflight → r3panel/helper/web activation → update_jobs result
 ```
 
@@ -138,7 +138,7 @@ Residual risks, accepted for now:
 | `systemd-socket-proxyd` (files) | user uid | socket-activated bridge from root:`r3panel-web` `files.sock` to private `dufs/dufs.sock` |
 | systemd | PID 1 | trusted base system |
 | r3panel | none | no capabilities, `AF_UNIX` only |
-| **r3panel-helper update job** | root | claims a validated pending job from SQLite after the id-only queue marker; fixed worker path/argv, no marker commands/URLs/paths, one active job, closes DB before worker, does not stop itself; helper sandbox writes only fixed control-plane/backup/staging paths |
+| **r3panel-helper update job** | root | claims a validated pending job from SQLite after the empty trigger marker; fixed worker path/argv, no marker commands/URLs/paths, one active job, closes DB before worker, does not stop itself; helper sandbox writes only fixed control-plane/backup/staging paths |
 | **r3panel-update** | root | root-only worker: `flock`, pinned Ed25519 signature + SHA-256 verification, staged extraction, root-only backups, fixed install paths, control-plane unit stop/start only, preflight + health check + rollback; invoked by helper job or root maintenance, never network/panel input |
 | GitHub release signing key | offline/CI secret | Ed25519 private key exists only as the repository secret; public key pinned in `scripts/release-key.pub.pem`; release workflow fails closed if missing/mismatched |
 
@@ -264,8 +264,8 @@ that user's database. That is the isolation boundary.
     remove generated schedule state. Uninstall removes the include.
 23. Update jobs are local unprivileged intent only: `r3panel update <X.Y.Z>`
     runs as the panel state owner, validates the version, inserts one
-    `update_jobs` row (schema v18), audits and writes an id-only
-    `/run/r3panel/queue/update.req` marker; no HTTP/WebUI update endpoint
+    `update_jobs` row (schema v18), audits and writes an empty
+    `/run/r3panel/queue/update.req` trigger marker; no HTTP/WebUI update endpoint
     exists. The root helper validates the stored version, atomically claims
     one pending job, removes the marker, drops its database handle and runs
     the fixed worker path/argv under an exclusive `flock`; it never parses

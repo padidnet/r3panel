@@ -1638,8 +1638,17 @@ impl Store {
             Err(error) => return Err(error.into()),
         }
         let id = self.conn.last_insert_rowid();
-        self.update_job(id)?
-            .ok_or_else(|| StoreError::UpdateJobActive)
+        Ok(UpdateJob {
+            id,
+            target_version: target_version.to_string(),
+            status: "pending".to_string(),
+            stage: String::new(),
+            backup_dir: String::new(),
+            error: String::new(),
+            requested_at: now,
+            started_at: None,
+            finished_at: None,
+        })
     }
 
     /// Look up one update job.

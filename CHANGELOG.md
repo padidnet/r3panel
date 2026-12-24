@@ -11,13 +11,28 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   0.9.1` CLI job and root-helper claim/worker flow on the deployed panel
   instance. No schema, API, WebUI or configuration changes.
 
+## Unreleased
+
+### Fixed
+
+- Update worker job-result recording failures are no longer silently ignored:
+  the worker rolls back/fails if it cannot record `completed`, the failure path
+  reports a critical error, and the helper marks an orphaned active job failed
+  (`worker_failed`/`spawn_failed`) through a post-exit SQLite reopen instead of
+  spawning an unchecked CLI fallback.
+- Removed the unused update-marker job-id payload; `/run/r3panel/queue/update.req`
+  is now an empty trigger and the target version comes only from validated
+  SQLite state.
+- Removed redundant post-claim/post-finish update-job re-reads, duplicate
+  service-state capture in `r3panel-update`, and the generic `result` local.
+
 ## v0.9.0 — 2026-12-23
 
 ### Added
 
 - Unprivileged local update jobs: `r3panel update <version>` validates the
   target, queues one pending `update_jobs` row (schema v18), writes an
-  id-only `/run/r3panel/queue/update.req` marker and returns the job. The
+  empty `/run/r3panel/queue/update.req` trigger marker and returns the job. The
   existing `r3panel-queue.path` triggers the root helper, which drains tenant
   work, claims the pending job, drops its database handle and runs the signed
   updater worker with fixed argv (`--helper-job <id> --version <version>`).

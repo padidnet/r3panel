@@ -348,9 +348,9 @@ write_meta() {
 record_job_result() {
     [ -n "$HELPER_JOB_ID" ] || return 0
     [ "$JOB_RECORDED" -eq 0 ] || return 0
-    JOB_RECORDED=1
     if "$BIN_PATH" --config "$CONFIG_PATH" update record "$HELPER_JOB_ID" "$1" \
         --stage "$2" --backup-dir "$3" --error "$4" --json >/dev/null 2>&1; then
+        JOB_RECORDED=1
         return 0
     fi
     echo "r3panel-update: warning: could not record update job $HELPER_JOB_ID result" >&2
@@ -394,14 +394,7 @@ load_current_release() {
         || fail "unexpected installed r3panel version output"
     systemctl is-active --quiet r3panel.service \
         || fail "r3panel.service is not active; repair the installation before updating"
-    QUEUE_WAS_ACTIVE=0
-    if systemctl is-active --quiet r3panel-queue.path; then
-        QUEUE_WAS_ACTIVE=1
-    fi
-    TIMER_WAS_ACTIVE=0
-    if systemctl is-active --quiet r3panel-helper.timer; then
-        TIMER_WAS_ACTIVE=1
-    fi
+    capture_service_state
 }
 
 capture_service_state() {
@@ -824,7 +817,10 @@ on_exit() {
             if [ -z "$JOB_ERROR" ]; then
                 JOB_ERROR="update failed (exit $rc)"
             fi
-            record_job_result failed "$JOB_STAGE" "${BACKUP_DIR:-}" "$JOB_ERROR" || true
+            if ! record_job_result failed "$JOB_STAGE" "${BACKUP_DIR:-}" "$JOB_ERROR"; then
+                echo "r3panel-update: CRITICAL could not record failed status for update job $HELPER_JOB_ID" >&2
+                rc=1
+            fi
         fi
     fi
     if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
@@ -924,14 +920,15 @@ main_update() {
         systemctl start r3panel-helper.timer || fail "could not start r3panel-helper.timer"
         systemctl is-active --quiet r3panel-helper.timer || fail "r3panel-helper.timer is not active"
     fi
+    if [ "$FROM_HELPER" -eq 1 ]; then
+        record_job_result completed completed "$BACKUP_DIR" "" \
+            || fail "could not record update job result"
+    fi
     COMMITTED=1
     SWITCHED=0
     META_STATUS=installed
     write_meta || true
     prune_backups || true
-    if [ "$FROM_HELPER" -eq 1 ]; then
-        record_job_result completed completed "$BACKUP_DIR" "" || true
-    fi
     echo "r3panel updated: $OLD_VERSION -> $NEW_VERSION"
     echo "  backup: $BACKUP_DIR"
     echo "  health: ok (/v1/health); hosted services were not restarted"

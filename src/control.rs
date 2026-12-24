@@ -1597,7 +1597,7 @@ pub fn request_update(
         let _ = store.finish_update_job(job.id, "failed", "audit_failed", "", &detail, now);
         return Err(error);
     }
-    if let Err(error) = queue::request_update(&config.run_dir, job.id) {
+    if let Err(error) = queue::request_update(&config.run_dir) {
         let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
         let _ = store.finish_update_job(job.id, "failed", "queue_failed", "", &detail, now);
         let _ = audit_global(
@@ -1645,14 +1645,24 @@ pub fn record_update_result(
     let backup_dir =
         update_job::validate_backup_dir(backup_dir).map_err(ControlError::UpdateInvalid)?;
     let error = update_job::single_line(error, update_job::MAX_ERROR_LEN);
-    if !store.finish_update_job(id, status, &stage, &backup_dir, &error, now)? {
+    let mut job = store
+        .update_job(id)?
+        .ok_or_else(|| ControlError::UpdateInvalid(format!("update job {id} does not exist")))?;
+    if !matches!(job.status.as_str(), "pending" | "running") {
         return Err(ControlError::UpdateInvalid(format!(
-            "update job {id} does not exist or is already finished"
+            "update job {id} is already finished"
         )));
     }
-    let job = store
-        .update_job(id)?
-        .ok_or_else(|| ControlError::UpdateInvalid(format!("update job {id} is missing")))?;
+    if !store.finish_update_job(id, status, &stage, &backup_dir, &error, now)? {
+        return Err(ControlError::UpdateInvalid(format!(
+            "update job {id} changed concurrently"
+        )));
+    }
+    job.status = status.to_string();
+    job.stage = stage;
+    job.backup_dir = backup_dir;
+    job.error = error;
+    job.finished_at = Some(now);
     let _ = queue::remove_update_request(&config.run_dir);
     let action = if status == "completed" {
         "update.complete"

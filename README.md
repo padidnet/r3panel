@@ -158,7 +158,7 @@ r3panel update status         # latest job state, stage, backup and error
 ```
 
 The CLI runs as the unprivileged panel state owner, records one pending
-`update_jobs` row, writes an id-only `/run/r3panel/queue/update.req` marker and
+`update_jobs` row, writes an empty `/run/r3panel/queue/update.req` trigger marker and
 returns. The systemd path unit starts the root `r3panel-helper`, which drains
 tenant work, atomically claims the job, closes its database handle and runs
 the fixed-argv root worker `/usr/local/sbin/r3panel-update --helper-job <id>

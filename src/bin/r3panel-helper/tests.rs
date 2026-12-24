@@ -1576,7 +1576,7 @@ fn bandwidth_tally_prunes_usage_older_than_retention() {
 fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
     let mut fixture = fixture("update-claim");
     let job = fixture.store.add_update_job("0.9.1", 30).unwrap();
-    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    queue::request_update(&fixture.config.run_dir).unwrap();
     assert!(queue::update_requested(&fixture.config.run_dir).unwrap());
     let claimed = claim_update_job(&fixture.config, &mut fixture.store)
         .unwrap()
@@ -1590,7 +1590,7 @@ fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
         .any(|(action, _)| action == "update.helper.start"));
 
     // A stale marker for a running job is cleared without claiming it again.
-    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    queue::request_update(&fixture.config.run_dir).unwrap();
     assert!(claim_update_job(&fixture.config, &mut fixture.store)
         .unwrap()
         .is_none());
@@ -1600,9 +1600,35 @@ fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
         .store
         .finish_update_job(job.id, "failed", "rolled_back", "", "boom", 40)
         .unwrap();
-    queue::request_update(&fixture.config.run_dir, job.id).unwrap();
+    queue::request_update(&fixture.config.run_dir).unwrap();
     assert!(claim_update_job(&fixture.config, &mut fixture.store)
         .unwrap()
         .is_none());
     assert!(!queue::update_requested(&fixture.config.run_dir).unwrap());
+}
+
+#[test]
+fn orphaned_update_failure_records_only_active_jobs() {
+    let mut fixture = fixture("update-orphan");
+    let job = fixture.store.add_update_job("0.9.2", 50).unwrap();
+    assert!(fixture.store.claim_update_job(job.id, 51).unwrap());
+    record_orphaned_update_failure(&fixture.config, job.id, "worker_failed", "boom\nline").unwrap();
+    let stored = fixture.store.update_job(job.id).unwrap().unwrap();
+    assert_eq!(stored.status, "failed");
+    assert_eq!(stored.stage, "worker_failed");
+    assert_eq!(stored.error, "boom line");
+    assert!(stored.finished_at.is_some());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "update.failed"));
+
+    let next = fixture.store.add_update_job("0.9.3", 60).unwrap();
+    assert!(fixture
+        .store
+        .finish_update_job(next.id, "completed", "completed", "/tmp/backup", "", 61)
+        .unwrap());
+    record_orphaned_update_failure(&fixture.config, next.id, "worker_failed", "late").unwrap();
+    let completed = fixture.store.update_job(next.id).unwrap().unwrap();
+    assert_eq!(completed.status, "completed");
+    assert_eq!(completed.error, "");
 }

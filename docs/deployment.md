@@ -1212,8 +1212,8 @@ r3panel update status --json
 `r3panel update` runs as the unprivileged `r3panel` state owner (root CLI
 invocations drop privileges like other local commands). It validates `X.Y.Z`,
 inserts one pending `update_jobs` row (schema v18; partial unique index allows
-one pending/running job), writes an id-only `/run/r3panel/queue/update.req`
-marker, audits `update.request` and returns. The existing `r3panel-queue.path`
+one pending/running job), writes an empty `/run/r3panel/queue/update.req`
+trigger marker, audits `update.request` and returns. The existing `r3panel-queue.path`
 starts `r3panel-helper.service`, which drains pending tenant/rename work,
 reads the pending job from SQLite, validates its version, claims it
 (`running`/`claimed`/`started_at`), audits `update.helper.start`, removes the
@@ -1301,7 +1301,7 @@ never stored in the repository or installed on hosts.
 
 ### Transaction sequence
 
-1. The CLI records a pending update job and id-only queue marker; the queue
+1. The CLI records a pending update job and empty trigger marker; the queue
    path triggers the root helper. The worker takes a non-blocking `flock` on
    `/run/lock/r3panel-update.lock`; a second invocation fails cleanly.
 2. It verifies the signed package, extracts it into a root-owned temporary

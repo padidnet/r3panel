@@ -31,20 +31,20 @@ pub fn validate_version(value: &str) -> Result<String, String> {
 
 /// Bound a single-line value by replacing control characters and truncating.
 pub fn single_line(value: &str, max: usize) -> String {
-    let mut out = String::new();
+    let mut bounded = String::new();
     for character in value.chars() {
-        if out.len() + character.len_utf8() > max {
+        if bounded.len() + character.len_utf8() > max {
             break;
         }
         if character.is_control() {
-            if !out.ends_with(' ') {
-                out.push(' ');
+            if !bounded.ends_with(' ') {
+                bounded.push(' ');
             }
         } else {
-            out.push(character);
+            bounded.push(character);
         }
     }
-    out.trim().to_string()
+    bounded.trim().to_string()
 }
 
 /// Validate a backup directory value: empty or an absolute non-control path.

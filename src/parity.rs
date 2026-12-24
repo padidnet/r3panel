@@ -1267,7 +1267,7 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "UPDATE_BIN",
         "/usr/local/sbin/r3panel-update",
         "\"drain\" => reconcile",
-        "record_update_failure",
+        "record_orphaned_update_failure",
     ] {
         assert!(
             helper.contains(needle),

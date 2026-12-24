@@ -34,7 +34,6 @@ use r3panel::{
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
-const R3PANEL_BIN: &str = "/usr/local/bin/r3panel";
 
 const USAGE: &str = "\
 r3panel-helper <command>
@@ -104,35 +103,35 @@ fn run(args: Vec<String>) -> Result<(), String> {
 
     let started_at = now();
     if command == "reconcile" {
-        let result = reconcile(&config, &mut store, &mut runner);
-        if result.is_ok() {
+        let reconcile_result = reconcile(&config, &mut store, &mut runner);
+        if reconcile_result.is_ok() {
             if let Some(job) = claim_update_job(&config, &mut store)? {
                 drop(store);
                 drop(runner);
-                return run_update_job(&config_path, &job);
+                return run_update_job(&config, &job);
             }
         }
         let finished_at = now();
-        let ok = result.is_ok();
-        let error = result.as_ref().err().cloned().unwrap_or_default();
+        let ok = reconcile_result.is_ok();
+        let error = reconcile_result.as_ref().err().cloned().unwrap_or_default();
         if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
             eprintln!("r3panel-helper: failed to record helper state: {record_error}");
         }
-        return result;
+        return reconcile_result;
     }
-    let result = match command.as_str() {
+    let command_result = match command.as_str() {
         "boot" => boot(&config, &store, &mut runner),
         "drain" => reconcile(&config, &mut store, &mut runner),
         "purge" => purge(&config, &mut store, &mut runner),
         other => Err(format!("unknown command `{other}`")),
     };
     let finished_at = now();
-    let ok = result.is_ok();
-    let error = result.as_ref().err().cloned().unwrap_or_default();
+    let ok = command_result.is_ok();
+    let error = command_result.as_ref().err().cloned().unwrap_or_default();
     if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
         eprintln!("r3panel-helper: failed to record helper state: {record_error}");
     }
-    result
+    command_result
 }
 
 /// Claim the pending update job named by the queue marker. The marker has no
@@ -144,7 +143,7 @@ fn claim_update_job(
     if !queue::update_requested(&config.run_dir).map_err(|error| error.to_string())? {
         return Ok(None);
     }
-    let Some(job) = store
+    let Some(mut job) = store
         .active_update_job()
         .map_err(|error| error.to_string())?
     else {
@@ -177,14 +176,13 @@ fn claim_update_job(
         return Err(detail);
     }
     queue::remove_update_request(&config.run_dir).map_err(|error| error.to_string())?;
-    store
-        .update_job(job.id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("claimed update job {} disappeared", job.id))
-        .map(Some)
+    job.status = "running".to_string();
+    job.stage = "claimed".to_string();
+    job.started_at = Some(started);
+    Ok(Some(job))
 }
 
-fn run_update_job(config_path: &Path, job: &store::UpdateJob) -> Result<(), String> {
+fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(), String> {
     let status = Command::new(UPDATE_BIN)
         .arg("--helper-job")
         .arg(job.id.to_string())
@@ -193,33 +191,51 @@ fn run_update_job(config_path: &Path, job: &store::UpdateJob) -> Result<(), Stri
         .status();
     match status {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("update job {} exited with {status}", job.id)),
+        Ok(status) => {
+            let detail = format!("update worker exited with {status}");
+            record_orphaned_update_failure(config, job.id, "worker_failed", &detail)?;
+            Err(format!("update job {}: {detail}", job.id))
+        }
         Err(error) => {
             let detail = format!("could not launch updater: {error}");
-            record_update_failure(config_path, job.id, &detail);
+            record_orphaned_update_failure(config, job.id, "spawn_failed", &detail)?;
             Err(format!("update job {}: {detail}", job.id))
         }
     }
 }
 
-fn record_update_failure(config_path: &Path, job_id: i64, error: &str) {
+/// Record a failed state only when the worker did not already finish the job.
+/// This fallback runs without an open long-lived handle because an update may
+/// have migrated or restored the state database.
+fn record_orphaned_update_failure(
+    config: &config::Config,
+    job_id: i64,
+    stage: &str,
+    error: &str,
+) -> Result<(), String> {
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)
+        .map_err(|error| format!("reopen state to record update failure: {error}"))?;
     let detail = update_job::single_line(error, update_job::MAX_ERROR_LEN);
-    let _ = Command::new(R3PANEL_BIN)
-        .arg("--config")
-        .arg(config_path)
-        .args([
-            "update",
-            "record",
-            &job_id.to_string(),
-            "failed",
-            "--stage",
-            "failed",
-            "--backup-dir",
-            "",
-            "--error",
-            &detail,
-        ])
-        .status();
+    let recorded_at = now();
+    if !store
+        .finish_update_job(job_id, "failed", stage, "", &detail, recorded_at)
+        .map_err(|error| format!("record update failure: {error}"))?
+    {
+        return Ok(());
+    }
+    store
+        .audit(
+            None,
+            None,
+            "update.failed",
+            &update_job::single_line(
+                &format!("job {job_id} status failed {stage} error {detail}"),
+                update_job::MAX_ERROR_LEN,
+            ),
+            recorded_at,
+        )
+        .map_err(|error| format!("audit update failure: {error}"))
 }
 
 /// Execute privileged commands. `mock` records commands instead of running

@@ -13,6 +13,9 @@
 //! - it carries no command: the helper reads the desired state from SQLite.
 //!
 //! Duplicate requests coalesce: the same id is the same file name.
+//!
+//! The separate empty `update.req` marker only wakes the helper for a pending
+//! row in SQLite; it carries no command, version or path payload.
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,7 +27,7 @@ use crate::hosting;
 
 /// Request file suffix.
 const SUFFIX: &str = ".req";
-/// Update job marker file name (content is the numeric update job id).
+/// Empty update-job trigger marker file name.
 pub const UPDATE_REQUEST: &str = "update.req";
 /// Maximum accepted request file size.
 const MAX_REQUEST_BYTES: u64 = 64;
@@ -71,12 +74,9 @@ pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// Request one helper update job by id (content is metadata; helper reads the
-/// target version and state from SQLite).
-pub fn request_update(run_dir: &Path, job_id: i64) -> io::Result<PathBuf> {
-    if job_id <= 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "update job id"));
-    }
+/// Request helper update work by writing the empty trigger marker. The helper
+/// reads the validated target version and state from SQLite.
+pub fn request_update(run_dir: &Path) -> io::Result<PathBuf> {
     let queue = dir(run_dir);
     ensure_queue_dir(&queue)?;
     let target = queue.join(UPDATE_REQUEST);
@@ -86,12 +86,11 @@ pub fn request_update(run_dir: &Path, job_id: i64) -> io::Result<PathBuf> {
         .as_nanos();
     let temp = queue.join(format!(".update.{nonce}.tmp"));
     {
-        let mut file = fs::OpenOptions::new()
+        let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&temp)?;
-        writeln!(file, "{job_id}")?;
         file.sync_all()?;
     }
     fs::rename(&temp, &target)?;
@@ -261,12 +260,12 @@ mod tests {
         let run = temp("update-marker");
         enqueue(&run, 30000).unwrap();
         assert!(!update_requested(&run).unwrap());
-        request_update(&run, 7).unwrap();
+        request_update(&run).unwrap();
         assert!(update_requested(&run).unwrap());
         assert_eq!(pending(&run).unwrap(), vec![30000]);
         assert_eq!(
-            fs::read_to_string(dir(&run).join(UPDATE_REQUEST)).unwrap(),
-            "7\n"
+            fs::metadata(dir(&run).join(UPDATE_REQUEST)).unwrap().len(),
+            0
         );
         remove_update_request(&run).unwrap();
         assert!(!update_requested(&run).unwrap());

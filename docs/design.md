@@ -1270,7 +1270,7 @@ nginx/php-fpm/MariaDB/cron/sshd during panel updates.
 The local CLI is the routine update entry point. `r3panel update <X.Y.Z>` runs
 as the unprivileged panel state owner (the root CLI reexec drops to it like
 other local commands), validates the numeric version, inserts one `pending`
-row into schema-v18 `update_jobs`, audits `update.request`, writes an id-only
+row into schema-v18 `update_jobs`, audits `update.request`, writes an empty
 `/run/r3panel/queue/update.req` marker and returns immediately. A partial
 unique index permits at most one pending/running job. `r3panel update status`
 shows the latest row; there is no HTTP API or WebUI update trigger, so update
@@ -1281,9 +1281,9 @@ first drains normal tenant/rename work, thenâ€”if a non-directory marker existsâ
 reads the pending job from SQLite, validates its version, atomically claims it
 (`running`, `claimed`, `started_at`), audits `update.helper.start`, removes the
 marker, drops its SQLite connection and runner, and spawns the fixed root path
-`/usr/local/sbin/r3panel-update --helper-job <id> --version <version>`. Marker
-content is never parsed as a command or URL/package path; the helper never
-trusts panel-writable files for policy, so the panel can only ask for a signed
+`/usr/local/sbin/r3panel-update --helper-job <id> --version <version>`. The marker is
+an empty existence trigger and carries no command, URL or package path; the
+helper never trusts panel-writable files for policy, so the panel can only ask for a signed
 release checked against `/etc/r3panel/release-key.pub.pem` by the worker. The
 helper service stays alive while the child worker runs. Worker mode does not
 stop/start the helper service itself: it stops only panel/queue-path/timer
@@ -1291,12 +1291,15 @@ units, drains any late tenant requests through the helper's fixed `drain`
 subcommand, performs the signed backup/preflight/activation/health transaction
 from ADR-061, and records the terminal `completed`/`failed` job status,
 stage, error and backup directory through the installed CLI `update record`
-(which removes the marker and audits `update.complete`/`update.failed`).
+(which removes the marker and audits `update.complete`/`update.failed`). If
+the worker fails to record its terminal state or cannot be launched, the
+helper reopens the state database only after the worker has exited (no
+long-lived handle crosses the replacement) and marks an still-active job
+`failed` with `worker_failed`/`spawn_failed` before returning an error.
 Successful updates replace the helper binary atomically; the current helper
 process exits after the worker returns and the next invocation runs the new
-binary. The parent helper intentionally does not reopen the old database after
-the worker (which may have migrated or rolled back state); the update job rows
-and audit trail provide the run record instead of `helper_state`.
+binary. The update job rows and audit trail provide the run record instead of
+`helper_state`.
 
 To let the fixed-argv worker run inside the helper's existing sandbox, the
 helper unit's `ReadWritePaths` adds exactly the control-plane install/backup
