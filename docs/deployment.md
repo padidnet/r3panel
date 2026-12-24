@@ -876,7 +876,11 @@ stock upstream Adminer. nginx serves it only through the auth-gated
 `/adminer/<username>/adminer.css` location, and the stylesheet mirrors the
 WebUI palette and logo with no external assets or third-party theme dependency.
 It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
-loads its bundled dark stylesheet first, then this root-owned override).
+loads its bundled dark stylesheet first, then this root-owned override) and
+hides panel-managed or unavailable controls (create/drop/truncate database or
+table, move table, database selection checkboxes, server privileges/process
+links and the create-database form). MariaDB grants remain the enforcement
+boundary; hidden controls are a UI simplification only.
 Recheck the theme visually when bumping upstream Adminer because
 its selectors can change between releases; never edit `adminer.php` to adjust
 the theme. Routine `r3panel update` does not modify Adminer assets or this

@@ -3,6 +3,18 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.11 — 2026-12-24
+
+### Changed
+
+- Adminer theme now hides panel-managed/unavailable tenant controls that are
+  blocked by MariaDB grants: Create database (link, form and jump entry),
+  database drop/truncate/move buttons, database selection checkboxes and empty
+  drop footer, Privileges/Process list/Variables/Status server links, Kill
+  actions and privilege-edit controls. Normal table DDL/DML, row editing,
+  import/export and SQL console remain visible. MariaDB grants remain the
+  enforcement boundary.
+
 ## v0.9.10 — 2026-12-24
 
 ### Changed

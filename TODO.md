@@ -327,3 +327,13 @@ each item is a concrete change, not a framework.
   verified live `DROP TABLE`/`TRUNCATE`/`DROP DATABASE`/`CREATE DATABASE` are
   denied while CREATE/INSERT/ALTER/index work. Removed the temporary probe
   table; `test_test` remains intact.
+
+## Done — v0.9.11 hide unavailable Adminer controls
+
+- [x] Added CSS rules in `scripts/adminer.css` to hide Create database (link,
+  form and jump entry), drop/truncate/move database/table actions, database
+  selection checkboxes/drop footer, Privileges/Process list/Variables/Status
+  server links, Kill actions and privilege-edit controls while keeping allowed
+  SQL/schema/row/import/export actions visible.
+- [x] Added parity/integration assertions and deployment notes; MariaDB grants
+  remain the security boundary (UI hiding is cosmetic).

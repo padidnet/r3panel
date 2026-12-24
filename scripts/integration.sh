@@ -345,6 +345,9 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
 cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
 grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
+grep -q 'input\[type="submit"\]\[name="drop"\]' /tmp/adminer-theme.css
+grep -q 'input\[type="submit"\]\[name="truncate"\]' /tmp/adminer-theme.css
+grep -q 'a\[href\*="privileges="\]' /tmp/adminer-theme.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css")" = "401"
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"

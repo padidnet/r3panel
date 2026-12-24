@@ -1390,6 +1390,65 @@ table.layout tr:last-child td {
   }
 }
 
+/* Hide panel-managed or unavailable tenant actions (MariaDB grants enforce
+ * the real boundary; these rules keep the UI aligned with the allowed set). */
+#content p.links:has(a[href*="database="]:not([href*="db="])) {
+  display: none;
+}
+
+#content p.links a[href*="privileges="] {
+  display: none;
+}
+
+#jump-list a[href*="database="]:not([href*="db="]),
+#jump-list a[href*="privileges="],
+#jump-list a[href*="processlist="],
+#jump-list a[href*="variables="],
+#jump-list a[href*="status="] {
+  display: none;
+}
+
+#content input[type="submit"][name="drop"],
+#content input[type="submit"][name="truncate"],
+#content input[type="submit"][name="move"],
+#content input[type="submit"][name="kill"],
+#content input[type="submit"][value="Kill"],
+#content input[name="kill[]"],
+#content a[href*="&user="] {
+  display: none !important;
+}
+
+#content input[name="db[]"],
+#content table:has(input[name="db[]"]) td.hover,
+#content table:has(input[name="db[]"]) th.hover {
+  display: none;
+}
+
+#content .footer fieldset:has(input[name="drop"]):not(:has(input[name="optimize"])) {
+  display: none;
+}
+
+#content form:has(input[name="user"]):has(input[name="host"]),
+#content form:has(input[name="kill[]"]) input[id="check-all"] {
+  display: none;
+}
+
+#content:has(form > p > input[name="name"][data-maxlength="64"]) > h2,
+#content:has(form > p > input[name="name"][data-maxlength="64"]) > form {
+  display: none;
+}
+
+#content:has(form > p > input[name="name"][data-maxlength="64"])::before {
+  content: "Databases are managed from the r3panel panel.";
+  display: block;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--r3-border);
+  border-radius: 8px;
+  background: var(--r3-surface);
+  color: var(--r3-text-muted);
+}
+
 /* Responsive layout */
 @media (max-width: 800px) {
   #menu {

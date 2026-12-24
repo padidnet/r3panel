@@ -1245,6 +1245,18 @@ fn adminer_theme_is_self_hosted_and_wired() {
         !css.contains("url(http") && !css.contains("url(//"),
         "Adminer theme must not load remote assets"
     );
+    for selector in [
+        "input[type=\"submit\"][name=\"drop\"]",
+        "input[type=\"submit\"][name=\"truncate\"]",
+        "input[type=\"submit\"][name=\"move\"]",
+        "input[name=\"db[]\"]",
+        "a[href*=\"privileges=\"]",
+    ] {
+        assert!(
+            css.contains(selector),
+            "Adminer theme must hide unavailable controls: {selector}"
+        );
+    }
     let release = include_str!("../.github/workflows/release.yml");
     assert!(
         release.contains("scripts/adminer.css"),
