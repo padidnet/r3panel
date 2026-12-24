@@ -3,6 +3,23 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.17 — 2026-12-24
+
+### Changed
+
+- Adminer header cleanup: removed the Adminer name/version labels so the
+  logical left-hand context is the database dropdown (with logo mark), centered
+  the SQL/Import/Export/Create actions, added measured overflow into a `… More`
+  dropdown when items do not fit, and moved language and donation into a
+  clickable user dropdown. Removed the Adminer logout button/form.
+- Redesigned the table menu into clean table tabs (table name + separate
+  structure icon, active state, no duplicated `SELECT` labels) and hid the
+  empty "No tables." header entry. Select-page filters now render as compact
+  inline toolbar segments, query lines as a highlighted bar, and table/result
+  areas as centered card surfaces closer to modern SQL browsers.
+- Added header-enhancement script to the root-owned wrapper; all changes remain
+  additive over stock upstream Adminer.
+
 ## v0.9.16 — 2026-12-24
 
 ### Changed

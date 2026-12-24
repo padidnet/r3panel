@@ -468,12 +468,254 @@ function adminer_object()
 
         public function head($dark = null)
         {
-            if (isset($_GET['create']) && $_GET['create'] === '' && !isset($_GET['table'])) {
-                echo \Adminer\script(<<<'JS'
+            echo \Adminer\script(<<<'JS'
 (function () {
+  function r3SimplifyTables(tables) {
+    var items = tables.querySelectorAll('li');
+    var count = 0;
+    for (var i = 0; i < items.length; i++) {
+      var select = items[i].querySelector('a.select');
+      var structure = items[i].querySelector('a.structure');
+      if (!select && !structure) continue;
+      count++;
+      var active = (select && select.classList.contains('active')) || (structure && structure.classList.contains('active'));
+      if (select && structure) {
+        var name = structure.textContent.trim();
+        var structureActive = structure.classList.contains('active');
+        select.textContent = name;
+        select.title = 'Browse ' + name;
+        select.className = 'r3-table-link' + (active ? ' active' : '');
+        select.setAttribute('aria-label', 'Browse table ' + name);
+        structure.textContent = '';
+        structure.title = 'Show structure for ' + name;
+        structure.setAttribute('aria-label', 'Show structure for ' + name);
+        structure.className = 'r3-table-structure' + (structureActive ? ' active' : '');
+      } else if (select) {
+        select.className = 'r3-table-link' + (select.classList.contains('active') ? ' active' : '');
+      } else if (structure) {
+        var n = structure.textContent.trim();
+        structure.textContent = n;
+        structure.className = 'r3-table-link' + (structure.classList.contains('active') ? ' active' : '');
+      }
+    }
+    if (!count) tables.remove();
+  }
+
+  function r3SetupOverflow(wrap, actions, moreWrap, moreButton, moreMenu) {
+    var links = Array.prototype.slice.call(actions.querySelectorAll(':scope > a'));
+    if (!links.length) return;
+    links.forEach(function (link) { link.classList.add('r3-action-link'); });
+    var measure = document.createElement('div');
+    measure.className = 'r3-actions-measure';
+    measure.setAttribute('aria-hidden', 'true');
+    links.forEach(function (link) { measure.appendChild(link.cloneNode(true)); });
+    var moreMeasure = document.createElement('button');
+    moreMeasure.type = 'button';
+    moreMeasure.className = 'r3-more-button';
+    moreMeasure.innerHTML = '<span aria-hidden="true">…</span> More';
+    measure.appendChild(moreMeasure);
+    wrap.appendChild(measure);
+
+    function visibleCount() {
+      var available = wrap.clientWidth;
+      if (available <= 0) return links.length;
+      var nodes = measure.querySelectorAll('a');
+      var widths = [];
+      for (var i = 0; i < nodes.length; i++) widths.push(nodes[i].getBoundingClientRect().width);
+      var moreWidth = moreMeasure.getBoundingClientRect().width;
+      var style = getComputedStyle(actions);
+      var gap = parseFloat(style.columnGap || style.gap || '0') || 0;
+      var total = widths.reduce(function (sum, width) { return sum + width; }, 0) + gap * Math.max(0, links.length - 1);
+      if (total <= available) return links.length;
+      var used = 0;
+      var count = 0;
+      for (var j = 0; j < links.length; j++) {
+        var next = used + (count > 0 ? gap : 0) + widths[j];
+        if (next + gap + moreWidth <= available) {
+          used = next;
+          count++;
+        } else {
+          break;
+        }
+      }
+      return count;
+    }
+
+    var current = -1;
+    function render() {
+      var count = visibleCount();
+      if (count === current) return;
+      current = count;
+      links.forEach(function (link, index) {
+        if (index < count) {
+          if (link.parentNode !== actions) actions.appendChild(link);
+        } else if (link.parentNode !== moreMenu) {
+          moreMenu.appendChild(link);
+        }
+      });
+      var hidden = links.length - count;
+      moreWrap.hidden = hidden === 0;
+      if (hidden === 0) {
+        moreMenu.hidden = true;
+        moreButton.setAttribute('aria-expanded', 'false');
+        moreWrap.classList.remove('open');
+      }
+    }
+
+    function closeMore() {
+      moreMenu.hidden = true;
+      moreButton.setAttribute('aria-expanded', 'false');
+      moreWrap.classList.remove('open');
+    }
+
+    moreButton.addEventListener('click', function (event) {
+      event.stopPropagation();
+      var open = moreMenu.hidden;
+      moreMenu.hidden = !open;
+      moreButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+      moreWrap.classList.toggle('open', open);
+    });
+    document.addEventListener('click', function (event) { if (!moreWrap.contains(event.target)) closeMore(); });
+    document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMore(); });
+    window.addEventListener('resize', render);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(render).catch(function () {});
+    }
+    render();
+    requestAnimationFrame(render);
+  }
+
+  function r3EnhanceHeader() {
+    var menu = document.getElementById('menu');
+    var foot = document.getElementById('foot');
+    if (!menu || !foot || menu.dataset.r3Ready === '1') return;
+    menu.dataset.r3Ready = '1';
+    var h1 = menu.querySelector('h1');
+    var dbForm = null;
+    var langForm = null;
+    var actions = menu.querySelector('p.links');
+    var forms = menu.querySelectorAll(':scope > form');
+    for (var i = 0; i < forms.length; i++) {
+      if (forms[i].querySelector('#lang')) langForm = forms[i];
+      else if (forms[i].querySelector('#dbs')) dbForm = forms[i];
+    }
+    var tables = document.getElementById('tables');
+    var logins = document.getElementById('logins');
+    var logoutForm = null;
+    for (var j = 0; j < foot.children.length; j++) {
+      if (foot.children[j].tagName === 'FORM') {
+        logoutForm = foot.children[j];
+        break;
+      }
+    }
+    var logout = logoutForm ? logoutForm.querySelector('.logout') : null;
+    var donation = logoutForm ? logoutForm.querySelector('#donation') : null;
+
+    if (tables) r3SimplifyTables(tables);
+    if (tables && !tables.isConnected) tables = null;
+    if (logins && !logins.querySelector('a')) logins = null;
+
+    while (menu.firstChild) menu.removeChild(menu.firstChild);
+    if (h1) menu.appendChild(h1);
+    if (dbForm) menu.appendChild(dbForm);
+
+    var actionsWrap = document.createElement('div');
+    actionsWrap.className = 'r3-actions-wrap';
+    if (actions) {
+      actions.classList.add('r3-actions');
+      actionsWrap.appendChild(actions);
+    }
+    var moreWrap = document.createElement('div');
+    moreWrap.className = 'r3-nav-more';
+    moreWrap.hidden = true;
+    var moreButton = document.createElement('button');
+    moreButton.type = 'button';
+    moreButton.className = 'r3-more-button';
+    moreButton.setAttribute('aria-haspopup', 'menu');
+    moreButton.setAttribute('aria-expanded', 'false');
+    moreButton.innerHTML = '<span aria-hidden="true">…</span> More';
+    var moreMenu = document.createElement('div');
+    moreMenu.className = 'r3-more-menu';
+    moreMenu.setAttribute('role', 'menu');
+    moreMenu.hidden = true;
+    moreWrap.appendChild(moreButton);
+    moreWrap.appendChild(moreMenu);
+    actionsWrap.appendChild(moreWrap);
+    menu.appendChild(actionsWrap);
+
+    if (logout && logoutForm) {
+      var userWrap = document.createElement('div');
+      userWrap.className = 'r3-user-menu';
+      logout.classList.add('r3-user-trigger');
+      logout.setAttribute('role', 'button');
+      logout.setAttribute('tabindex', '0');
+      logout.setAttribute('aria-haspopup', 'menu');
+      logout.setAttribute('aria-expanded', 'false');
+      var logoutInput = logout.querySelector('#logout');
+      if (logoutInput) logoutInput.remove();
+      var dropdown = document.createElement('div');
+      dropdown.className = 'r3-user-dropdown';
+      dropdown.setAttribute('role', 'menu');
+      dropdown.hidden = true;
+      if (langForm) {
+        langForm.classList.add('r3-dropdown-row');
+        dropdown.appendChild(langForm);
+      }
+      if (donation) {
+        donation.classList.add('r3-dropdown-link');
+        donation.textContent = '♥ Donate to Adminer';
+        dropdown.appendChild(donation);
+      }
+      userWrap.appendChild(logout);
+      userWrap.appendChild(dropdown);
+      menu.appendChild(userWrap);
+      var toggleUser = function (open) {
+        var next = typeof open === 'boolean' ? open : dropdown.hidden;
+        dropdown.hidden = !next;
+        logout.setAttribute('aria-expanded', next ? 'true' : 'false');
+        userWrap.classList.toggle('open', next);
+        if (next) {
+          moreMenu.hidden = true;
+          moreButton.setAttribute('aria-expanded', 'false');
+          moreWrap.classList.remove('open');
+        }
+      };
+      logout.addEventListener('click', function () { toggleUser(); });
+      logout.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          toggleUser();
+        }
+      });
+      document.addEventListener('click', function (event) {
+        if (!userWrap.contains(event.target)) toggleUser(false);
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') toggleUser(false);
+      });
+    } else if (langForm) {
+      langForm.classList.add('r3-login-lang');
+      menu.appendChild(langForm);
+    }
+    if (logoutForm) logoutForm.remove();
+
+    if (tables || logins) {
+      var subnav = document.createElement('div');
+      subnav.className = 'r3-subnav';
+      if (tables) subnav.appendChild(tables);
+      if (logins) subnav.appendChild(logins);
+      foot.appendChild(subnav);
+    }
+
+    if (actions) r3SetupOverflow(actionsWrap, actions, moreWrap, moreButton, moreMenu);
+  }
+
   function r3InitCreateTable() {
+    var params = new URLSearchParams(location.search);
+    if (params.get('create') !== '' || params.has('table')) return;
     var form = document.getElementById('form');
     if (!form || form.dataset.r3CreateReady === '1') return;
+    if (!form.querySelector('input[name^="fields["][name$="][field]"]')) return;
     form.dataset.r3CreateReady = '1';
     var engine = form.querySelector('select[name="Engine"]');
     if (engine) {
@@ -514,15 +756,20 @@ function adminer_object()
       }
     }, true);
   }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', r3InitCreateTable);
-  } else {
+
+  function r3Init() {
+    r3EnhanceHeader();
     r3InitCreateTable();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', r3Init);
+  } else {
+    r3Init();
   }
 })();
 JS
-                );
-            }
+            );
             return true;
         }
     };

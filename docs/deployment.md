@@ -877,11 +877,16 @@ stock upstream Adminer. nginx serves it only through the auth-gated
 WebUI palette and logo with no external assets or third-party theme dependency.
 It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
 loads its bundled dark stylesheet first, then this root-owned override), moves
-Adminer's sidebar into an r3panel-style sticky top header (brand, database
-selector, SQL/Import/Export navigation, horizontal table strip, language and
-user/logout capsule), centers content in the same max-width 1400px canvas as the
-WebUI, and adds self-hosted inline SVG mask icons to header controls, navigation
-and table/action links. It also hides panel-managed or unavailable controls
+Adminer's sidebar into an r3panel-style sticky top header (logo mark and
+database selector on the left, centered SQL/Import/Export/Create actions with a
+measured `… More` overflow menu, and a user dropdown on the right containing
+language selection and the Adminer donation link; there is no Adminer logout
+button), adds a compact horizontal table-tab strip, centers content in the same
+max-width 1400px canvas as the WebUI, and adds self-hosted inline SVG mask icons
+to header controls, navigation, table tabs and content action links. Table
+tabs show clean table names with a structure icon instead of duplicate
+`SELECT`/table labels, and select-page filters render as compact inline toolbar
+segments. The theme also hides panel-managed or unavailable controls
 (database creation/deletion
 controls, server privileges/process/variables/status/user links and
 kill/grant/revoke actions). Table creation, alteration, move, truncate and drop

@@ -1256,6 +1256,10 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "#foot.foot",
         "r3-icon-user",
         "mask-image: var(--r3-icon",
+        ".r3-actions-wrap",
+        ".r3-more-menu",
+        ".r3-user-dropdown",
+        ".r3-table-link",
     ] {
         assert!(
             css.contains(selector),
@@ -1282,6 +1286,10 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "function head($dark = null)",
         "InnoDB (MySQL default)",
         "Add at least one column name before saving the table.",
+        "r3-actions-wrap",
+        "r3-more-menu",
+        "r3-user-dropdown",
+        "r3-table-link",
         "http_response_code(403)",
     ] {
         assert!(

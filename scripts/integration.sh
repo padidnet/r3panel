@@ -368,6 +368,8 @@ LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
 grep -q "shop_shopdb" /tmp/adminer-db.html
+grep -q "r3-actions-wrap" /tmp/adminer-db.html
+grep -q "r3-user-dropdown" /tmp/adminer-db.html
 for query in "database=" "privileges=" "processlist=" "variables=" "status=" "user="; do
     code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
         -o /tmp/adminer-blocked.txt -w '%{http_code}' \

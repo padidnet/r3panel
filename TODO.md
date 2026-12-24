@@ -445,3 +445,17 @@ each item is a concrete change, not a framework.
       `/var/backups/r3panel/updates/20261224T203008Z-0.9.15-to-0.9.16`).
       Verified health ok, config hash and PIDs unchanged, ACME active, and
       served Adminer theme hash/markers match the new top-header icon layout.
+
+
+## Done — v0.9.17 Adminer header cleanup and table navigation
+
+- [x] Hid Adminer name/version labels; left header is logo mark + database
+      selector.
+- [x] Centered header actions with measured `… More` overflow menu.
+- [x] Moved language picker and donation link into clickable user dropdown;
+      removed Adminer logout button/form.
+- [x] Replaced duplicated table `SELECT`/name list with clean table tabs
+      (name link + structure icon); hid empty "No tables." header entry.
+- [x] Styled select-page filters as inline toolbar segments and query line as
+      a highlighted bar; centered card/table layout closer to modern SQL UI.
+- [x] Updated wrapper script/theme markers, docs and version 0.9.17.
