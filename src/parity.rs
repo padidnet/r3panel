@@ -1251,6 +1251,9 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "input[type=\"submit\"][name=\"move\"]",
         "input[name=\"db[]\"]",
         "a[href*=\"privileges=\"]",
+        ".scrollable thead",
+        "thead th a",
+        "filter: none",
     ] {
         assert!(
             css.contains(selector),

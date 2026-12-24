@@ -3,6 +3,16 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.13 — 2026-12-24
+
+### Fixed
+
+- Adminer dark-mode table rendering: reset sticky header offset inside
+  `.scrollable` tables so headers no longer overlap the first data row, force
+  table-header links to inherit the theme text color instead of Adminer's
+  bundled dark stylesheet yellow, reset the bundled dark `.icon` invert filter,
+  and normalize checked/edited row colors.
+
 ## v0.9.12 — 2026-12-24
 
 ### Changed

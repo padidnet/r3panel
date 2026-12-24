@@ -423,6 +423,15 @@ thead th {
   text-transform: uppercase;
 }
 
+thead td a,
+thead th a,
+thead td a:visited,
+thead th a:visited,
+thead td a:hover,
+thead th a:hover {
+  color: inherit;
+}
+
 tbody th {
   background: transparent;
   color: var(--r3-text);
@@ -469,6 +478,21 @@ td.check {
 .js .checkable .checked td,
 .js .checkable .checked th {
   background: var(--r3-primary-soft);
+  color: var(--r3-text);
+}
+
+.js .checkable .checked:hover td,
+.js .checkable .checked:hover th {
+  background: var(--r3-primary-soft);
+}
+
+.js .checkable .checked a {
+  color: var(--r3-primary-hover);
+}
+
+#edit-fields tbody tr:hover td,
+#edit-fields tbody tr:hover th {
+  background: var(--r3-surface-muted);
 }
 
 th .column {
@@ -1153,6 +1177,10 @@ textarea.sqlarea {
   border-radius: 0;
 }
 
+.scrollable thead {
+  top: 0;
+}
+
 /* Login form */
 table.layout {
   width: min(420px, 100%);
@@ -1212,6 +1240,7 @@ table.layout tr:last-child td {
   border: 1px solid var(--r3-border);
   border-radius: 6px;
   background-color: var(--r3-primary-soft);
+  filter: none;
   vertical-align: middle;
 }
 

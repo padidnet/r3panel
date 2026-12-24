@@ -366,3 +366,10 @@ each item is a concrete change, not a framework.
   blocked GET routes and POST actions return `403` with the wrapper message,
   while database/alter/create-table/SQL/select pages return `200` with a
   logged-in Adminer session; temporary session/probe table cleaned up.
+
+## Done — v0.9.13 fix Adminer dark table rendering
+
+- [x] Fixed `.scrollable thead` sticky `top: 0` to stop header/first-row overlap.
+- [x] Overrode bundled dark.css `thead th a` yellow links, `.icon` invert filter,
+  checked-row hover and edit-fields hover colors with r3panel theme tokens.
+- [x] Added parity markers; released/deployed updated `adminer.css`.
