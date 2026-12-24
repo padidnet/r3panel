@@ -380,3 +380,19 @@ each item is a concrete change, not a framework.
   `/var/backups/r3panel/updates/20261224T185047Z-0.9.12-to-0.9.13`, config
   unchanged, hosted PIDs unchanged, health ok); verified served CSS contains
   `.scrollable thead`, `thead th a`, and `filter: none` fixes.
+
+
+## Done — v0.9.14 role routes, Adminer table actions, TUI role view
+
+- [x] Fixed Adminer create-table form: removed the broad CSS form/message
+      selector and misleading wording; kept database create/delete hidden.
+- [x] Relaxed Adminer CSS/wrapper so table create/alter/move/truncate/drop are
+      allowed; wrapper blocks only database creation/deletion plus server/user
+      administration actions (`403`). Restored database-scoped MariaDB `DROP`
+      so table DDL works; global `CREATE` remains denied.
+- [x] Added WebUI `/{root|user}/{username}/...` role routes, legacy redirects,
+      session/URL canonicalization, role-scoped navigation, role-aware internal
+      links/Files URLs, and clickable Root/User entries in the root dropdown.
+- [x] Added TUI `v` role switch with read-only tenant view scoped to the
+      selected account and role indicator.
+- [x] Updated docs/parity/integration tests; version bumped to 0.9.14.

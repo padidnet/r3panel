@@ -403,11 +403,16 @@ if (isset($_GET['database']) && !isset($_GET['db'])) {
     $r3panel_blocked = true;
 }
 if ($r3panel_method === 'POST') {
-    foreach (['drop', 'truncate', 'move', 'kill', 'grant', 'revoke'] as $r3panel_key) {
+    foreach (['kill', 'grant', 'revoke'] as $r3panel_key) {
         if (!empty($_POST[$r3panel_key])) {
             $r3panel_blocked = true;
             break;
         }
+    }
+    // Database deletion is a database-list/database-page POST; the same
+    // parameter on a db/table page is a table/view/event drop.
+    if (!empty($_POST['drop']) && (!isset($_GET['db']) || isset($_GET['database']))) {
+        $r3panel_blocked = true;
     }
 }
 if ($r3panel_blocked) {

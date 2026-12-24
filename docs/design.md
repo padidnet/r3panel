@@ -408,19 +408,22 @@ created by the helper and granted to that one account:
 ```sql
 CREATE USER 'shop'@'localhost' IDENTIFIED VIA unix_socket;
 CREATE DATABASE `shop_shopdb`;
-GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER,
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER,
       CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW,
       CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY
   ON `shop_shopdb`.* TO 'shop'@'localhost';
-REVOKE DROP ON `shop_shopdb`.* FROM 'shop'@'localhost';
 ```
 
-`DROP` is intentionally withheld: MariaDB denies `CREATE DATABASE` because no
-global `CREATE` privilege exists, and denying `DROP` blocks dropping/truncating
-tables or the database itself, so database deletion stays a panel/helper action
-with audit and retention. The kernel uid is the credential: nothing to store,
-rotate or leak, and another user cannot use the account even if it knows the
-name. Each database can also
+The explicit list is scoped to one database and includes `DROP` so tenants can
+create, alter, truncate and drop their own tables. MariaDB still denies
+`CREATE DATABASE` because no global `CREATE` privilege exists; database
+creation and deletion are blocked in the Adminer wrapper/UI and each database
+is created/deleted by the helper under the panel lifecycle and audit log. The
+`DROP` privilege is database-scoped in MariaDB and therefore cannot distinguish
+`DROP TABLE` from `DROP DATABASE` in arbitrary SQL; the Adminer wrapper is the
+database create/delete boundary for panel users. The kernel uid is the
+credential: nothing to store, rotate or leak, and another user cannot use the
+account even if it knows the name. Each database can also
 opt into one password-authenticated account named `r3panel_db_<database>` at
 `localhost` (`r3panel_db_` cannot collide with a hosting username because
 `r3panel_` is reserved). The panel generates a 64-character secret, stores only
@@ -1210,9 +1213,19 @@ mobile header plus bottom navigation. Light/dark variables follow OS
 System/Light/Dark toggle stored in local storage; the Adminer theme carries the
 same light/dark palette. Optional normalized user emails (schema v19) drive
 Gravatar avatars with an initials fallback and are stored for future account
-recovery. No Node runtime, SSR server, extra network listener or backend
-framework is added to hosts; Node/npm are development and CI/release-build
-tools only.
+recovery. Views are role-separated and URL-addressable as
+`/{role}/{username}/...`: root pages live under
+`/root/<username>/{dashboard,users,packages,jobs,audit,metrics}` and user
+pages under
+`/user/<username>/{files,account,databases,domains,cronjobs,security}`. A root
+account's user dropdown exposes separate clickable `Root` and `User` role
+entries, normal users stay in the user role, and `RoleLayout` canonicalizes the
+route username/role against the authoritative session; legacy unprefixed
+routes redirect to the matching role-prefixed URL. The TUI mirrors this with a
+`v` role toggle between the root operator screens and a read-only user view
+scoped to the selected hosting account. No Node runtime, SSR server, extra
+network listener or backend framework is added to hosts; Node/npm are
+development and CI/release-build tools only.
 
 Release CI builds the frontend once with a pinned Node 22 and lockfile, publishes
 `r3panel-web-<version>.tar.gz` plus SHA-256, and bundles the same static output

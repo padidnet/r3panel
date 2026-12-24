@@ -28,6 +28,7 @@ import {
 } from "../lib/dufs";
 import { apiErrorMessage } from "../lib/api";
 import { currentUser } from "../lib/session";
+import { useRole } from "../lib/role";
 import "../styles/files.css";
 
 interface MoveTarget {
@@ -113,6 +114,7 @@ async function collectDropEntries(dataTransfer: DataTransfer | null): Promise<Up
 }
 
 export function FilesPage() {
+  const role = useRole();
   const location = useLocation();
   const navigate = useNavigate();
   const user = () => currentUser();
@@ -123,6 +125,8 @@ export function FilesPage() {
   const sort = () => params().get("sort") ?? undefined;
   const order = () => params().get("order") ?? undefined;
   const fileName = () => params().get("file") ?? "";
+  const filesBase = () => role.href("/files");
+  const filesHref = (params: Parameters<typeof dufsHref>[0]) => dufsHref(params, filesBase());
   const fileMode = (): "edit" | "view" => (params().get("mode") === "edit" ? "edit" : "view");
 
   const requestKey = createMemo(() => {
@@ -168,7 +172,7 @@ export function FilesPage() {
 
   function goToListing(pathValue: string, query = searchQuery()): void {
     navigate(
-      dufsHref({
+      filesHref({
         path: pathValue,
         q: query || undefined,
         sort: sort(),
@@ -233,7 +237,7 @@ export function FilesPage() {
     toast.success(`Moved ${target.entryName} to ${destinationPath}`);
     if (target.fromViewer) {
       const split = splitPath(destinationPath);
-      navigate(dufsHref({ path: split.dir, file: split.name, mode: target.returnMode ?? "view" }));
+      navigate(filesHref({ path: split.dir, file: split.name, mode: target.returnMode ?? "view" }));
       return;
     }
     const split = splitPath(destinationPath);
@@ -261,7 +265,7 @@ export function FilesPage() {
       setNameDialog(null);
       toast.success(`Created file ${raw}`);
       const split = splitPath(joinPath(path(), raw));
-      navigate(dufsHref({ path: split.dir, file: split.name, mode: "edit" }));
+      navigate(filesHref({ path: split.dir, file: split.name, mode: "edit" }));
       return;
     }
     const target = dialog.target;
@@ -303,7 +307,7 @@ export function FilesPage() {
     setDeleteTarget(null);
     toast.success(`Deleted ${target.displayName}`);
     if (target.fromViewer) {
-      navigate(dufsHref({ path: path() }));
+      navigate(filesHref({ path: path() }));
     } else {
       refresh();
     }
@@ -423,6 +427,7 @@ export function FilesPage() {
                 <div class="files-browser">
                   <FileToolbar
                     username={username()}
+                    base={filesBase()}
                     path={path()}
                     query={searchQuery()}
                     sort={sort()}
@@ -443,6 +448,7 @@ export function FilesPage() {
                     {(data) => (
                       <FileTable
                         username={username()}
+                        base={filesBase()}
                         path={path()}
                         query={searchQuery()}
                         sort={sort()}
@@ -467,6 +473,7 @@ export function FilesPage() {
           <Card>
             <FileViewer
               username={username()}
+              base={filesBase()}
               path={path()}
               fileName={fileName()}
               mode={fileMode()}

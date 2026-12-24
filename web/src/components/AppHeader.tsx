@@ -11,7 +11,8 @@ import {
 } from "solid-js";
 import { api } from "../lib/api";
 import { branding } from "../lib/branding";
-import { currentUser, isRoot, logout, refreshMe } from "../lib/session";
+import { currentUser, logout, refreshMe } from "../lib/session";
+import { roleBase, useRole } from "../lib/role";
 import { setTheme, theme, type ThemePreference } from "../lib/theme";
 import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
@@ -47,6 +48,7 @@ function UserMenu(props: {
   onClose: () => void;
 }) {
   const navigate = useNavigate();
+  const role = useRole();
   const [passwordOpen, setPasswordOpen] = createSignal(false);
   const user = () => currentUser();
   const displayName = () => {
@@ -125,9 +127,47 @@ function UserMenu(props: {
               </div>
             </div>
             <div class="user-menu-divider" aria-hidden="true" />
-            <A href="/account" class="menu-item" role="menuitem" onClick={props.onClose}>
-              Account settings
-            </A>
+            <Show when={user()?.role === "root"}>
+              <div class="user-menu-roles" role="group" aria-label="View role">
+                <span class="user-menu-role-label">View as</span>
+                <A
+                  href={`${roleBase("root", username())}/dashboard`}
+                  class="menu-item role-option"
+                  activeClass="menu-item-active"
+                  role="menuitem"
+                  onClick={props.onClose}
+                >
+                  <span class="role-option-copy">
+                    <strong>Root</strong>
+                    <span class="role-option-hint">Panel administration</span>
+                  </span>
+                  <Show when={role.role() === "root"}>
+                    <span class="role-option-check">Active</span>
+                  </Show>
+                </A>
+                <A
+                  href={`${roleBase("user", username())}/account`}
+                  class="menu-item role-option"
+                  activeClass="menu-item-active"
+                  role="menuitem"
+                  onClick={props.onClose}
+                >
+                  <span class="role-option-copy">
+                    <strong>User</strong>
+                    <span class="role-option-hint">Hosting account</span>
+                  </span>
+                  <Show when={role.role() === "user"}>
+                    <span class="role-option-check">Active</span>
+                  </Show>
+                </A>
+              </div>
+              <div class="user-menu-divider" aria-hidden="true" />
+            </Show>
+            <Show when={role.role() === "user"}>
+              <A href={role.href("/account")} class="menu-item" role="menuitem" onClick={props.onClose}>
+                Account settings
+              </A>
+            </Show>
             <button type="button" class="menu-item" role="menuitem" onClick={openPassword}>
               Change password
             </button>
@@ -174,6 +214,7 @@ function UserMenu(props: {
 }
 
 export function AppHeader(props: { items: NavItem[] }) {
+  const role = useRole();
   const location = useLocation();
   const brand = branding;
   const [openMenu, setOpenMenu] = createSignal<"more" | "user" | null>(null);
@@ -296,7 +337,7 @@ export function AppHeader(props: { items: NavItem[] }) {
     <header class="app-header" ref={headerRef}>
       <div class="app-header-inner">
         <A
-          href={isRoot() ? "/" : "/account"}
+          href={role.role() === "root" ? role.href("/dashboard") : role.href("/account")}
           class="header-brand"
           aria-label={`${brand().title} home`}
         >

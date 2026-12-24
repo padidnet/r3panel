@@ -165,8 +165,10 @@ Each user's MariaDB account is named `<username>` and authenticated by
 |---|---|
 | User app connects over `localhost` | authenticated by uid, no secret |
 | User app tries another user's database | `GRANT` denies it |
-| User tries `CREATE DATABASE` via Adminer/SQL | denied: no global `CREATE` privilege |
-| User tries `DROP DATABASE`/`DROP TABLE`/`TRUNCATE` | denied: explicit grant omits `DROP`; panel helper runs deletion as root |
+| User tries `CREATE DATABASE` via Adminer/SQL | denied: no global `CREATE` privilege and Adminer create route returns `403` |
+| User creates/alters/drops/truncates tables | allowed: explicit database-scoped grant includes `DROP`; table actions are not panel-managed |
+| User tries database deletion via Adminer UI | denied: wrapper blocks database-list `drop` POST and database route; panel/helper deletes as root |
+| User issues direct SQL `DROP DATABASE` on own database | possible because MariaDB `DROP` is database-scoped; Adminer wrapper/panel lifecycle are the database create/delete boundary |
 | A different Unix user tries the account | `unix_socket` rejects the uid |
 | Panel is compromised | it holds no database password and no grant rights |
 | TCP is hard-coded in an app | opt-in password user per DB (`r3panel_db_<db>`), encrypted secret in SQLite with separate `0600` state key; reveal/rotate logged |
@@ -300,9 +302,9 @@ that user's database. That is the isolation boundary.
 | Risk | Severity | Mitigation |
 |---|---|---|
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
-| Shared database account across users | critical | **never**: one account per user, grants scoped to one database with explicit privileges excluding `DROP` |
+| Shared database account across users | critical | **never**: one account per user, grants scoped to one database with explicit privileges and no global `CREATE`; `DROP` is database-scoped to permit table DDL |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
-| Adminer database access | high | root-owned wrapper/script and self-hosted theme; stock upstream Adminer; user FPM uid; panel-session/Basic `auth_request`; user assignment check; no DB password exposed; root-owned wrapper returns `403` for panel-managed routes/POST actions (create database, drop/truncate/move, privileges/processlist/variables/status/user, kill/grant/revoke); MariaDB grants omit global CREATE and database DROP/TRUNCATE |
+| Adminer database access | high | root-owned wrapper/script and self-hosted theme; stock upstream Adminer; user FPM uid; panel-session/Basic `auth_request`; user assignment check; no DB password exposed; root-owned wrapper returns `403` for database creation/deletion and unavailable server/user actions (create-database route, database-list drop, privileges/processlist/variables/status/user, kill/grant/revoke) while allowing table create/drop/truncate/move; MariaDB grants omit global `CREATE` and scope explicit privileges including table `DROP` per database |
 | User SSH key injection | high | strict plain-key validation; helper re-validates and re-hashes; root-owned `AuthorizedKeysFile`; no-follow `openat2`; sshd `sshd -t` before reload |
 | File access cross-user | high | `auth_request` cookie/Basic panel auth + user assignment; root-owned group `r3panel-web` `files.sock`; private user `dufs/` socket; Dufs runs user uid; no symlink escape |
 | Dufs proxy/socket exposure | medium | public socket mode `0660` root:`r3panel-web`; backend under `0700` user directory; nginx strips Authorization; Basic verified by panel with shared login throttle |

@@ -26,6 +26,34 @@ pub const SCREENS: [Screen; 9] = [
     Screen::Jobs,
 ];
 
+/// User-role screens in tab order (tenant-scoped read-only view).
+pub const USER_SCREENS: [Screen; 5] = [
+    Screen::Dashboard,
+    Screen::Domains,
+    Screen::Databases,
+    Screen::Keys,
+    Screen::Cron,
+];
+
+/// Active TUI view role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuiRole {
+    /// Operator/root view over all users and panel administration.
+    Root,
+    /// Read-only user view scoped to one hosting account.
+    User,
+}
+
+impl TuiRole {
+    /// Short display label.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::User => "user",
+        }
+    }
+}
+
 /// Top-level TUI screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -766,6 +794,12 @@ impl Message {
 pub struct TuiState {
     /// Active screen.
     pub screen: Screen,
+    /// Active view role.
+    pub role: TuiRole,
+    /// Hosting user id shown in user-role view.
+    pub role_user_id: Option<i64>,
+    /// Root screen restored when leaving user-role view.
+    pub root_screen: Screen,
     /// Loaded data.
     pub data: Data,
     /// Selection index per screen.
@@ -785,6 +819,9 @@ impl TuiState {
     pub fn new(data: Data) -> Self {
         Self {
             screen: Screen::Dashboard,
+            role: TuiRole::Root,
+            role_user_id: None,
+            root_screen: Screen::Dashboard,
             data,
             selection: [0; 9],
             modal: None,
@@ -794,42 +831,76 @@ impl TuiState {
         }
     }
 
+    /// Screens available in the active role, in tab order.
+    pub fn screens(&self) -> &'static [Screen] {
+        match self.role {
+            TuiRole::Root => &SCREENS,
+            TuiRole::User => &USER_SCREENS,
+        }
+    }
+
+    /// Hosting account displayed in user-role view.
+    pub fn active_user(&self) -> Option<&store::User> {
+        self.role_user_id
+            .and_then(|id| self.data.users.iter().find(|user| user.id == id))
+    }
+
+    /// Whether rows owned by `user_id` are visible in the active role.
+    pub fn shows_user(&self, user_id: i64) -> bool {
+        self.role == TuiRole::Root || self.role_user_id == Some(user_id)
+    }
+
     /// Selected row on the active screen.
     pub fn selected(&self) -> usize {
         self.selection[self.screen.index()]
     }
 
+    fn count_for(&self, screen: Screen) -> usize {
+        let root = self.role == TuiRole::Root;
+        match screen {
+            Screen::Dashboard => 0,
+            Screen::Users if root => self.data.users.len(),
+            Screen::Packages if root => self.data.packages.len(),
+            Screen::Domains => self
+                .data
+                .domains
+                .iter()
+                .filter(|domain| self.shows_user(domain.user_id))
+                .count(),
+            Screen::Databases => self
+                .data
+                .databases
+                .iter()
+                .filter(|row| self.shows_user(row.database.user_id))
+                .count(),
+            Screen::Keys => self
+                .data
+                .keys
+                .iter()
+                .filter(|row| self.shows_user(row.key.user_id))
+                .count(),
+            Screen::Cron => self
+                .data
+                .cron
+                .iter()
+                .filter(|row| self.shows_user(row.job.user_id))
+                .count(),
+            Screen::Audit if root => self.data.audit.len(),
+            Screen::Jobs if root => self.data.rename_jobs().len(),
+            _ => 0,
+        }
+    }
+
     /// Number of selectable rows on the active screen.
     pub fn row_count(&self) -> usize {
-        match self.screen {
-            Screen::Dashboard => 0,
-            Screen::Users => self.data.users.len(),
-            Screen::Packages => self.data.packages.len(),
-            Screen::Domains => self.data.domains.len(),
-            Screen::Databases => self.data.databases.len(),
-            Screen::Keys => self.data.keys.len(),
-            Screen::Cron => self.data.cron.len(),
-            Screen::Audit => self.data.audit.len(),
-            Screen::Jobs => self.data.rename_jobs().len(),
-        }
+        self.count_for(self.screen)
     }
 
     /// Replace loaded data and clamp every screen selection.
     pub fn set_data(&mut self, data: Data) {
         self.data = data;
-        let counts = [
-            0,
-            self.data.users.len(),
-            self.data.packages.len(),
-            self.data.domains.len(),
-            self.data.databases.len(),
-            self.data.keys.len(),
-            self.data.cron.len(),
-            self.data.audit.len(),
-            self.data.rename_jobs().len(),
-        ];
-        for (index, count) in counts.into_iter().enumerate() {
-            self.selection[index] = clamp_selection(self.selection[index], count);
+        for (index, screen) in SCREENS.iter().enumerate() {
+            self.selection[index] = clamp_selection(self.selection[index], self.count_for(*screen));
         }
     }
 
@@ -866,7 +937,17 @@ pub fn apply_key(state: &mut TuiState, key: Key) -> Option<Effect> {
             None
         }
         Key::Char('r') => Some(Effect::Refresh),
+        Key::Char('v') => {
+            switch_role(state);
+            None
+        }
         Key::Char('a') => {
+            if state.role == TuiRole::User {
+                state.set_message(Message::info(
+                    "user view is read-only; press v for the root view",
+                ));
+                return None;
+            }
             let choices = palette_for(state.screen, &state.data, state.selected());
             if choices.is_empty() {
                 state.set_message(Message::info("no actions on this screen"));
@@ -879,13 +960,22 @@ pub fn apply_key(state: &mut TuiState, key: Key) -> Option<Effect> {
             None
         }
         Key::Tab | Key::Right => {
-            switch_screen(state, (state.screen.index() + 1) % SCREENS.len());
+            let screens = state.screens();
+            let current = screens
+                .iter()
+                .position(|screen| *screen == state.screen)
+                .unwrap_or(0);
+            switch_screen(state, (current + 1) % screens.len());
             None
         }
         Key::BackTab | Key::Left => {
-            let current = state.screen.index();
+            let screens = state.screens();
+            let current = screens
+                .iter()
+                .position(|screen| *screen == state.screen)
+                .unwrap_or(0);
             let next = if current == 0 {
-                SCREENS.len() - 1
+                screens.len() - 1
             } else {
                 current - 1
             };
@@ -1015,9 +1105,63 @@ fn start_action(state: &mut TuiState, choice: ActionChoice) -> Option<Effect> {
 }
 
 fn switch_screen(state: &mut TuiState, index: usize) {
-    let index = index.min(SCREENS.len() - 1);
-    state.screen = SCREENS[index];
+    let screens = state.screens();
+    let index = index.min(screens.len() - 1);
+    state.screen = screens[index];
     state.message = None;
+}
+
+fn role_target_user_id(state: &TuiState) -> Option<i64> {
+    match state.screen {
+        Screen::Users => state.data.users.get(state.selected()).map(|user| user.id),
+        Screen::Domains => state
+            .data
+            .domains
+            .get(state.selected())
+            .map(|domain| domain.user_id),
+        Screen::Databases => state
+            .data
+            .databases
+            .get(state.selected())
+            .map(|row| row.database.user_id),
+        Screen::Keys => state
+            .data
+            .keys
+            .get(state.selected())
+            .map(|row| row.key.user_id),
+        Screen::Cron => state
+            .data
+            .cron
+            .get(state.selected())
+            .map(|row| row.job.user_id),
+        _ => state
+            .role_user_id
+            .or_else(|| state.data.users.first().map(|user| user.id)),
+    }
+}
+
+fn switch_role(state: &mut TuiState) {
+    match state.role {
+        TuiRole::Root => {
+            let Some(user_id) = role_target_user_id(state) else {
+                state.set_message(Message::error("no hosting user available"));
+                return;
+            };
+            state.root_screen = state.screen;
+            state.role = TuiRole::User;
+            state.role_user_id = Some(user_id);
+            state.screen = Screen::Dashboard;
+            state.message = Some(Message::info(format!(
+                "viewing user {}",
+                state.data.username(user_id)
+            )));
+        }
+        TuiRole::User => {
+            state.role = TuiRole::Root;
+            state.screen = state.root_screen;
+            state.message = Some(Message::info("viewing root"));
+        }
+    }
 }
 
 fn move_selection(state: &mut TuiState, delta: i32) {
@@ -1486,6 +1630,35 @@ mod tests {
         smaller.users.pop();
         state.set_data(smaller);
         assert_eq!(state.selection[Screen::Users.index()], 0);
+    }
+
+    #[test]
+    fn role_switch_scopes_user_view_and_returns_to_root() {
+        let mut state = TuiState::new(rich_data());
+        state.screen = Screen::Users;
+        apply_key(&mut state, Key::Char('v'));
+        assert_eq!(state.role, TuiRole::User);
+        assert_eq!(state.role_user_id, Some(30_000));
+        assert_eq!(state.screen, Screen::Dashboard);
+        assert_eq!(state.screens(), &USER_SCREENS);
+        apply_key(&mut state, Key::Char('2'));
+        assert_eq!(state.screen, Screen::Domains);
+        assert_eq!(state.row_count(), 1);
+        apply_key(&mut state, Key::Char('a'));
+        assert_eq!(state.modal, None);
+        assert!(state
+            .message
+            .as_ref()
+            .is_some_and(|message| message.text.contains("read-only")));
+        apply_key(&mut state, Key::Char('v'));
+        assert_eq!(state.role, TuiRole::Root);
+        assert_eq!(state.screen, Screen::Users);
+        state.selection[Screen::Users.index()] = 1;
+        apply_key(&mut state, Key::Char('v'));
+        assert_eq!(state.role_user_id, Some(30_001));
+        apply_key(&mut state, Key::Char('2'));
+        assert_eq!(state.screen, Screen::Domains);
+        assert_eq!(state.row_count(), 0);
     }
 
     #[test]

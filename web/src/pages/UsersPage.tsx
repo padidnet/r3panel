@@ -9,6 +9,7 @@ import { toast } from "../components/ui/Toast";
 import { api, apiErrorMessage } from "../lib/api";
 import { stateTone } from "../lib/format";
 import { isRoot } from "../lib/session";
+import { useRole } from "../lib/role";
 import type { User } from "../lib/types";
 
 const createFields: FieldSpec[] = [
@@ -44,6 +45,7 @@ const createFields: FieldSpec[] = [
 ];
 
 export function UsersPage() {
+  const role = useRole();
   const [users, usersActions] = createResource(() => api.get<User[]>("/v1/users"));
   const [search, setSearch] = createSignal("");
   const [addOpen, setAddOpen] = createSignal(false);
@@ -62,7 +64,7 @@ export function UsersPage() {
     { header: "ID", render: (user) => <code class="mono">{user.id}</code> },
     {
       header: "Username",
-      render: (user) => <A href={`/users/${user.id}`} class="link-strong">{user.username}</A>,
+      render: (user) => <A href={role.href(`/users/${user.id}`)} class="link-strong">{user.username}</A>,
     },
     { header: "Display name", render: (user) => user.display_name || "—" },
     { header: "Email", render: (user) => user.email || "—" },
@@ -80,7 +82,7 @@ export function UsersPage() {
     { header: "Package", render: (user) => user.package_id === null ? "—" : `#${user.package_id}` },
     {
       header: "",
-      render: (user) => <A href={`/users/${user.id}`} class="link-action">Manage</A>,
+      render: (user) => <A href={role.href(`/users/${user.id}`)} class="link-action">Manage</A>,
     },
   ];
 

@@ -23,21 +23,22 @@ import {
   ViewIcon,
 } from "./icons";
 
-function targetFor(path: string, entry: DufsPathItem): string {
+function targetFor(path: string, entry: DufsPathItem, base: string): string {
   const full = joinPath(path, entry.name);
-  if (isDirectory(entry)) return dufsHref({ path: full });
+  if (isDirectory(entry)) return dufsHref({ path: full }, base);
   const split = splitPath(full);
-  return dufsHref({ path: split.dir, file: split.name, mode: "view" });
+  return dufsHref({ path: split.dir, file: split.name, mode: "view" }, base);
 }
 
-function fileActionHref(path: string, entry: DufsPathItem, mode: "edit" | "view"): string {
+function fileActionHref(path: string, entry: DufsPathItem, mode: "edit" | "view", base: string): string {
   const full = joinPath(path, entry.name);
   const split = splitPath(full);
-  return dufsHref({ path: split.dir, file: split.name, mode });
+  return dufsHref({ path: split.dir, file: split.name, mode }, base);
 }
 
 export function FileTable(props: {
   username: string;
+  base: string;
   path: string;
   query: string;
   sort?: string;
@@ -51,12 +52,15 @@ export function FileTable(props: {
 
   function sortHref(column: string): string {
     const order = props.sort === column ? (props.order === "desc" ? "asc" : "desc") : "desc";
-    return dufsHref({
-      path: props.path,
-      q: props.query,
-      sort: column,
-      order,
-    });
+    return dufsHref(
+      {
+        path: props.path,
+        q: props.query,
+        sort: column,
+        order,
+      },
+      props.base,
+    );
   }
 
   function sortArrow(column: string): string {
@@ -113,7 +117,7 @@ export function FileTable(props: {
                           <FileKindIcon type={entry.path_type} class="file-kind-icon" />
                           <A
                             class="file-link"
-                            href={targetFor(props.path, entry)}
+                            href={targetFor(props.path, entry, props.base)}
                           >
                             {entry.name}
                           </A>
@@ -143,7 +147,7 @@ export function FileTable(props: {
                           <Show when={canView()}>
                             <A
                               class="file-action"
-                              href={fileActionHref(props.path, entry, "view")}
+                              href={fileActionHref(props.path, entry, "view", props.base)}
                               title="View file"
                               aria-label="View file"
                             >
@@ -175,7 +179,7 @@ export function FileTable(props: {
                           <Show when={canEdit()}>
                             <A
                               class="file-action"
-                              href={fileActionHref(props.path, entry, "edit")}
+                              href={fileActionHref(props.path, entry, "edit", props.base)}
                               title="Edit file"
                               aria-label="Edit file"
                             >

@@ -6,10 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
 
-use super::model::{
-    ActionChoice, CronRow, DatabaseRow, FieldKind, FormState, KeyRow, Message, Modal, Screen,
-    TuiState, SCREENS,
-};
+use super::model::{ActionChoice, FieldKind, FormState, Message, Modal, Screen, TuiRole, TuiState};
 use crate::domains;
 
 /// Render one complete frame.
@@ -39,6 +36,16 @@ fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
     } else {
         state.data.status.version.as_str()
     };
+    let role = match state.role {
+        TuiRole::Root => "role root".to_string(),
+        TuiRole::User => format!(
+            "role user:{}",
+            state
+                .active_user()
+                .map(|user| user.username.as_str())
+                .unwrap_or("?")
+        ),
+    };
     let line = Line::from(vec![
         Span::styled(
             format!(" r3panel {version} "),
@@ -52,6 +59,13 @@ fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
             state.screen.title().to_string(),
             Style::default().add_modifier(Modifier::BOLD),
         ),
+        Span::raw(" "),
+        Span::styled(
+            format!("[{role}]"),
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw(format!("   schema v{}", state.data.status.schema_version)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
@@ -59,7 +73,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &TuiState) {
 
 fn render_tabs(frame: &mut Frame, area: Rect, state: &TuiState) {
     let mut spans = Vec::new();
-    for (index, screen) in SCREENS.iter().enumerate() {
+    for (index, screen) in state.screens().iter().enumerate() {
         let style = if *screen == state.screen {
             Style::default()
                 .fg(Color::Black)
@@ -78,6 +92,10 @@ fn render_tabs(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_body(frame: &mut Frame, area: Rect, state: &TuiState) {
+    if !state.screens().contains(&state.screen) {
+        render_dashboard(frame, area, state);
+        return;
+    }
     match state.screen {
         Screen::Dashboard => render_dashboard(frame, area, state),
         Screen::Users => render_users(frame, area, state),
@@ -92,6 +110,10 @@ fn render_body(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
+    if state.role == TuiRole::User {
+        render_user_dashboard(frame, area, state);
+        return;
+    }
     let status = &state.data.status;
     let line = |label: &str, value: String| {
         Line::from(vec![
@@ -186,6 +208,141 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
     ];
     let paragraph = Paragraph::new(lines)
         .block(panel("Overview"))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(paragraph, area);
+}
+
+fn render_user_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
+    let Some(user) = state.active_user() else {
+        let paragraph =
+            Paragraph::new(Line::from("(no hosting user selected)")).block(panel("User overview"));
+        frame.render_widget(paragraph, area);
+        return;
+    };
+    let line = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<16}"), Style::default().fg(Color::Yellow)),
+            Span::raw(value),
+        ])
+    };
+    let mut lines = vec![
+        section("Account"),
+        line("id", user.id.to_string()),
+        line("username", user.username.clone()),
+        line(
+            "display_name",
+            if user.display_name.is_empty() {
+                "-".to_string()
+            } else {
+                user.display_name.clone()
+            },
+        ),
+        line(
+            "email",
+            if user.email.is_empty() {
+                "-".to_string()
+            } else {
+                user.email.clone()
+            },
+        ),
+        line("role", user.role.clone()),
+        line("state", user.state.clone()),
+        line(
+            "disabled",
+            if user.disabled { "yes" } else { "no" }.to_string(),
+        ),
+        line("php", user.php.clone()),
+        line("package", state.data.package_name(user.package_id)),
+        line("quota_mb", user.quota_mb.to_string()),
+        line("quota_inodes", user.quota_inodes.to_string()),
+        Line::from(""),
+        section("Usage"),
+    ];
+    if let Some(view) = state.data.bandwidth_for(user.id) {
+        lines.push(line(
+            "bandwidth",
+            format!(
+                "{} / {} bytes / limit {} MiB / {}%",
+                view.period,
+                view.used_bytes,
+                view.limit_mb,
+                view.percent
+                    .map(|percent| percent.to_string())
+                    .unwrap_or_else(|| "unlimited".to_string())
+            ),
+        ));
+    }
+    if let Some(limits) = state.data.limits_for(user.id) {
+        let effective = &limits.effective;
+        lines.push(line(
+            "limits",
+            format!(
+                "domains={} db={} keys={} cron={}",
+                effective.max_domains,
+                effective.max_databases,
+                effective.max_ssh_keys,
+                effective.max_cron_jobs
+            ),
+        ));
+        lines.push(line(
+            "resources",
+            format!(
+                "cpu={}% mem={}M io={} tasks={} rate={}KiB/s",
+                effective.cpu_quota_percent,
+                effective.memory_limit_mb,
+                effective.io_weight,
+                effective.max_processes,
+                effective.bandwidth_rate_kbps
+            ),
+        ));
+    }
+    lines.push(line(
+        "domains",
+        state
+            .data
+            .domains
+            .iter()
+            .filter(|domain| domain.user_id == user.id)
+            .count()
+            .to_string(),
+    ));
+    lines.push(line(
+        "databases",
+        state
+            .data
+            .databases
+            .iter()
+            .filter(|row| row.database.user_id == user.id)
+            .count()
+            .to_string(),
+    ));
+    lines.push(line(
+        "ssh keys",
+        state
+            .data
+            .keys
+            .iter()
+            .filter(|row| row.key.user_id == user.id)
+            .count()
+            .to_string(),
+    ));
+    lines.push(line(
+        "cron jobs",
+        state
+            .data
+            .cron
+            .iter()
+            .filter(|row| row.job.user_id == user.id)
+            .count()
+            .to_string(),
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Read-only user view. Press v to switch back to root.",
+        Style::default().fg(Color::DarkGray),
+    )));
+    let paragraph = Paragraph::new(lines)
+        .block(panel("User overview"))
         .wrap(Wrap { trim: false });
     frame.render_widget(paragraph, area);
 }
@@ -445,9 +602,13 @@ fn render_packages(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_domains(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Vec<String>> = state
+    let domains: Vec<_> = state
         .data
         .domains
+        .iter()
+        .filter(|domain| state.shows_user(domain.user_id))
+        .collect();
+    let rows: Vec<Vec<String>> = domains
         .iter()
         .map(|domain| {
             vec![
@@ -459,9 +620,7 @@ fn render_domains(frame: &mut Frame, area: Rect, state: &TuiState) {
             ]
         })
         .collect();
-    let detail = state
-        .data
-        .domains
+    let detail = domains
         .get(state.selected())
         .map(|domain| {
             vec![
@@ -498,11 +657,15 @@ fn render_domains(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Vec<String>> = state
+    let databases: Vec<_> = state
         .data
         .databases
         .iter()
-        .map(|row: &DatabaseRow| {
+        .filter(|row| state.shows_user(row.database.user_id))
+        .collect();
+    let rows: Vec<Vec<String>> = databases
+        .iter()
+        .map(|row| {
             vec![
                 row.username.clone(),
                 row.database.name.clone(),
@@ -518,9 +681,7 @@ fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
             ]
         })
         .collect();
-    let detail = state
-        .data
-        .databases
+    let detail = databases
         .get(state.selected())
         .map(|row| {
             let database = &row.database;
@@ -580,11 +741,15 @@ fn render_databases(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_keys(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Vec<String>> = state
+    let keys: Vec<_> = state
         .data
         .keys
         .iter()
-        .map(|row: &KeyRow| {
+        .filter(|row| state.shows_user(row.key.user_id))
+        .collect();
+    let rows: Vec<Vec<String>> = keys
+        .iter()
+        .map(|row| {
             vec![
                 row.username.clone(),
                 row.key.id.to_string(),
@@ -593,9 +758,7 @@ fn render_keys(frame: &mut Frame, area: Rect, state: &TuiState) {
             ]
         })
         .collect();
-    let detail = state
-        .data
-        .keys
+    let detail = keys
         .get(state.selected())
         .map(|row| {
             vec![
@@ -627,11 +790,15 @@ fn render_keys(frame: &mut Frame, area: Rect, state: &TuiState) {
 }
 
 fn render_cron(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let rows: Vec<Vec<String>> = state
+    let cron: Vec<_> = state
         .data
         .cron
         .iter()
-        .map(|row: &CronRow| {
+        .filter(|row| state.shows_user(row.job.user_id))
+        .collect();
+    let rows: Vec<Vec<String>> = cron
+        .iter()
+        .map(|row| {
             vec![
                 row.username.clone(),
                 row.job.id.to_string(),
@@ -641,9 +808,7 @@ fn render_cron(frame: &mut Frame, area: Rect, state: &TuiState) {
             ]
         })
         .collect();
-    let detail = state
-        .data
-        .cron
+    let detail = cron
         .get(state.selected())
         .map(|row| {
             let job = &row.job;
@@ -842,10 +1007,16 @@ fn render_list(
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &TuiState) {
-    let hints = if state.screen == Screen::Users {
-        "Tab/←→ screen  ↑↓ select  a actions  r refresh  s start  x stop  p package  ? help  q quit"
-    } else {
-        "Tab/←→ screen  ↑↓ select  a actions  1-9 jump  r refresh  ? help  q quit"
+    let hints = match (state.role, state.screen) {
+        (TuiRole::User, _) => {
+            "Tab/←→ screen  ↑↓ select  r refresh  v switch role  ? help  q quit  (read-only)"
+        }
+        (TuiRole::Root, Screen::Users) => {
+            "Tab/←→ screen  ↑↓ select  a actions  r refresh  s start  x stop  p package  v user view  ? help  q quit"
+        }
+        (TuiRole::Root, _) => {
+            "Tab/←→ screen  ↑↓ select  a actions  1-9 jump  r refresh  v user view  ? help  q quit"
+        }
     };
     let mut lines = vec![Line::from(Span::styled(
         hints,
@@ -897,7 +1068,8 @@ fn render_help(frame: &mut Frame, area: Rect) {
         Line::from("  Up / Down / j / k             select a row"),
         Line::from("  Home / End / g / G            first / last row"),
         Line::from("  r                             reload panel state"),
-        Line::from("  a                             open action palette for this screen"),
+        Line::from("  v                             switch root / user role view"),
+        Line::from("  a                             open action palette for this screen (root)"),
         Line::from("  ? / Esc / Enter               close this help"),
         Line::from("  q / Ctrl-C                    quit"),
         Line::from(""),
@@ -1393,6 +1565,20 @@ mod tests {
             let rendered = draw(&state);
             assert!(rendered.contains(expected), "{screen:?} missing {expected}");
         }
+    }
+
+    #[test]
+    fn user_role_dashboard_renders_scoped_read_only_view() {
+        let mut state = TuiState::new(sample_data());
+        state.role = TuiRole::User;
+        state.role_user_id = Some(30_000);
+        let screen = draw(&state);
+        assert!(screen.contains("role user:alice"));
+        assert!(screen.contains("User overview"));
+        assert!(screen.contains("Read-only user view"));
+        assert!(screen.contains("1:Dashboard"));
+        assert!(screen.contains("5:Cron"));
+        assert!(!screen.contains("9:Jobs"));
     }
 
     #[test]

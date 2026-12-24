@@ -3,6 +3,39 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.14 — 2026-12-24
+
+### Added
+
+- Role/username-scoped WebUI routes: root administration lives under
+  `/root/<username>/{dashboard,users,users/<id>,packages,jobs,audit,metrics}`
+  and hosting account pages under
+  `/user/<username>/{files,account,databases,domains,cronjobs,security}`.
+  Legacy unprefixed routes redirect to the matching role URL. The root user
+  capsule dropdown now has separate clickable **Root** and **User** role
+  entries; the session role remains authoritative and URL username/role
+  mismatches canonicalize. Role URLs let a root account keep root and user
+  views open in separate tabs.
+- TUI role view: `v` switches between the root operator screens and a
+  read-only user view scoped to the selected hosting account (Dashboard,
+  Domains, Databases, Keys, Cron), with the active role shown in the header.
+
+### Fixed
+
+- Adminer table creation no longer shows the misleading “Databases are managed
+  from the r3panel panel” message or hides the create-table form; the broad
+  form-hiding selector was removed.
+- Adminer table actions (create, alter, move, truncate, drop) are enabled in
+  the theme and wrapper again; only database creation/deletion and unavailable
+  server/user controls are blocked. The wrapper returns `403` for the
+  create-database route and database-list drop, while table-context actions
+  pass through.
+- Tenant MariaDB grants include database-scoped `DROP` so tables can be
+  dropped/truncated normally; global `CREATE` remains absent, so
+  `CREATE DATABASE` is still denied. Database creation/deletion stay blocked in
+  the Adminer UI/wrapper and panel lifecycle. Existing grants converge on the
+  next helper run or user update.
+
 ## v0.9.13 — 2026-12-24
 
 ### Fixed

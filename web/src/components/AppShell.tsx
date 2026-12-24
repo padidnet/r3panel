@@ -1,29 +1,34 @@
 import { A } from "@solidjs/router";
 import { For, type ParentProps } from "solid-js";
-import { isRoot } from "../lib/session";
+import { useRole } from "../lib/role";
 import { AppHeader, type NavItem } from "./AppHeader";
 import { ToastHost } from "./ui/Toast";
 
-const userNav: NavItem[] = [
-  { href: "/files", label: "Files" },
-  { href: "/databases", label: "Databases" },
-  { href: "/domains", label: "Domains" },
-  { href: "/cronjobs", label: "Cronjobs" },
-  { href: "/security", label: "Security" },
-  { href: "/account", label: "Account" },
-];
+function userNav(href: (suffix: string) => string): NavItem[] {
+  return [
+    { href: href("/files"), label: "Files" },
+    { href: href("/databases"), label: "Databases" },
+    { href: href("/domains"), label: "Domains" },
+    { href: href("/cronjobs"), label: "Cronjobs" },
+    { href: href("/security"), label: "Security" },
+    { href: href("/account"), label: "Account" },
+  ];
+}
 
-const adminNav: NavItem[] = [
-  { href: "/", label: "Dashboard", end: true },
-  { href: "/users", label: "Users" },
-  { href: "/packages", label: "Packages" },
-  { href: "/jobs", label: "Jobs" },
-  { href: "/audit", label: "Audit" },
-  { href: "/metrics", label: "Metrics" },
-];
+function rootNav(href: (suffix: string) => string): NavItem[] {
+  return [
+    { href: href("/dashboard"), label: "Dashboard" },
+    { href: href("/users"), label: "Users" },
+    { href: href("/packages"), label: "Packages" },
+    { href: href("/jobs"), label: "Jobs" },
+    { href: href("/audit"), label: "Audit" },
+    { href: href("/metrics"), label: "Metrics" },
+  ];
+}
 
 export function AppShell(props: ParentProps) {
-  const nav = () => (isRoot() ? [...userNav, ...adminNav] : userNav);
+  const role = useRole();
+  const nav = () => (role.role() === "root" ? rootNav(role.href) : userNav(role.href));
 
   return (
     <div class="shell">

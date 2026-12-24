@@ -225,14 +225,17 @@ export function formatDufsDuration(seconds: number): string {
   return `${padZero(m, 2)}:${padZero(s, 2)}`;
 }
 
-export function dufsHref(params: {
-  path?: string;
-  q?: string;
-  sort?: string;
-  order?: string;
-  file?: string;
-  mode?: "edit" | "view";
-}): string {
+export function dufsHref(
+  params: {
+    path?: string;
+    q?: string;
+    sort?: string;
+    order?: string;
+    file?: string;
+    mode?: "edit" | "view";
+  },
+  base = "/files",
+): string {
   const search = new URLSearchParams();
   const path = normalizePath(params.path ?? "");
   if (path) search.set("path", path);
@@ -244,7 +247,7 @@ export function dufsHref(params: {
     if (params.mode) search.set("mode", params.mode);
   }
   const query = search.toString();
-  return query ? `/files?${query}` : "/files";
+  return query ? `${base}?${query}` : base;
 }
 
 export function canPreviewInFrame(filename: string): boolean {

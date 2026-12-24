@@ -13,6 +13,7 @@ import {
 
 export function FileToolbar(props: {
   username: string;
+  base: string;
   path: string;
   query: string;
   allowUpload: boolean;
@@ -42,7 +43,7 @@ export function FileToolbar(props: {
     <div class="files-toolbar">
       <div class="files-toolbar-row">
         <nav class="files-breadcrumb" aria-label="Current folder">
-          <A href={dufsHref({ sort: props.sort, order: props.order })} title="Root">
+          <A href={dufsHref({ sort: props.sort, order: props.order }, props.base)} title="Root">
             <HomeIcon class="files-breadcrumb-home" />
           </A>
           <For each={parts()}>
@@ -53,7 +54,7 @@ export function FileToolbar(props: {
                   when={index() < parts().length - 1}
                   fallback={<b>{part.name}</b>}
                 >
-                  <A href={dufsHref({ path: part.path, sort: props.sort, order: props.order })}>
+                  <A href={dufsHref({ path: part.path, sort: props.sort, order: props.order }, props.base)}>
                     {part.name}
                   </A>
                 </Show>

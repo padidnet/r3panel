@@ -877,13 +877,16 @@ stock upstream Adminer. nginx serves it only through the auth-gated
 WebUI palette and logo with no external assets or third-party theme dependency.
 It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
 loads its bundled dark stylesheet first, then this root-owned override) and
-hides panel-managed or unavailable controls (create/drop/truncate database or
-table, move table, database selection checkboxes, server privileges/process
-links and the create-database form). The root-owned wrapper additionally blocks
-those Adminer routes and POST actions server-side with `403`, so bypassing the
-stylesheet does not re-enable them; normal database/table SQL, import/export and
-SQL console requests remain available and are still checked by MariaDB grants
-(including the no-`DROP`/no-global-`CREATE` restriction).
+hides panel-managed or unavailable controls (database creation/deletion
+controls, server privileges/process/variables/status/user links and
+kill/grant/revoke actions). Table creation, alteration, move, truncate and drop
+controls remain visible. The root-owned wrapper additionally blocks database
+creation (`database=` without `db=`), database-list deletion (POST `drop`
+without `db=` or with `database=`), and server/user administration actions
+server-side with `403`; table-context actions remain allowed and normal
+database/table SQL, import/export and SQL console requests are checked by
+MariaDB grants (no global `CREATE`, explicit database-scoped privileges
+including table `DROP`).
 Recheck the theme visually when bumping upstream Adminer because
 its selectors can change between releases; never edit `adminer.php` to adjust
 the theme. Routine `r3panel update` does not modify Adminer assets or this
@@ -1017,7 +1020,7 @@ The unit denies symlink escape (`--allow-symlink` is not enabled), enables
 upload/delete/search/archive/hash, and hides Dufs chunk-upload temporary files.
 `R3PANEL_DUFS_ASSETS` is empty by default, so Dufs serves its upstream built-in
 UI as a fallback at `/files/<username>/`; the normal operator experience is the
-native WebUI **Files** page (`/files`), which is a SolidJS client of the same
+native WebUI **Files** page (`/user/<username>/files`), which is a SolidJS client of the same
 Dufs JSON/WebDAV endpoints (listing/search/sort, uploads with progress and
 resume, new file/folder, move/rename, delete, download/zip, view/edit). No
 third-party Dufs theme is downloaded or patched.
@@ -1036,14 +1039,18 @@ The API accepts a lowercase suffix using letters, digits and `_`, starting
 with a letter/digit; the stored name is `<username>_<suffix>` (for example
 `shop_shopdb`), globally unique, and capped at 64 bytes. The helper creates the
 MariaDB database and grants it to the user's single `<username>@localhost`
-unix_socket account with an explicit table/data/DDL privilege list (SELECT,
-INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, temporary tables,
-locking, views, routines, events, triggers, DELETE HISTORY) but without global
-CREATE or database-level DROP. Tenants therefore cannot create untracked
-databases or drop/truncate their database tables from Adminer/SQL; deletion
-marks the row and the helper drops the database as root, clears database
-grants and re-grants the user's remaining active databases. The optional
-per-database password account receives the same restricted privilege list.
+unix_socket account with an explicit database-scoped privilege list (SELECT,
+INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, temporary
+tables, locking, views, routines, events, triggers, DELETE HISTORY) and no
+global `CREATE`. Tenants can create and use tables, including table
+drop/truncate, but cannot create untracked databases; Adminer database
+creation/deletion controls are hidden and the wrapper returns `403` for them.
+Panel database deletion marks the row and the helper drops the database as
+root, clears database grants and re-grants the user's remaining active
+databases. The optional per-database password account receives the same
+privilege list. Because MariaDB's database-scoped `DROP` privilege also permits
+direct SQL `DROP DATABASE`, arbitrary SQL is not a database-create/delete
+boundary; the Adminer wrapper and panel lifecycle are.
 
 Pass `password_user: true` (CLI `--password-user`) or
 `PATCH /v1/users/{user_id}/databases/{database_id}` with
@@ -1255,6 +1262,11 @@ metadata, and cron add/update/enable/disable/remove. Forms use the same field
 names as the local API JSON parameters; destructive/rotation actions require a
 `[y]` confirmation. Every mutation is queued and audited exactly like the
 CLI/API path. User shortcuts `s` start, `x` stop and `p` package picker remain.
+The TUI is role-based: `v` switches from the root operator view to a read-only
+user view for the selected hosting account (Users screen) or row owner, with
+tenant-scoped Dashboard, Domains, Databases, Keys and Cron tabs; pressing `v`
+again returns to the previous root screen. The header shows `[role root]` or
+`[role user:<username>]`.
 Parity is enforced by audit tests rather than a runtime contract framework:
 the root `src/parity.rs` audit measures CLI/TUI mutation coverage against the
 generated OpenAPI parameters, checks required/type/enum/boolean validation,
@@ -1278,9 +1290,9 @@ generated random domain verification tokens/TXT values and password/secret
 hashes are not compared; CLI/TUI local mutations have no authenticated panel
 actor while API mutations record the root actor, so audit rows compare action,
 target and detail. Everything else (both SQLite rows and presenter/read JSON)
-is compared verbatim. No web UI exists yet; when one is added, its action/form
-metadata must be included in the same root parity audit instead of creating a
-separate contract layer.
+is compared verbatim. WebUI actions/fields are also checked by the same root
+parity audit (`web/src/actions.json` against the checked-in OpenAPI snapshot)
+instead of creating a separate contract layer.
 
 Navigation: `1`-`9` jump to screens, `Tab`/arrow keys switch, `Up`/`Down` or
 `j`/`k` select, `a` actions, `r` reloads, `?` shows help and `q` quits. In a
@@ -1317,19 +1329,32 @@ sudo ./scripts/install.sh --web-dir web/dist
 Node and npm are build-time tools only; the target host runs no Node service and
 the panel still has no TCP listener. The WebUI calls the same-origin `/v1/` API
 using the `__Host-r3panel` cookie and `X-CSRF-Token` from `/v1/auth/me`; HTTPS is
-required because the cookie is `Secure`. The native Files page (`/files`) talks
-to the same-origin Dufs endpoints under `/files/<username>/...` with the panel
+required because the cookie is `Secure`. Routes are role-separated and
+username-scoped: root pages live under
+`/root/<username>/{dashboard,users,users/<id>,packages,jobs,audit,metrics}` and
+user pages under
+`/user/<username>/{files,account,databases,domains,cronjobs,security}`. The
+session role remains authoritative; `RoleLayout` verifies the URL username and
+role against the session and canonicalizes mismatches, while legacy unprefixed
+routes redirect to the matching role-prefixed URL. A root account opens the user
+dropdown to click separate `Root` and `User` role entries; normal users only see
+the user role. Because the role is part of the URL, a root account can keep the
+root view and its own user view open in separate tabs; other accounts still use
+separate browser profiles because the session cookie is per origin. The native
+Files page (`/user/<username>/files`, with legacy `/files` redirect) talks to
+the same-origin Dufs endpoints under `/files/<username>/...` with the panel
 cookie; Adminer links (`/adminer/<username>/`) open the database dashboard from
 the Databases page instead of reimplementing SQL browsing in the UI. The header
 shows the root-configured brand from `GET /v1/branding` (title, description and
 embedded SVG data URI logo by default), folds overflowing navigation items into
-`… More`, puts self-service password change/logout in the user capsule menu, and
-switches to a bottom navigation bar on mobile widths. Appearance follows the OS
-`prefers-color-scheme` palette by default and can be pinned to System/Light/Dark
-from the user dropdown (stored in browser local storage). Optional user emails
-are shown for Gravatars with an initials fallback; external Gravatar requests
-use `referrerpolicy="no-referrer"` and are only made when an email is set. The
-Adminer theme follows the same light/dark palette.
+`… More`, puts self-service password change/theme/logout and (for root) role
+switching in the user capsule menu, and switches to a bottom navigation bar on
+mobile widths. Appearance follows the OS `prefers-color-scheme` palette by
+default and can be pinned to System/Light/Dark from the user dropdown (stored in
+browser local storage). Optional user emails are shown for Gravatars with an
+initials fallback; external Gravatar requests use `referrerpolicy="no-referrer"`
+and are only made when an email is set. The Adminer theme follows the same
+light/dark palette.
 
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
 'self'; img-src 'self' data: https://secure.gravatar.com https://www.gravatar.com;

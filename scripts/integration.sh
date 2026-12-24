@@ -242,25 +242,22 @@ if MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER"
     echo "old database password still works after rotation" >&2
     exit 1
 fi
-log "tenant database grants deny destructive DDL"
+log "tenant database grants allow table DDL and deny database creation"
 GRANTS="$("$MYSQL_BIN" --protocol=socket -uroot -N -e "SHOW GRANTS FOR '$SHOP_USER'@'localhost'")"
-printf '%s\n' "$GRANTS" | grep -q 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE'
+printf '%s\n' "$GRANTS" | grep -q 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP'
 ! printf '%s\n' "$GRANTS" | grep -q 'ALL PRIVILEGES'
-! printf '%s\n' "$GRANTS" | grep -Eq '(^|[ ,])DROP([ ,]|$)'
 runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \
-    "CREATE TABLE privilege_probe (id INT PRIMARY KEY, label VARCHAR(20)); INSERT INTO privilege_probe VALUES (1, 'ok'); ALTER TABLE privilege_probe ADD COLUMN note VARCHAR(20); ALTER TABLE privilege_probe DROP COLUMN note;"
-for statement in "DROP TABLE privilege_probe" "TRUNCATE TABLE privilege_probe" "DROP DATABASE shop_shopdb" "CREATE DATABASE shop_bypass"; do
-    if runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e "$statement" >/dev/null 2>&1; then
-        echo "tenant SQL unexpectedly allowed: $statement" >&2
-        exit 1
-    fi
-done
-if MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
-    shop_shopdb -e "DROP TABLE privilege_probe" >/dev/null 2>&1; then
-    echo "password database user unexpectedly allowed DROP TABLE" >&2
+    "CREATE TABLE privilege_probe (id INT PRIMARY KEY, label VARCHAR(20)); INSERT INTO privilege_probe VALUES (1, 'ok'); ALTER TABLE privilege_probe ADD COLUMN note VARCHAR(20); ALTER TABLE privilege_probe DROP COLUMN note; TRUNCATE TABLE privilege_probe;"
+if runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \
+    "CREATE DATABASE shop_bypass" >/dev/null 2>&1; then
+    echo "tenant SQL unexpectedly allowed: CREATE DATABASE" >&2
     exit 1
 fi
-"$MYSQL_BIN" --protocol=socket -uroot -e 'DROP TABLE IF EXISTS shop_shopdb.privilege_probe'
+runuser -u "$SHOP_USER" -- "$MYSQL_BIN" --protocol=socket shop_shopdb -e \
+    "CREATE TABLE drop_probe (id INT PRIMARY KEY);"
+MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
+    shop_shopdb -e "DROP TABLE drop_probe" >/dev/null 2>&1
+"$MYSQL_BIN" --protocol=socket -uroot -e 'DROP TABLE IF EXISTS shop_shopdb.drop_probe'
 
 api POST "/v1/users/$SHOP_ID/databases/$DB_ID/backups" \
     '{"label":"nightly","size_bytes":1234,"status":"verified"}' >/tmp/backup.json
@@ -345,9 +342,12 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
 cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
 grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
-grep -q 'input\[type="submit"\]\[name="drop"\]' /tmp/adminer-theme.css
-grep -q 'input\[type="submit"\]\[name="truncate"\]' /tmp/adminer-theme.css
-grep -q 'a\[href\*="privileges="\]' /tmp/adminer-theme.css
+grep -Fq 'input[name="db[]"]' /tmp/adminer-theme.css
+grep -Fq 'a[href*="privileges="]' /tmp/adminer-theme.css
+grep -Fq '.scrollable thead' /tmp/adminer-theme.css
+grep -Fq 'filter: none' /tmp/adminer-theme.css
+! grep -Fq 'input[type="submit"][name="drop"]' /tmp/adminer-theme.css
+! grep -Fq 'Databases are managed from the r3panel panel' /tmp/adminer-theme.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css")" = "401"
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
@@ -369,13 +369,18 @@ for query in "database=" "privileges=" "processlist=" "variables=" "status=" "us
     test "$code" = "403"
     grep -q "r3panel: this Adminer action is disabled" /tmp/adminer-blocked.txt
 done
-for field in drop truncate move kill grant revoke; do
+for field in kill grant revoke; do
     code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
         -o /tmp/adminer-blocked.txt -w '%{http_code}' -X POST --data "$field=1" \
         "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&db=shop_shopdb")"
     test "$code" = "403"
     grep -q "r3panel: this Adminer action is disabled" /tmp/adminer-blocked.txt
 done
+code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    -o /tmp/adminer-blocked.txt -w '%{http_code}' -X POST --data 'drop=1' \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER")"
+test "$code" = "403"
+grep -q "r3panel: this Adminer action is disabled" /tmp/adminer-blocked.txt
 for query in "db=shop_shopdb" "db=shop_shopdb&database=" "db=shop_shopdb&create=" "db=shop_shopdb&sql="; do
     test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
         -o /dev/null -w '%{http_code}' \

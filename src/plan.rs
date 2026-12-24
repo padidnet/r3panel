@@ -23,20 +23,17 @@ pub fn database_account_sql(username: &str) -> String {
     )
 }
 
-/// Database-level privileges granted to tenant accounts. `DROP` is withheld so
-/// tenants cannot drop their database, drop/truncate tables, or bypass the
-/// panel's database lifecycle/audit/backup path; the panel helper deletes
-/// databases as root. Existing `ALL PRIVILEGES` grants are tightened with an
-/// idempotent `REVOKE DROP` after the explicit grant.
-pub const DATABASE_PRIVILEGES: &str = "SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, \
-ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
+/// Database-level privileges granted to tenant accounts. The explicit list
+/// scopes every privilege to one tenant database and omits global privileges,
+/// so `CREATE DATABASE` remains denied while table create/alter/drop/truncate
+/// work normally. Database creation and deletion are blocked by the Adminer
+/// wrapper and panel lifecycle; the helper still deletes databases as root.
+pub const DATABASE_PRIVILEGES: &str = "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, \
+INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
 CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY";
 
 fn grant_database_sql(account: &str, name: &str) -> String {
-    format!(
-        "GRANT {DATABASE_PRIVILEGES} ON `{name}`.* TO '{account}'@'localhost';\n\
-         REVOKE DROP ON `{name}`.* FROM '{account}'@'localhost';\n"
-    )
+    format!("GRANT {DATABASE_PRIVILEGES} ON `{name}`.* TO '{account}'@'localhost';\n")
 }
 
 /// SQL that creates one custom-named database and grants it to the user account.
@@ -372,12 +369,11 @@ mod tests {
         let sql = database_create_sql("shop", "shop_db", "utf8mb4", "utf8mb4_unicode_ci");
         assert!(sql.contains("CREATE DATABASE IF NOT EXISTS `shop_db`"));
         assert!(sql.contains(
-            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, \
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, \
              CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
              CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY \
              ON `shop_db`.* TO 'shop'@'localhost';"
         ));
-        assert!(sql.contains("REVOKE DROP ON `shop_db`.* FROM 'shop'@'localhost';"));
         assert!(!sql.contains("GRANT ALL PRIVILEGES"));
         assert!(!sql.contains("ALL PRIVILEGES ON *.*"));
     }
@@ -388,12 +384,11 @@ mod tests {
         assert!(sql.contains("CREATE USER IF NOT EXISTS 'r3panel_db_shop_db'@'localhost'"));
         assert!(sql.contains("IDENTIFIED BY 's3cr''et'"));
         assert!(sql.contains(
-            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, REFERENCES, INDEX, ALTER, \
+            "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, \
              CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
              CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY \
              ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost';"
         ));
-        assert!(sql.contains("REVOKE DROP ON `shop_db`.* FROM 'r3panel_db_shop_db'@'localhost';"));
         assert!(!sql.contains("GRANT ALL PRIVILEGES"));
         assert!(database_password_drop_sql("shop_db")
             .contains("DROP USER IF EXISTS 'r3panel_db_shop_db'@'localhost'"));

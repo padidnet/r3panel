@@ -182,10 +182,6 @@ fn provision_syncs_keys_databases_and_crontab() {
             && line.contains("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE")
             && line.contains("ON `shop_db`.* TO 'shop'@'localhost'")
     }));
-    assert!(runner
-        .log
-        .iter()
-        .any(|line| { line.contains("REVOKE DROP ON `shop_db`.* FROM 'shop'@'localhost'") }));
     // Disabled jobs are skipped; the helper also clears any legacy user
     // crontabs when migrating to the root dispatcher include.
     assert!(runner
@@ -1022,9 +1018,6 @@ fn password_database_user_is_converged_rotated_disabled_and_redacted() {
     assert!(runner.log.iter().any(|line| {
         line.contains("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE")
             && line.contains("ON `shop_db`.* TO 'r3panel_db_shop_db'@'localhost'")
-    }));
-    assert!(runner.log.iter().any(|line| {
-        line.contains("REVOKE DROP ON `shop_db`.* FROM 'r3panel_db_shop_db'@'localhost'")
     }));
     assert!(!runner.log.iter().any(|line| line.contains(&first_password)));
 

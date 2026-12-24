@@ -4,9 +4,11 @@ import { Badge, Card, ErrorBanner, KeyValue, KeyValueGrid, Loading, PageHeader, 
 import { Button } from "../components/ui/Button";
 import { api, apiErrorMessage } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
+import { useRole } from "../lib/role";
 import type { Jobs, Status, ThrottleMetrics } from "../lib/types";
 
 export function DashboardPage() {
+  const role = useRole();
   const [status, statusActions] = createResource(() => api.get<Status>("/v1/status"));
   const [metrics, metricsActions] = createResource(() => api.get<ThrottleMetrics>("/v1/metrics"));
   const [jobs, jobsActions] = createResource(() => api.get<Jobs>("/v1/jobs"));
@@ -158,7 +160,7 @@ export function DashboardPage() {
                 </KeyValue>
               </KeyValueGrid>
               <p class="hint">
-                <A href="/metrics">Open detailed metrics</A>
+                <A href={role.href("/metrics")}>Open detailed metrics</A>
               </p>
             </Card>
           </div>

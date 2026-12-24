@@ -1246,9 +1246,6 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "Adminer theme must not load remote assets"
     );
     for selector in [
-        "input[type=\"submit\"][name=\"drop\"]",
-        "input[type=\"submit\"][name=\"truncate\"]",
-        "input[type=\"submit\"][name=\"move\"]",
         "input[name=\"db[]\"]",
         "a[href*=\"privileges=\"]",
         ".scrollable thead",
@@ -1273,7 +1270,8 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
     for needle in [
         "r3panel: this Adminer action is disabled",
         "['privileges', 'processlist', 'variables', 'status', 'user']",
-        "['drop', 'truncate', 'move', 'kill', 'grant', 'revoke']",
+        "['kill', 'grant', 'revoke']",
+        "!empty($_POST['drop']) && (!isset($_GET['db']) || isset($_GET['database']))",
         "isset($_GET['database']) && !isset($_GET['db'])",
         "http_response_code(403)",
     ] {

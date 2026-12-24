@@ -4,6 +4,7 @@ import { ErrorBanner, PageHeader, TabBar } from "../components/ui/Feedback";
 import { ExternalLinkIcon } from "../components/ui/Icons";
 import { api, apiErrorMessage } from "../lib/api";
 import { currentUser, isRoot } from "../lib/session";
+import { useRole } from "../lib/role";
 import type { User } from "../lib/types";
 import { UserAccountPanel } from "../components/user/UserAccountPanel";
 import { UserLimitsPanel } from "../components/user/UserLimitsPanel";
@@ -18,6 +19,7 @@ type TabId = "account" | "limits" | "domains" | "databases" | "cron" | "keys" | 
 export function UserDetailPage() {
   const params = useParams();
   const navigate = useNavigate();
+  const role = useRole();
   const id = () => {
     const raw = params.id ?? "";
     if (!/^[0-9]+$/.test(raw)) return null;
@@ -27,7 +29,7 @@ export function UserDetailPage() {
   return (
     <Show when={id()} fallback={<ErrorBanner message="Invalid user id." />}>
       {(userId) => (
-        <UserDetailContent id={userId()} onDeleted={() => navigate("/users")} />
+        <UserDetailContent id={userId()} onDeleted={() => navigate(role.href("/users"))} />
       )}
     </Show>
   );
@@ -37,6 +39,7 @@ export function UserDetailContent(props: {
   id: number;
   onDeleted?: () => void;
 }) {
+  const role = useRole();
   const [user, userActions] = createResource(() => props.id, (id) =>
     api.get<User>(`/v1/users/${id}`),
   );
@@ -75,7 +78,7 @@ export function UserDetailContent(props: {
               actions={
                 <div class="page-actions">
                   <Show when={root()}>
-                    <A href="/users" class="btn btn-secondary btn-sm">Back to users</A>
+                    <A href={role.href("/users")} class="btn btn-secondary btn-sm">Back to users</A>
                   </Show>
                   <a
                     class="btn btn-secondary btn-sm btn-external"

@@ -25,6 +25,7 @@ type LoadedFile =
 
 export function FileViewer(props: {
   username: string;
+  base: string;
   path: string;
   fileName: string;
   mode: "edit" | "view";
@@ -115,7 +116,7 @@ export function FileViewer(props: {
     <div class="stack">
       <div class="file-viewer-head">
         <div class="file-viewer-title">
-          <A class="btn btn-secondary btn-sm" href={dufsHref({ path: props.path })}>
+          <A class="btn btn-secondary btn-sm" href={dufsHref({ path: props.path }, props.base)}>
             ← Back to folder
           </A>
           <div class="file-viewer-name">

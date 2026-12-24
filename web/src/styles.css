@@ -611,6 +611,51 @@ code,
   background: var(--border);
 }
 
+.user-menu-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.user-menu-role-label {
+  padding: 4px 10px 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.role-option {
+  align-items: center;
+  padding: 7px 10px;
+}
+
+.role-option-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.role-option-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.role-option-hint {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.role-option-check {
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .user-menu-theme {
   display: flex;
   flex-direction: column;
