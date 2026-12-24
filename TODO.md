@@ -151,3 +151,14 @@ each item is a concrete change, not a framework.
       `0.9.1`, `/v1/health` ok, config unchanged, hosted service PIDs unchanged,
       root-only backup retained, audit rows `update.request`,
       `update.helper.start`, `update.complete`.
+
+## Done — v0.9.2 release and live verification
+
+- [x] Bumped to `0.9.2`, moved changelog entries, passed local CI/web checks.
+- [x] Tagged `v0.9.2`; release workflow built and signed all assets; verified
+      `SHA256SUMS.sig` with the pinned public key and tarball SHA-256.
+- [x] Updated `botsaz-pizza` via `r3panel update 0.9.2`: job id 2 went
+      `pending` → `claimed/running` → `completed`; version/helper now `0.9.2`,
+      `/v1/health` ok, schema 18, config unchanged, hosted service PIDs
+      unchanged, root-only backup retained at
+      `/var/backups/r3panel/updates/20261224T123913Z-0.9.1-to-0.9.2`.
