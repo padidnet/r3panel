@@ -420,3 +420,11 @@ each item is a concrete change, not a framework.
       adds a create-table hint and client-side empty-column validation to avoid
       `CREATE TABLE name ();` errors.
 - [x] Updated docs/parity/integration markers; version bumped to 0.9.15.
+- [x] CI run `51656801303` passed on main `91506db`; release workflow
+      `51657228633` published signed **v0.9.15**. Installed root-owned wrapper
+      `0644` (`d8e6e7f2…`), `adminer.css` `0644` (`03f8eadd…`) and ran
+      `r3panel update 0.9.15` on `botsaz-pizza` (job 15 completed, backup
+      `/var/backups/r3panel/updates/20261224T200049Z-0.9.14-to-0.9.15`).
+      Verified health ok, config hash and hosted PIDs unchanged, ACME timer
+      active, new WebUI assets served, and live Adminer create-table page
+      includes the hint/validation script with InnoDB selected by default.
