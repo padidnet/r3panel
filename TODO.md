@@ -461,3 +461,14 @@ each item is a concrete change, not a framework.
 - [x] Updated wrapper script/theme markers, docs and version 0.9.17.
 
 - [x] v0.9.18: fixed Adminer user capsule chevron alignment (flex item).
+- [x] CI run `51664154132` passed on main `ee6232e`; release workflow
+      `51664616786` published signed **v0.9.17**. Installed root-owned wrapper
+      `0644` (`4a45e526…`), `adminer.css` and ran `r3panel update 0.9.17`
+      (job 17 completed, backup
+      `/var/backups/r3panel/updates/20261224T205208Z-0.9.16-to-0.9.17`).
+      Verified header-enhancement script/CSS markers served live.
+- [x] CI run `51665076524` passed on main `69caa8b`; release workflow
+      `51665558789` published signed **v0.9.18**. Updated `adminer.css`
+      (`064f5e02…`) and ran `r3panel update 0.9.18` (job 18 completed, backup
+      `/var/backups/r3panel/updates/20261224T205850Z-0.9.17-to-0.9.18`);
+      verified health, config hash/PIDs unchanged, ACME active, served CSS hash.
