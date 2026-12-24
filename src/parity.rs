@@ -1215,9 +1215,7 @@ fn web_build_is_wired_into_the_static_installer() {
 #[test]
 fn update_script_is_wired_for_signed_safe_updates() {
     let install = include_str!("../scripts/install.sh");
-    let update_entry = include_str!("../scripts/update.sh");
-    let update_lib = include_str!("../scripts/update-lib.sh");
-    let update = format!("{update_lib}{update_entry}");
+    let update = include_str!("../scripts/update.sh");
     let uninstall = include_str!("../scripts/uninstall.sh");
     let key = include_str!("../scripts/release-key.pub.pem");
     let helper = include_str!("bin/r3panel-helper/main.rs");
@@ -1228,8 +1226,6 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "/etc/r3panel/release-key.pub.pem",
         "data_dir|/var/backups/r3panel",
         "record file /etc/r3panel/release-key.pub.pem",
-        "update-lib.sh",
-        "cat \"$SCRIPT_DIR/update-lib.sh\" \"$SCRIPT_DIR/update.sh\" > \"$DL_TMP/r3panel-update\"",
         "ensure_dir /var/backups/r3panel 0700 root:root dir",
         "d /var/backups/r3panel 0700 root root -",
         "/run/lock /var/lib/r3panel /var/lib/r3panel-verified /var/log /var/spool/cron/crontabs /var/tmp /var/backups/r3panel /usr/local/bin /usr/local/libexec /usr/local/sbin /usr/share/r3panel",
@@ -1257,7 +1253,6 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "FROM_HELPER=1",
         "record_job_result",
         "update record",
-        "UPDATE_LIB_LOADED=${UPDATE_LIB_LOADED:-0}",
         "\"$HELPER_PATH\" --config \"$CONFIG_PATH\" drain",
         "pending helper queue could not be drained",
     ] {
@@ -1317,8 +1312,6 @@ fn release_workflow_signs_release_checksums_with_pinned_key() {
     let release = include_str!("../.github/workflows/release.yml");
     for needle in [
         "scripts/update.sh",
-        "scripts/update-lib.sh",
-        "cat scripts/update-lib.sh scripts/update.sh",
         "scripts/release-key.pub.pem",
         "SHA256SUMS.sig",
         "secrets.R3PANEL_RELEASE_SIGNING_KEY",

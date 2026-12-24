@@ -216,9 +216,6 @@ if find "$WEB_DIR" -type l | grep -q .; then
     fail "WebUI assets must not contain symlinks"
 fi
 [ -f "$SCRIPT_DIR/update.sh" ] || fail "updater script $SCRIPT_DIR/update.sh is missing"
-if [ ! -f "$SCRIPT_DIR/update-lib.sh" ] && ! grep -q '^UPDATE_LIB_LOADED=1$' "$SCRIPT_DIR/update.sh"; then
-    fail "updater helper library $SCRIPT_DIR/update-lib.sh is missing"
-fi
 [ -f "$SCRIPT_DIR/release-key.pub.pem" ] || fail "release public key $SCRIPT_DIR/release-key.pub.pem is missing"
 
 # System account and shared web group.
@@ -289,12 +286,7 @@ install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
 record file /usr/local/bin/r3panel
 install -m 0755 "$BIN_DIR/r3panel-helper" /usr/local/libexec/r3panel-helper
 record file /usr/local/libexec/r3panel-helper
-if [ -f "$SCRIPT_DIR/update-lib.sh" ]; then
-    cat "$SCRIPT_DIR/update-lib.sh" "$SCRIPT_DIR/update.sh" > "$DL_TMP/r3panel-update"
-    install -m 0755 "$DL_TMP/r3panel-update" /usr/local/sbin/r3panel-update
-else
-    install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/sbin/r3panel-update
-fi
+install -m 0755 "$SCRIPT_DIR/update.sh" /usr/local/sbin/r3panel-update
 record file /usr/local/sbin/r3panel-update
 install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 record file /etc/r3panel/release-key.pub.pem

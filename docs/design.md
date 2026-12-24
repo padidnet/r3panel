@@ -1208,9 +1208,8 @@ CDN/external assets, and UI-only APIs or a second contract layer.
 ## ADR-061 — Safe signed updates: control-plane only, preflighted and reversible
 
 Routine r3panel updates are executed by a dedicated root-only POSIX worker
-script split into source helpers (`scripts/update-lib.sh`) plus a CLI entry
-point (`scripts/update.sh`), bundled into one standalone
-`/usr/local/sbin/r3panel-update` by install/release builds; the privileged helper invokes it for
+script `scripts/update.sh`, installed as `/usr/local/sbin/r3panel-update` and
+shipped in target release packages; the privileged helper invokes it for
 CLI-queued jobs (ADR-062), while direct root invocation remains for offline
 packages, dry runs and explicit rollback. It never reruns `scripts/install.sh`: it replaces
 only `/usr/local/bin/r3panel`, `/usr/local/libexec/r3panel-helper`,

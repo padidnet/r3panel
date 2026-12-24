@@ -719,11 +719,9 @@ FAKEHELPER
     fi
     chmod 0755 "$build_dir/$UPDATE_TOP/r3panel" "$build_dir/$UPDATE_TOP/r3panel-helper"
     cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
-    cp "$REPO/scripts/install.sh" "$REPO/scripts/uninstall.sh" \
-        "$REPO/scripts/release-key.pub.pem" "$build_dir/$UPDATE_TOP/scripts/"
-    cat "$REPO/scripts/update-lib.sh" "$REPO/scripts/update.sh" \
-        > "$build_dir/$UPDATE_TOP/scripts/update.sh"
-    chmod 0755 "$build_dir/$UPDATE_TOP/scripts/update.sh"
+    cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
+        "$REPO/scripts/uninstall.sh" "$REPO/scripts/release-key.pub.pem" \
+        "$build_dir/$UPDATE_TOP/scripts/"
     (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
     (cd "$build_dir" && sha256sum "$UPDATE_PKG_NAME" > SHA256SUMS)
     openssl pkeyutl -sign -inkey "$UPDATE_TEST/test-key.pem" -rawin \
