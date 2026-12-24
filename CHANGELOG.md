@@ -3,7 +3,7 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
-## Unreleased
+## v0.9.4 — 2026-12-24
 
 ### Added
 
