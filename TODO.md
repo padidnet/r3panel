@@ -317,3 +317,13 @@ each item is a concrete change, not a framework.
 - [x] Updated helper/plan tests, docs, security/audit notes and integration
   checks verifying DROP TABLE/TRUNCATE/DROP DATABASE/CREATE DATABASE denial and
   normal table/alter/index SQL.
+- [x] Committed as `3e31c45`; GitHub CI `51632702856` passed (`web`, `check`,
+  `deps`, `integration`). Released `v0.9.10`; verified signed release checksums.
+- [x] Updated `botsaz-pizza` via `r3panel update 0.9.10`: job id 10 completed,
+  backup `/var/backups/r3panel/updates/20261224T172243Z-0.9.9-to-0.9.10`,
+  versions/helper `0.9.10`, `/v1/health` ok, config hash unchanged, hosted PIDs
+  unchanged. Tightened existing `test@localhost` grant on `test_test` to the
+  explicit privilege list without `DROP` (helper reconcile is queue-driven);
+  verified live `DROP TABLE`/`TRUNCATE`/`DROP DATABASE`/`CREATE DATABASE` are
+  denied while CREATE/INSERT/ALTER/index work. Removed the temporary probe
+  table; `test_test` remains intact.
