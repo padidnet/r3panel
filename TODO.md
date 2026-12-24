@@ -162,3 +162,38 @@ each item is a concrete change, not a framework.
       `/v1/health` ok, schema 18, config unchanged, hosted service PIDs
       unchanged, root-only backup retained at
       `/var/backups/r3panel/updates/20261224T123913Z-0.9.1-to-0.9.2`.
+
+## Done — v0.9.3 route CSP, weak-password override and live verification
+
+- [x] Added `user add --allow-weak-password` / API `allow_weak_password: true`
+      (CLI/API/TUI/WebUI parity) that explicitly bypasses only the 12-character
+      minimum for a new account; override is audited and empty, newline/NUL or
+      >1024-byte passwords stay rejected. Default and password-change policy
+      remains 12 characters.
+- [x] Reserved OS/service usernames are rejected before password prompting or
+      hashing with a message pointing administrators to `--role root`.
+- [x] Scoped the strict panel CSP to static WebUI/API locations so `/files/`
+      and `/adminer/` no longer inherit it; Dufs inline UI and Adminer's
+      nonce-CSP auto-login script work again.
+- [x] Default self-signed installer cert now includes non-loopback host IP SANs.
+- [x] Released `v0.9.3` signed artifacts; verified `SHA256SUMS.sig` with the
+      pinned key and tarball SHA-256.
+- [x] Synced the nginx CSP/cert changes on `botsaz-pizza` (backup at
+      `/root/r3panel-tls-before-san-fix`; config pre-change copies in `/tmp`),
+      regenerated panel cert with IP SAN `85.17.118.197` (still self-signed),
+      and reloaded nginx gracefully with no hosted-service PID changes.
+- [x] Updated `botsaz-pizza` via `r3panel update 0.9.3`: job id 3 went
+      `pending` -> `claimed/running` -> `completed`; versions/helper now `0.9.3`,
+      `/v1/health` ok, schema 18, config sha unchanged, hosted PIDs unchanged
+      (`nginx=679937`, `php8.2-fpm=657`, `mariadb=797`, `cron=642`, `ssh=751`),
+      root-only backup retained at
+      `/var/backups/r3panel/updates/20261224T130930Z-0.9.2-to-0.9.3`.
+- [x] Live verification with a temporary session (deleted afterward): Dufs
+      `/files/owner/` 200 with 4 scripts and no blocking CSP; Adminer
+      `/adminer/owner/` login page has inline auto-submit script with matching
+      nonce, POST returns 303 `?server=localhost&username=owner`, and database
+      page returns 200 `Select database - Adminer`; unauthenticated `/files/`
+      and `/adminer/` remain 401.
+- [x] Note: `r3panel update` intentionally does not edit nginx/cert files; the
+      live nginx and cert changes were applied separately and match the
+      updated installer for future installs.
