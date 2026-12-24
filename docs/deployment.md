@@ -879,8 +879,11 @@ It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
 loads its bundled dark stylesheet first, then this root-owned override) and
 hides panel-managed or unavailable controls (create/drop/truncate database or
 table, move table, database selection checkboxes, server privileges/process
-links and the create-database form). MariaDB grants remain the enforcement
-boundary; hidden controls are a UI simplification only.
+links and the create-database form). The root-owned wrapper additionally blocks
+those Adminer routes and POST actions server-side with `403`, so bypassing the
+stylesheet does not re-enable them; normal database/table SQL, import/export and
+SQL console requests remain available and are still checked by MariaDB grants
+(including the no-`DROP`/no-global-`CREATE` restriction).
 Recheck the theme visually when bumping upstream Adminer because
 its selectors can change between releases; never edit `adminer.php` to adjust
 the theme. Routine `r3panel update` does not modify Adminer assets or this

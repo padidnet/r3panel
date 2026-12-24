@@ -345,3 +345,12 @@ each item is a concrete change, not a framework.
   hash unchanged, hosted PIDs unchanged, health ok, ACME timer active).
   Verified the served stylesheet contains the hide rules; cleaned up temporary
   session/probe table.
+
+## Done — v0.9.12 server-side Adminer action guard
+
+- [x] Extended the root-owned Adminer wrapper to return `403` for create
+  database (`database=` without `db=`), privileges/user, processlist,
+  variables/status routes and POST `drop`/`truncate`/`move`/`kill`/`grant`/
+  `revoke`; allowed db/table/schema/SQL/import/export/row operations remain.
+- [x] Added parity markers, integration 403/200 checks and deployment/security
+  docs; CSS hiding remains UI polish while wrapper+MariaDB grants enforce.

@@ -362,6 +362,25 @@ LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
 grep -q "shop_shopdb" /tmp/adminer-db.html
+for query in "database=" "privileges=" "processlist=" "variables=" "status=" "user="; do
+    code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+        -o /tmp/adminer-blocked.txt -w '%{http_code}' \
+        "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&$query")"
+    test "$code" = "403"
+    grep -q "r3panel: this Adminer action is disabled" /tmp/adminer-blocked.txt
+done
+for field in drop truncate move kill grant revoke; do
+    code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+        -o /tmp/adminer-blocked.txt -w '%{http_code}' -X POST --data "$field=1" \
+        "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&db=shop_shopdb")"
+    test "$code" = "403"
+    grep -q "r3panel: this Adminer action is disabled" /tmp/adminer-blocked.txt
+done
+for query in "db=shop_shopdb" "db=shop_shopdb&database=" "db=shop_shopdb&create=" "db=shop_shopdb&sql="; do
+    test "$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+        -o /dev/null -w '%{http_code}' \
+        "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&$query")" = "200"
+done
 
 log "per-job cron wrapper, root dispatcher, limits, slice and log file"
 CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"

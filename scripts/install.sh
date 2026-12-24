@@ -388,6 +388,34 @@ if (!is_string($r3panel_user) || !preg_match('/^[a-z][a-z0-9_]{1,31}$/', $r3pane
     exit("r3panel Adminer configuration error\n");
 }
 
+// Server-side block for panel-managed or unavailable Adminer actions. The
+// stylesheet also hides these controls, and MariaDB grants remain the final
+// security boundary (for example arbitrary SQL is still checked by MariaDB).
+$r3panel_method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+$r3panel_blocked = false;
+foreach (['privileges', 'processlist', 'variables', 'status', 'user'] as $r3panel_key) {
+    if (isset($_GET[$r3panel_key])) {
+        $r3panel_blocked = true;
+        break;
+    }
+}
+if (isset($_GET['database']) && !isset($_GET['db'])) {
+    $r3panel_blocked = true;
+}
+if ($r3panel_method === 'POST') {
+    foreach (['drop', 'truncate', 'move', 'kill', 'grant', 'revoke'] as $r3panel_key) {
+        if (!empty($_POST[$r3panel_key])) {
+            $r3panel_blocked = true;
+            break;
+        }
+    }
+}
+if ($r3panel_blocked) {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit("r3panel: this Adminer action is disabled\n");
+}
+
 // Pin the login form and auth URL to the account derived from the panel URL.
 $_GET['username'] = $r3panel_user;
 if (isset($_GET['db'])) {

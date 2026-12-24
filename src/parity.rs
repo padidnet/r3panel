@@ -1265,6 +1265,23 @@ fn adminer_theme_is_self_hosted_and_wired() {
 }
 
 #[test]
+fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
+    let install = include_str!("../scripts/install.sh");
+    for needle in [
+        "r3panel: this Adminer action is disabled",
+        "['privileges', 'processlist', 'variables', 'status', 'user']",
+        "['drop', 'truncate', 'move', 'kill', 'grant', 'revoke']",
+        "isset($_GET['database']) && !isset($_GET['db'])",
+        "http_response_code(403)",
+    ] {
+        assert!(
+            install.contains(needle),
+            "Adminer wrapper guard marker missing: {needle}"
+        );
+    }
+}
+
+#[test]
 fn update_script_is_wired_for_signed_safe_updates() {
     let install = include_str!("../scripts/install.sh");
     let update = include_str!("../scripts/update.sh");

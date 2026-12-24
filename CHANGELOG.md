@@ -3,6 +3,18 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.12 — 2026-12-24
+
+### Changed
+
+- Root-owned Adminer wrapper now blocks panel-managed/unavailable Adminer
+  actions server-side with `403` instead of relying on CSS hiding alone:
+  create-database (`database=` without `db=`), privilege/user routes,
+  process list/variables/status pages, and POST `drop`, `truncate`, `move`,
+  `kill`, `grant` or `revoke` actions. Allowed database/table/schema/SQL,
+  import/export and row operations remain available and are still enforced by
+  MariaDB's explicit no-`DROP` tenant grants. CSS hiding remains as UI polish.
+
 ## v0.9.11 — 2026-12-24
 
 ### Changed
