@@ -833,6 +833,8 @@ export interface components {
             allow_weak_password?: boolean;
             bandwidth_mb?: number;
             display_name?: string;
+            /** @description Optional normalized lowercase email address. */
+            email?: string;
             max_cron_jobs?: number;
             max_databases?: number;
             max_domains?: number;
@@ -1075,6 +1077,7 @@ export interface components {
         UpdateUser: {
             disabled?: boolean;
             display_name?: string;
+            email?: string;
             password?: string;
             /** @enum {string} */
             role?: "root" | "user";
@@ -1103,6 +1106,8 @@ export interface components {
             database_user: string;
             disabled: boolean;
             display_name: string;
+            /** @description Optional normalized lowercase email address; empty when unset. */
+            email: string;
             id: number;
             package_id: number | null;
             php: string;

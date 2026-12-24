@@ -15,11 +15,11 @@ use r3panel::{auth, config, control, hosting, present, store, system};
 use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
 use serde_json::json;
 
-const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] [--allow-weak-password] | \
+const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] [--email ADDRESS] [--allow-weak-password] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
-user display-name <username> <label> | user role <username> <root|user> | user bandwidth <username|id> | \
+user display-name <username> <label> | user email <username> <address> | user role <username> <root|user> | user bandwidth <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
 user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
@@ -59,6 +59,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("rename") => rename(&config, &mut store, args),
         Some("rename-status") => rename_status(&store, args),
         Some("display-name") => display_name(&mut store, args),
+        Some("email") => email(&mut store, args),
         Some("role") => role(&mut store, args),
         Some("bandwidth") => bandwidth(&store, args),
         Some("package") => user_package(&config, &mut store, args),
@@ -77,6 +78,7 @@ fn add(
     let mut role = "user".to_string();
     let mut allow_weak_password = false;
     let mut display_name = String::new();
+    let mut email = String::new();
     let mut package_name: Option<String> = None;
     let mut explicit_quota: Option<u64> = None;
     let mut explicit_php: Option<String> = None;
@@ -138,6 +140,10 @@ fn add(
                 display_name = required(args, index + 1, "--display-name value")?.to_string();
                 index += 2;
             }
+            "--email" => {
+                email = required(args, index + 1, "--email value")?.to_string();
+                index += 2;
+            }
             "--allow-weak-password" => {
                 allow_weak_password = true;
                 index += 1;
@@ -148,6 +154,7 @@ fn add(
     }
     auth::validate_role(&role)?;
     hosting::validate_display_name(&display_name)?;
+    let email = hosting::validate_email(&email)?;
     let package_id = match &package_name {
         Some(name) => Some(super::resolve_package(store, name)?),
         None => None,
@@ -192,6 +199,7 @@ fn add(
         &store::NewUser {
             username,
             display_name,
+            email,
             role,
             php,
             quota_mb,
@@ -386,6 +394,18 @@ fn display_name(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn
         println!("user {} display_name={}", user.username, user.display_name);
     }
     Ok(())
+}
+
+fn email(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let username = auth::validate_username(required(args, 1, "username")?)?;
+    let email = required(args, 2, "email address")?;
+    only_json_tail(args, 3, "usage: user email <username> <address> [--json]")?;
+    let user = control::update_email(store, &username, email, None, super::now()?)?;
+    output(
+        args,
+        present::user(&user),
+        &format!("user {} email={}", user.username, user.email),
+    )
 }
 
 fn role(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {

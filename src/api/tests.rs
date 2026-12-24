@@ -49,6 +49,7 @@ fn add_user(app: &mut App, name: &str, password: &str, role: &str) -> store::Use
             &store::NewUser {
                 username: name.to_string(),
                 display_name: String::new(),
+                email: String::new(),
                 role: role.to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,
@@ -244,7 +245,7 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
         &root_cookie,
         &root_csrf,
         Some(
-            r#"{"username":"shop","display_name":"Shop Inc.","password":"shop correct horse battery","quota_mb":512}"#,
+            r#"{"username":"shop","display_name":"Shop Inc.","email":"Shop@Example.COM","password":"shop correct horse battery","quota_mb":512}"#,
         ),
     );
     create
@@ -260,6 +261,7 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     assert_eq!(first["state"], json!("starting"));
     assert_eq!(first["unix_user"], json!("shop"));
     assert_eq!(first["display_name"], json!("Shop Inc."));
+    assert_eq!(first["email"], json!("shop@example.com"));
     let expected_root = fixture.root.join("homes/shop").display().to_string();
     assert_eq!(first["root"], json!(expected_root));
     assert!(first.get("password_hash").is_none());
@@ -367,6 +369,32 @@ fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     assert_eq!(value(&renamed)["username"], json!("shop"));
     assert_eq!(value(&renamed)["display_name"], json!("Shop Team"));
     assert_eq!(value(&renamed)["root"], json!(expected_root));
+    let email = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"email":"Shop@Example.ORG"}"#),
+    ));
+    assert_eq!(email.status, 200, "{}", email.body);
+    assert_eq!(value(&email)["email"], json!("shop@example.org"));
+    let bad_email = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"email":"not-an-email"}"#),
+    ));
+    assert_eq!(bad_email.status, 400);
+    let cleared_email = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"email":""}"#),
+    ));
+    assert_eq!(cleared_email.status, 200, "{}", cleared_email.body);
+    assert_eq!(value(&cleared_email)["email"], json!(""));
     let immutable = app.handle(authed(
         "PATCH",
         &format!("/v1/users/{user_id}"),
@@ -2647,7 +2675,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(18));
+    assert_eq!(status_value["schema_version"], json!(19));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2734,7 +2762,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(18));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(19));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -3165,6 +3193,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "php" => json!("8.3"),
                         "quota_mb" => json!(128),
                         "display_name" => json!("Option User"),
+                        "email" => json!("option@example.com"),
                         "package_id" => json!(package.id),
                         "quota_inodes" => json!(256),
                         "bandwidth_mb" => json!(512),
@@ -3183,6 +3212,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "role" => json!("user"),
                         "disabled" => json!(false),
                         "display_name" => json!("Alice Probe"),
+                        "email" => json!("alice.probe@example.com"),
                         other => panic!("no optional probe value for updateUser.{other}"),
                     }
                 }

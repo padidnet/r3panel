@@ -81,7 +81,8 @@ async function request<T>(
     if (
       response.status === 401 &&
       !path.startsWith("/v1/auth/login") &&
-      !path.startsWith("/v1/auth/me")
+      !path.startsWith("/v1/auth/me") &&
+      !path.startsWith("/v1/branding")
     ) {
       csrfToken = "";
       unauthorizedHandler?.();

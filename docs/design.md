@@ -1197,9 +1197,14 @@ brand title/description/logo from `r3panel.conf` (defaulting to the embedded
 r3panel SVG data URI and "rock-style control panel"), centered navigation with
 measured overflow into a `… More` menu (never a one-item More menu), a user
 capsule dropdown containing password change/account/logout, and a responsive
-mobile header plus bottom navigation. No Node runtime, SSR server, extra network
-listener or backend framework is added to hosts; Node/npm are development and
-CI/release-build tools only.
+mobile header plus bottom navigation. Light/dark variables follow OS
+`prefers-color-scheme` by default and can be pinned via the user-menu
+System/Light/Dark toggle stored in local storage; the Adminer theme carries the
+same light/dark palette. Optional normalized user emails (schema v19) drive
+Gravatar avatars with an initials fallback and are stored for future account
+recovery. No Node runtime, SSR server, extra network listener or backend
+framework is added to hosts; Node/npm are development and CI/release-build
+tools only.
 
 Release CI builds the frontend once with a pinned Node 22 and lockfile, publishes
 `r3panel-web-<version>.tar.gz` plus SHA-256, and bundles the same static output

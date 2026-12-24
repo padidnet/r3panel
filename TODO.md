@@ -278,3 +278,14 @@ each item is a concrete change, not a framework.
       `brand_description`, `brand_logo` to `/etc/r3panel/r3panel.conf` and
       restart `r3panel.service` to override them (updater intentionally does
       not edit config; fresh installs/installer upgrades include the keys).
+
+## Done — v0.9.9 user email/Gravatar, OS themes and Adminer dark mode
+
+- [x] Added schema v19 optional user email (normalized lowercase/validated,
+  empty clears) across store/control/API/CLI/TUI/WebUI, with Users/Account
+  fields and Gravatar avatars using an initials fallback and no-referrer.
+- [x] Added CSS-variable OS `prefers-color-scheme` light/dark themes plus a
+  persisted System/Light/Dark switcher in the user menu, and updated the
+  Adminer theme with matching light/dark palette and SQL syntax variables.
+- [x] Updated CSP allowlist for Gravatar, schema/migration/config docs, API
+  snapshot/types, parity/action tests, integration checks and changelog.

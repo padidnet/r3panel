@@ -87,6 +87,8 @@ pub enum HostingError {
     Reserved(String),
     /// The optional display name is invalid.
     DisplayName,
+    /// The optional email address is invalid.
+    Email,
 }
 
 impl fmt::Display for HostingError {
@@ -105,6 +107,7 @@ impl fmt::Display for HostingError {
                 "username `{v}` is reserved; choose a non-system name (use --role root for an administrator)"
             ),
             Self::DisplayName => write!(f, "display name must be at most 64 printable characters"),
+            Self::Email => write!(f, "email must be a valid address of at most 254 characters"),
         }
     }
 }
@@ -184,6 +187,73 @@ pub fn validate_display_name(value: &str) -> Result<(), HostingError> {
     Ok(())
 }
 
+/// Validate and normalize an optional email address. Empty clears it.
+pub fn validate_email(value: &str) -> Result<String, HostingError> {
+    let email = value.trim().to_ascii_lowercase();
+    if email.is_empty() {
+        return Ok(email);
+    }
+    if email.len() > 254
+        || email
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(HostingError::Email);
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err(HostingError::Email);
+    };
+    if local.is_empty()
+        || local.len() > 64
+        || domain.is_empty()
+        || domain.len() > 253
+        || !domain.contains('.')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'.' | b'!'
+                        | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'/'
+                        | b'='
+                        | b'?'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'{'
+                        | b'|'
+                        | b'}'
+                        | b'~'
+                )
+        })
+    {
+        return Err(HostingError::Email);
+    }
+    for label in domain.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return Err(HostingError::Email);
+        }
+    }
+    Ok(email)
+}
+
 /// Validate the shape of a PHP version string.
 pub fn validate_php(value: &str) -> Result<(), HostingError> {
     if value.is_empty() || value.len() > 16 {
@@ -243,6 +313,36 @@ mod tests {
         assert!(validate_display_name(&"x".repeat(65)).is_err());
         assert!(validate_display_name("bad\nline").is_err());
         assert!(validate_display_name("bad\0byte").is_err());
+    }
+
+    #[test]
+    fn emails_are_optional_and_normalized() {
+        assert_eq!(validate_email("").unwrap(), "");
+        assert_eq!(validate_email("  ").unwrap(), "");
+        assert_eq!(
+            validate_email(" Shop@Example.COM ").unwrap(),
+            "shop@example.com"
+        );
+        assert_eq!(
+            validate_email("first.last+tag@sub.example.co").unwrap(),
+            "first.last+tag@sub.example.co"
+        );
+        for bad in [
+            "plainaddress",
+            "@example.com",
+            "shop@",
+            "shop@example",
+            "shop@@example.com",
+            ".shop@example.com",
+            "shop..x@example.com",
+            "shop@-example.com",
+            "shop@example-.com",
+            "bad\nemail@example.com",
+            "bad email@example.com",
+        ] {
+            assert!(validate_email(bad).is_err(), "{bad}");
+        }
+        assert!(validate_email(&format!("{}@example.com", "x".repeat(65))).is_err());
     }
 
     #[test]

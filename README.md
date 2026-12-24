@@ -47,6 +47,7 @@ r3panel user stop shop
 r3panel user delete shop --yes
 r3panel user list
 r3panel user display-name shop "Store Inc"
+r3panel user email shop "shop@example.com"
 r3panel user role shop user
 r3panel package add starter --quota-mb 2048 --max-domains 2 \
     --cpu-quota-percent 100 --memory-limit-mb 512 --max-processes 64 \
@@ -238,6 +239,7 @@ adds package/override resource limits under systemd's standard
 `max_processes`), cron dispatch into transient slice units, nginx HTTP rate
 shaping (`bandwidth_rate_kbps`), and persistent helper-run observability state;
 schema v18 adds local unprivileged `update_jobs` consumed by the root helper;
+schema v19 adds the optional normalized user `email`;
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

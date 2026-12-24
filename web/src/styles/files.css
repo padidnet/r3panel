@@ -107,7 +107,7 @@
 
 .files-searchbar:focus-within {
   border-color: var(--primary);
-  outline: 2px solid rgba(97, 114, 112, 0.22);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -259,7 +259,7 @@
 
 .file-editor:focus {
   border-color: var(--primary);
-  outline: 2px solid rgba(97, 114, 112, 0.22);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 

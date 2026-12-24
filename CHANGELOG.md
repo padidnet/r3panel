@@ -3,6 +3,27 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.9 — 2026-12-24
+
+### Added
+
+- Optional normalized `email` field on hosting users (schema v19), exposed as
+  `email` in API/presenter JSON and editable by root through
+  `PATCH /v1/users/<id>`, `r3panel user add --email`, `r3panel user email`,
+  TUI actions, and the Users/Account WebUI. Invalid addresses are rejected and
+  an empty value clears the field.
+- User-menu **System / Light / Dark** theme selector backed by CSS variables and
+  OS `prefers-color-scheme` media rules by default; explicit overrides persist
+  in local storage.
+
+### Changed
+
+- User avatars use Gravatar (with `referrerpolicy="no-referrer"` and an
+  initials fallback) when an email is set. The panel CSP `img-src` allowlist
+  adds `https://secure.gravatar.com` and `https://www.gravatar.com`.
+- Updated the self-hosted Adminer CSS theme to mirror the current WebUI palette
+  and follow OS light/dark preferences, including dark SQL syntax colors.
+
 ## v0.9.8 — 2026-12-24
 
 ### Added

@@ -27,6 +27,16 @@ const displayFields: FieldSpec[] = [
   { name: "display_name", label: "Display name", allowEmpty: true, hint: "Optional human label; clear it to remove." },
 ];
 
+const emailFields: FieldSpec[] = [
+  {
+    name: "email",
+    label: "Email address",
+    allowEmpty: true,
+    placeholder: "user@example.com",
+    hint: "Optional address used for Gravatar and future account recovery; clear it to remove.",
+  },
+];
+
 const roleFields: FieldSpec[] = [
   {
     name: "role",
@@ -60,6 +70,7 @@ export function UserAccountPanel(props: {
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [showPassword, setShowPassword] = createSignal(false);
   const [showDisplay, setShowDisplay] = createSignal(false);
+  const [showEmail, setShowEmail] = createSignal(false);
   const [showRole, setShowRole] = createSignal(false);
   const [showRename, setShowRename] = createSignal(false);
 
@@ -97,6 +108,12 @@ export function UserAccountPanel(props: {
   async function saveDisplay(values: Record<string, unknown>): Promise<void> {
     await api.patch(`/v1/users/${props.user.id}`, { display_name: values.display_name ?? "" });
     toast.success("Display name updated");
+    await reloadAll();
+  }
+
+  async function saveEmail(values: Record<string, unknown>): Promise<void> {
+    await api.patch(`/v1/users/${props.user.id}`, { email: values.email ?? "" });
+    toast.success("Email updated");
     await reloadAll();
   }
 
@@ -146,6 +163,7 @@ export function UserAccountPanel(props: {
           <KeyValue label="ID"><code class="mono">{props.user.id}</code></KeyValue>
           <KeyValue label="Username"><code class="mono">{props.user.username}</code></KeyValue>
           <KeyValue label="Display name">{props.user.display_name || "—"}</KeyValue>
+          <KeyValue label="Email">{props.user.email || "—"}</KeyValue>
           <KeyValue label="Role"><Badge tone={props.user.role === "root" ? "info" : "neutral"}>{props.user.role}</Badge></KeyValue>
           <KeyValue label="State">
             <span class="inline-badges">
@@ -168,6 +186,9 @@ export function UserAccountPanel(props: {
           <div class="action-grid">
             <Button type="button" variant="secondary" onClick={() => setShowDisplay(true)}>
               Edit display name
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => setShowEmail(true)}>
+              Edit email
             </Button>
             <Button type="button" variant="secondary" onClick={() => setShowRole(true)}>
               Change role
@@ -213,6 +234,14 @@ export function UserAccountPanel(props: {
         initial={{ display_name: props.user.display_name }}
         onSubmit={saveDisplay}
         onClose={() => setShowDisplay(false)}
+      />
+      <FormModal
+        open={showEmail()}
+        title="Edit email"
+        fields={emailFields}
+        initial={{ email: props.user.email }}
+        onSubmit={saveEmail}
+        onClose={() => setShowEmail(false)}
       />
       <FormModal
         open={showRole()}

@@ -35,7 +35,8 @@ const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
 const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
 const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
 const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
+const SCHEMA_VERSION: i64 = 19;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub struct User {
     pub username: String,
     /// Optional human-friendly display label.
     pub display_name: String,
+    /// Optional email address (normalized lowercase; empty when unset).
+    pub email: String,
     /// `root` (all users) or `user` (own account only).
     pub role: String,
     /// Disabled users cannot log in and lose their sessions.
@@ -75,6 +78,8 @@ pub struct NewUser {
     pub username: String,
     /// Optional human-friendly display label.
     pub display_name: String,
+    /// Optional email address (normalized lowercase; empty when unset).
+    pub email: String,
     /// `root` or `user`.
     pub role: String,
     /// PHP version.
@@ -448,6 +453,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V16)?;
             self.conn.execute_batch(SCHEMA_V17)?;
             self.conn.execute_batch(SCHEMA_V18)?;
+            self.conn.execute_batch(SCHEMA_V19)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -516,6 +522,10 @@ impl Store {
         }
         if version == 17 {
             self.conn.execute_batch(SCHEMA_V18)?;
+            version = 18;
+        }
+        if version == 18 {
+            self.conn.execute_batch(SCHEMA_V19)?;
         }
         self.schema_version()
     }
@@ -554,13 +564,14 @@ impl Store {
         )?;
         let inserted = tx.execute(
             "INSERT INTO users
-                 (id, username, display_name, password_hash, role, disabled, root,
+                 (id, username, display_name, email, password_hash, role, disabled, root,
                   php, state, quota_mb, quota_inodes, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, 'stopped', ?8, 0, ?9, ?9)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, 'stopped', ?9, 0, ?10, ?10)",
             params![
                 id,
                 new.username,
                 new.display_name,
+                new.email,
                 password_hash,
                 new.role,
                 root,
@@ -587,7 +598,7 @@ impl Store {
         let user = self
             .conn
             .query_row(
-                "SELECT id, username, display_name, role, disabled, root, php,
+                "SELECT id, username, display_name, email, role, disabled, root, php,
                         state, quota_mb, quota_inodes, deleted_at, created_at,
                         package_id
                    FROM users WHERE id = ?1",
@@ -603,7 +614,7 @@ impl Store {
         let user = self
             .conn
             .query_row(
-                "SELECT id, username, display_name, role, disabled, root, php,
+                "SELECT id, username, display_name, email, role, disabled, root, php,
                         state, quota_mb, quota_inodes, deleted_at, created_at,
                         package_id
                    FROM users WHERE username = ?1",
@@ -617,7 +628,7 @@ impl Store {
     /// List all hosting users ordered by id.
     pub fn users(&self) -> Result<Vec<User>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, username, display_name, role, disabled, root, php, state,
+            "SELECT id, username, display_name, email, role, disabled, root, php, state,
                     quota_mb, quota_inodes, deleted_at, created_at, package_id
                FROM users ORDER BY username",
         )?;
@@ -911,6 +922,18 @@ impl Store {
         Ok(())
     }
 
+    /// Update the optional normalized email address.
+    pub fn set_email(&mut self, username: &str, email: &str, now: i64) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users SET email = ?1, updated_at = ?2 WHERE username = ?3",
+            params![email, now, username],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(0));
+        }
+        Ok(())
+    }
+
     /// Change a user's lifecycle state.
     pub fn set_state(
         &mut self,
@@ -936,7 +959,7 @@ impl Store {
     pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<User>, StoreError> {
         let cutoff = now - retention_days.max(0) * 86_400;
         let mut statement = self.conn.prepare(
-            "SELECT id, username, display_name, role, disabled, root, php, state,
+            "SELECT id, username, display_name, email, role, disabled, root, php, state,
                     quota_mb, quota_inodes, deleted_at, created_at, package_id
                FROM users
               WHERE state = 'deleted' AND deleted_at <= ?1
@@ -2290,16 +2313,17 @@ pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
         id: row.get(0)?,
         username: row.get(1)?,
         display_name: row.get(2)?,
-        role: row.get(3)?,
-        disabled: row.get::<_, i64>(4)? != 0,
-        root: row.get(5)?,
-        php: row.get(6)?,
-        state: row.get(7)?,
-        quota_mb: row.get::<_, i64>(8)? as u64,
-        quota_inodes: row.get::<_, i64>(9)? as u64,
-        deleted_at: row.get(10)?,
-        created_at: row.get(11)?,
-        package_id: row.get(12)?,
+        email: row.get(3)?,
+        role: row.get(4)?,
+        disabled: row.get::<_, i64>(5)? != 0,
+        root: row.get(6)?,
+        php: row.get(7)?,
+        state: row.get(8)?,
+        quota_mb: row.get::<_, i64>(9)? as u64,
+        quota_inodes: row.get::<_, i64>(10)? as u64,
+        deleted_at: row.get(11)?,
+        created_at: row.get(12)?,
+        package_id: row.get(13)?,
     })
 }
 

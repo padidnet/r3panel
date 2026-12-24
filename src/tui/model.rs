@@ -389,6 +389,8 @@ pub enum Effect {
         username: String,
         /// Display name.
         display_name: String,
+        /// Optional normalized email address.
+        email: String,
         /// Plaintext password for hashing/OS handoff.
         password: String,
         /// Explicit weak-password override (bypasses the 12-character minimum).
@@ -479,6 +481,15 @@ pub enum Effect {
         username: String,
         /// Display label.
         display_name: String,
+    },
+    /// Set a user's optional email address.
+    SetEmail {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// Normalized email address; empty clears it.
+        email: String,
     },
     /// Assign or clear a user's package.
     SetUserPackage {
@@ -1255,6 +1266,7 @@ mod tests {
                     id: 30_000,
                     username: "alice".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "user".to_string(),
                     disabled: false,
                     root: "/home/alice".to_string(),
@@ -1270,6 +1282,7 @@ mod tests {
                     id: 30_001,
                     username: "bob".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "user".to_string(),
                     disabled: false,
                     root: "/home/bob".to_string(),
@@ -1591,10 +1604,11 @@ mod tests {
         };
         assert_eq!(form.kind, ActionKind::AddUser);
         assert_eq!(form.fields[0].key, "username");
-        // Type username, move to display_name, move to password.
+        // Type username, move to display_name, email, then password.
         for c in "carol".chars() {
             apply_key(&mut state, Key::Char(c));
         }
+        apply_key(&mut state, Key::Tab);
         apply_key(&mut state, Key::Tab);
         apply_key(&mut state, Key::Tab);
         for c in "correct horse battery".chars() {
@@ -1609,6 +1623,7 @@ mod tests {
         for c in "carol".chars() {
             apply_key(&mut state, Key::Char(c));
         }
+        apply_key(&mut state, Key::Tab);
         apply_key(&mut state, Key::Tab);
         apply_key(&mut state, Key::Tab);
         for c in "correct horse battery".chars() {
@@ -1703,7 +1718,7 @@ mod tests {
         // Invalid override form stays open and records the error.
         state.screen = Screen::Users;
         apply_key(&mut state, Key::Char('a'));
-        for _ in 0..10 {
+        for _ in 0..11 {
             apply_key(&mut state, Key::Down);
         }
         apply_key(&mut state, Key::Enter);

@@ -62,6 +62,7 @@ fn add(fixture: &mut Fixture, state: hosting::State) -> store::User {
             &store::NewUser {
                 username: "shop".to_string(),
                 display_name: String::new(),
+                email: String::new(),
                 role: "user".to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,

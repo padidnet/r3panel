@@ -251,6 +251,7 @@ impl Operation {
             CreateUser => &[
                 "username",
                 "display_name",
+                "email",
                 "password",
                 "role",
                 "php",
@@ -264,7 +265,14 @@ impl Operation {
                 "package_id",
                 "allow_weak_password",
             ],
-            UpdateUser => &["user_id", "password", "role", "disabled", "display_name"],
+            UpdateUser => &[
+                "user_id",
+                "password",
+                "role",
+                "disabled",
+                "display_name",
+                "email",
+            ],
             RequestRename => &["user_id", "new_username", "confirm"],
             UserAction => &["user_id", "action", "confirm"],
             AddKey => &["user_id", "name", "public_key"],
@@ -513,6 +521,7 @@ fn sample_data() -> Data {
             id: 30_000,
             username: "alice".to_string(),
             display_name: "Alice".to_string(),
+            email: String::new(),
             role: "user".to_string(),
             disabled: false,
             root: "/home/alice".to_string(),
@@ -669,7 +678,7 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         | RemoveBackup => database,
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
         StartUser | StopUser | DeleteUser | SetUserPassword | SetUserDisabled | SetUserRole
-        | RenameUser | SetDisplayName | SetUserPackage | SetUserOverrides => user,
+        | RenameUser | SetDisplayName | SetEmail | SetUserPackage | SetUserOverrides => user,
         SetAuditLimit => ActionContext::default(),
     }
 }
@@ -683,6 +692,7 @@ fn fill_valid_form(form: &mut FormState) {
         }
         let value = match field.key {
             "username" => "carol",
+            "email" => "carol@example.com",
             "password" => "correct horse battery",
             "role" => "user",
             "new_username" => "alice2",
@@ -1224,8 +1234,8 @@ fn adminer_theme_is_self_hosted_and_wired() {
     let css = include_str!("../scripts/adminer.css");
     assert!(css.contains("r3panel-theme-adminer"));
     assert!(
-        !css.contains("prefers-color-scheme"),
-        "Adminer theme must stay light-only so the bundled dark stylesheet is not loaded"
+        css.contains("@media (prefers-color-scheme: dark)"),
+        "Adminer theme must follow the OS light/dark palette"
     );
     assert!(
         !css.contains("@import"),

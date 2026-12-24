@@ -421,6 +421,7 @@ fn resolve_user_accepts_username_or_id() {
             &store::NewUser {
                 username: "shop".to_string(),
                 display_name: String::new(),
+                email: String::new(),
                 role: "user".to_string(),
                 php: "8.2".to_string(),
                 quota_mb: 0,

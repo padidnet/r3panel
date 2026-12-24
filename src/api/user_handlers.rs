@@ -49,6 +49,7 @@ impl App {
             &[
                 "username",
                 "display_name",
+                "email",
                 "password",
                 "role",
                 "php",
@@ -134,6 +135,15 @@ impl App {
                 overrides.quota_mb = Some(quota_mb);
             }
         }
+        let display_name = match body.get("display_name") {
+            Some(value) => field_str_value(value, "display_name")?.to_string(),
+            None => String::new(),
+        };
+        let email = match body.get("email") {
+            Some(value) => hosting::validate_email(field_str_value(value, "email")?)
+                .map_err(|error| ApiError::bad(error.to_string()))?,
+            None => String::new(),
+        };
         let hash = auth::hash_password(password).map_err(ApiError::internal)?;
         let created_at = now();
         let user = control::create_user(
@@ -141,10 +151,8 @@ impl App {
             &self.config,
             &store::NewUser {
                 username,
-                display_name: match body.get("display_name") {
-                    Some(value) => field_str_value(value, "display_name")?.to_string(),
-                    None => String::new(),
-                },
+                display_name,
+                email,
                 role,
                 php,
                 quota_mb,
@@ -190,19 +198,22 @@ impl App {
             .map_err(super::map_store)?
             .ok_or_else(ApiError::not_found)?;
         let body = object(request)?;
-        only(&body, &["password", "role", "disabled", "display_name"])?;
+        only(
+            &body,
+            &["password", "role", "disabled", "display_name", "email"],
+        )?;
         let changes = body
             .keys()
             .filter(|key| {
                 matches!(
                     key.as_str(),
-                    "password" | "role" | "disabled" | "display_name"
+                    "password" | "role" | "disabled" | "display_name" | "email"
                 )
             })
             .count();
         if changes != 1 {
             return Err(ApiError::bad(
-                "provide exactly one of `password`, `role`, `disabled` or `display_name`",
+                "provide exactly one of `password`, `role`, `disabled`, `display_name` or `email`",
             ));
         }
         let user = if let Some(value) = body.get("password") {
@@ -248,6 +259,16 @@ impl App {
                 &mut self.store,
                 &target.username,
                 display_name,
+                Some(auth.user.id),
+                now(),
+            )
+            .map_err(map_control)?
+        } else if let Some(value) = body.get("email") {
+            let email = field_str_value(value, "email")?;
+            control::update_email(
+                &mut self.store,
+                &target.username,
+                email,
                 Some(auth.user.id),
                 now(),
             )

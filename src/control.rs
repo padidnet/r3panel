@@ -242,6 +242,7 @@ pub fn create_user(
 ) -> Result<store::User, ControlError> {
     hosting::validate_username(&new.username)?;
     hosting::validate_display_name(&new.display_name)?;
+    let normalized_email = hosting::validate_email(&new.email)?;
     hosting::validate_php(&new.php)?;
     require_php(config, &new.php)?;
     quorum_role(&new.role)?;
@@ -260,7 +261,15 @@ pub fn create_user(
     require_php(config, &effective.php)?;
     auth::validate_password_with_policy(password, allow_weak_password)
         .map_err(ControlError::InvalidPassword)?;
-    let user = store.add_user(new, password_hash, now, config.id_base, &config.user_root)?;
+    let mut stored_new = new.clone();
+    stored_new.email = normalized_email;
+    let user = store.add_user(
+        &stored_new,
+        password_hash,
+        now,
+        config.id_base,
+        &config.user_root,
+    )?;
     store.set_user_limits(
         user.id,
         package_id,
@@ -665,6 +674,27 @@ pub fn set_user_role(
         .ok_or(ControlError::MissingUser(0))?;
     audit(store, actor, user.id, "user.update", "role", now)?;
     Ok(user)
+}
+
+/// Update a user's optional email address. Usernames are immutable.
+pub fn update_email(
+    store: &mut store::Store,
+    username: &str,
+    email: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_username(username)?;
+    let email = hosting::validate_email(email)?;
+    let user = store
+        .user_by_login(username)?
+        .ok_or_else(|| ControlError::MissingUser(0))?;
+    reject_active_rename(store, user.id)?;
+    store.set_email(username, &email, now)?;
+    audit(store, actor, user.id, "user.email", &email, now)?;
+    store
+        .user(user.id)?
+        .ok_or(ControlError::MissingUser(user.id))
 }
 
 /// Update a user's optional display label. Usernames are immutable.

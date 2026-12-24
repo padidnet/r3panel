@@ -1,6 +1,9 @@
 import { render } from "solid-js/web";
 import { App } from "./app";
+import { initTheme } from "./lib/theme";
 import "./styles.css";
+
+initTheme();
 
 const root = document.getElementById("root");
 if (!root) {

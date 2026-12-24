@@ -32,6 +32,8 @@ pub enum ActionKind {
     RenameUser,
     /// Update a user's display name.
     SetDisplayName,
+    /// Update a user's optional email address.
+    SetEmail,
     /// Assign or clear a user's package.
     SetUserPackage,
     /// Edit per-user package overrides.
@@ -205,6 +207,7 @@ const P_NONE: &[&str] = &[];
 const B_CREATE_USER: &[&str] = &[
     "username",
     "display_name",
+    "email",
     "password",
     "role",
     "php",
@@ -310,6 +313,12 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             path_params: P_USER,
             body_params: &["display_name"],
             form_fields: &["display_name"],
+        },
+        SetEmail => ActionSpec {
+            operation_id: "updateUser",
+            path_params: P_USER,
+            body_params: &["email"],
+            form_fields: &["email"],
         },
         SetUserPackage => ActionSpec {
             operation_id: "setUserPackage",
@@ -460,7 +469,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 32] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 33] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -470,6 +479,7 @@ pub const ALL_ACTION_KINDS: [ActionKind; 32] = [
     ActionKind::DeleteUser,
     ActionKind::RenameUser,
     ActionKind::SetDisplayName,
+    ActionKind::SetEmail,
     ActionKind::SetUserPackage,
     ActionKind::SetUserOverrides,
     ActionKind::AddPackage,
@@ -509,6 +519,7 @@ impl ActionKind {
             DeleteUser => "Delete user",
             RenameUser => "Rename user",
             SetDisplayName => "Set display name",
+            SetEmail => "Set email",
             SetUserPackage => "Assign package",
             SetUserOverrides => "Edit user overrides",
             AddPackage => "Add package",
@@ -591,6 +602,7 @@ pub fn palette_for(
                     (DeleteUser, "Delete (soft)"),
                     (RenameUser, "Rename (admin)"),
                     (SetDisplayName, "Set display name"),
+                    (SetEmail, "Set email"),
                     (SetUserPackage, "Assign package"),
                     (SetUserOverrides, "Edit overrides"),
                 ] {
@@ -771,6 +783,7 @@ fn field_default(
     match (kind, key) {
         (AddUser, "username") => text("Username", String::new(), "lowercase OS/panel login"),
         (AddUser, "display_name") => text("Display name", String::new(), "optional label"),
+        (AddUser, "email") => text("Email", String::new(), "optional email for avatar/contact"),
         (AddUser, "password") => (
             "Password",
             String::new(),
@@ -813,6 +826,11 @@ fn field_default(
             "Display name",
             user.map(|u| u.display_name.clone()).unwrap_or_default(),
             "empty clears label",
+        ),
+        (SetEmail, "email") => text(
+            "Email",
+            user.map(|u| u.email.clone()).unwrap_or_default(),
+            "empty clears email",
         ),
         (
             SetUserOverrides,
@@ -1186,9 +1204,12 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
             let password = v("password").to_string();
             let allow_weak_password = bool_value(v("allow_weak_password"), "allow_weak_password")?;
             auth::validate_password_with_policy(&password, allow_weak_password)?;
+            let email =
+                crate::hosting::validate_email(v("email")).map_err(|error| error.to_string())?;
             Ok(Effect::AddUser {
                 username,
                 display_name: trim(v("display_name")).to_string(),
+                email,
                 password,
                 allow_weak_password,
                 role: validated_role(if trim(v("role")).is_empty() {
@@ -1265,6 +1286,16 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 user_id,
                 username,
                 display_name: trim(v("display_name")).to_string(),
+            })
+        }
+        SetEmail => {
+            let (user_id, username) = context_user(&form.context, data)?;
+            let email =
+                crate::hosting::validate_email(v("email")).map_err(|error| error.to_string())?;
+            Ok(Effect::SetEmail {
+                user_id,
+                username,
+                email,
             })
         }
         SetUserPackage => {

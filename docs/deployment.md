@@ -587,7 +587,9 @@ own home directory and uid. A normal user can manage only its own account
 resources (domains, databases, keys, cron); root can manage every user.
 `r3panel user start|stop|delete` changes the lifecycle; usernames are immutable
 for users, `r3panel user display-name <username> <label>` sets the optional
-display label, and `r3panel user role <username> root|user` changes the role.
+display label, `r3panel user email <username> <address>` sets or clears the
+optional email address, and `r3panel user role <username> root|user` changes
+the role.
 `stop` disables PHP/web and cron while SFTP, Dufs and databases remain
 available.
 
@@ -727,9 +729,9 @@ Endpoints:
 | `POST` | `/v1/auth/tokens` | session auth + CSRF; `{name,scopes,expires_at?}`; returns the `r3t_...` secret once |
 | `DELETE` | `/v1/auth/tokens/<token-id>` | session auth + CSRF; revoke one own API token |
 | `GET` | `/v1/users` | root; list hosting users |
-| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?,allow_weak_password?}`; `Idempotency-Key` required; reserved usernames rejected; `allow_weak_password:true` bypasses only the 12-character minimum |
+| `POST` | `/v1/users` | root; `{username,password,role?,php?,quota_mb?,quota_inodes?,bandwidth_mb?,max_domains?,max_databases?,max_ssh_keys?,max_cron_jobs?,package_id?,display_name?,email?,allow_weak_password?}`; `Idempotency-Key` required; reserved usernames rejected; `allow_weak_password:true` bypasses only the 12-character minimum |
 | `GET` | `/v1/users/<id>` | root or self |
-| `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled`, `display_name` |
+| `PATCH` | `/v1/users/<id>` | root; exactly one of `password`, `role`, `disabled`, `display_name`, `email` (`email` normalized lowercase; empty clears) |
 | `POST` | `/v1/users/<id>/actions` | root or self `{action:"start"}`/`{action:"stop"}`; `delete` root-only with `confirm:true` |
 | `GET`/`POST` | `/v1/users/<id>/keys` | root or self; list/add `{name,public_key}` |
 | `DELETE` | `/v1/users/<id>/keys/<key-id>` | root or self |
@@ -818,7 +820,7 @@ session tokens and API tokens are stored hashed (API token secrets are 256-bit
 random values). The OpenAPI document is generated from the Rust route table,
 served at `GET /v1/openapi.json`, and available offline via `r3panel openapi`.
 
-**Schema v9 was a breaking model change (current schema is v18).** Earlier RC
+**Schema v9 was a breaking model change (current schema is v19).** Earlier RC
 databases used separate `users` and `tenants` tables; because one old panel login
 could own several tenants there is no automatic merge. Upgrading an RC database
 from v8 or older recreates the schema empty; bootstrap the root user again and
@@ -836,7 +838,8 @@ hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
 metadata. Schema v17 adds package/override resource-isolation columns
 (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes`,
 `bandwidth_rate_kbps`) and the persistent `helper_state` observability row.
-Schema v18 adds local `update_jobs` consumed by the root helper.
+Schema v18 adds local `update_jobs` consumed by the root helper; schema v19
+adds the optional normalized user `email` field.
 Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
@@ -872,8 +875,9 @@ Adminer automatically detects this file beside `adminer.php` without modifying
 stock upstream Adminer. nginx serves it only through the auth-gated
 `/adminer/<username>/adminer.css` location, and the stylesheet mirrors the
 WebUI palette and logo with no external assets or third-party theme dependency.
-It is intentionally light-only, so Adminer does not load its bundled dark
-stylesheet. Recheck the theme visually when bumping upstream Adminer because
+It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
+loads its bundled dark stylesheet first, then this root-owned override).
+Recheck the theme visually when bumping upstream Adminer because
 its selectors can change between releases; never edit `adminer.php` to adjust
 the theme. Routine `r3panel update` does not modify Adminer assets or this
 theme; install the new `scripts/adminer.css` root-owned at
@@ -1307,10 +1311,16 @@ the Databases page instead of reimplementing SQL browsing in the UI. The header
 shows the root-configured brand from `GET /v1/branding` (title, description and
 embedded SVG data URI logo by default), folds overflowing navigation items into
 `… More`, puts self-service password change/logout in the user capsule menu, and
-switches to a bottom navigation bar on mobile widths.
+switches to a bottom navigation bar on mobile widths. Appearance follows the OS
+`prefers-color-scheme` palette by default and can be pinned to System/Light/Dark
+from the user dropdown (stored in browser local storage). Optional user emails
+are shown for Gravatars with an initials fallback; external Gravatar requests
+use `referrerpolicy="no-referrer"` and are only made when an email is set. The
+Adminer theme follows the same light/dark palette.
 
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
-'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src
+'self'; img-src 'self' data: https://secure.gravatar.com https://www.gravatar.com;
+media-src 'self'; frame-src 'self'; font-src
 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors
 'none'`), `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`
 to the static panel UI and JSON API. That CSP is intentionally not applied to

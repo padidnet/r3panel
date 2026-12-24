@@ -46,7 +46,7 @@
     "path": "/v1/users",
     "path_params": [],
     "body_params": [
-      "username", "password", "display_name", "role", "php", "package_id",
+      "username", "password", "display_name", "email", "role", "php", "package_id",
       "quota_mb", "quota_inodes", "bandwidth_mb", "max_domains",
       "max_databases", "max_ssh_keys", "max_cron_jobs", "allow_weak_password"
     ]
@@ -82,6 +82,14 @@
     "path": "/v1/users/{user_id}",
     "path_params": ["user_id"],
     "body_params": ["display_name"]
+  },
+  {
+    "key": "setUserEmail",
+    "operationId": "updateUser",
+    "method": "PATCH",
+    "path": "/v1/users/{user_id}",
+    "path_params": ["user_id"],
+    "body_params": ["email"]
   },
   {
     "key": "requestUserRename",

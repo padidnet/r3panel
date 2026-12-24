@@ -12,6 +12,8 @@ import {
 import { api } from "../lib/api";
 import { branding } from "../lib/branding";
 import { currentUser, isRoot, logout, refreshMe } from "../lib/session";
+import { setTheme, theme, type ThemePreference } from "../lib/theme";
+import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
 import { Badge } from "./ui/Feedback";
 import { FormModal, type FieldSpec } from "./ui/FormModal";
@@ -26,6 +28,12 @@ export interface NavItem {
 const selfPasswordFields: FieldSpec[] = [
   { name: "current_password", label: "Current password", type: "password", required: true },
   { name: "new_password", label: "New password", type: "password", required: true },
+];
+
+const themeOptions: { value: ThemePreference; label: string }[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
 ];
 
 function isNavActive(item: NavItem, pathname: string): boolean {
@@ -46,7 +54,6 @@ function UserMenu(props: {
     return account ? account.display_name || account.username : "";
   };
   const username = () => user()?.username ?? "";
-  const initial = () => (displayName().trim().slice(0, 1) || "?").toUpperCase();
 
   async function signOut(): Promise<void> {
     props.onClose();
@@ -82,7 +89,7 @@ function UserMenu(props: {
           aria-expanded={props.open}
           onClick={props.onToggle}
         >
-          <span class="user-avatar" aria-hidden="true">{initial()}</span>
+          <Avatar email={user()?.email} name={displayName()} />
           <span class="user-menu-copy">
             <span class="user-menu-name">{displayName()}</span>
             <span class="user-menu-username">@{username()}</span>
@@ -100,10 +107,13 @@ function UserMenu(props: {
         <Show when={props.open}>
           <div class="header-menu user-menu-panel" role="menu" aria-label="Account menu">
             <div class="user-menu-details">
-              <span class="user-avatar user-avatar-lg" aria-hidden="true">{initial()}</span>
+              <Avatar email={user()?.email} name={displayName()} size="lg" />
               <div class="user-menu-details-copy">
                 <strong>{displayName()}</strong>
                 <span class="user-menu-details-username">@{username()}</span>
+                <Show when={user()?.email}>
+                  <span class="user-menu-details-email">{user()?.email}</span>
+                </Show>
                 <div class="user-menu-badges">
                   <Badge tone={user()?.role === "root" ? "info" : "neutral"}>
                     {user()?.role ?? "user"}
@@ -121,6 +131,24 @@ function UserMenu(props: {
             <button type="button" class="menu-item" role="menuitem" onClick={openPassword}>
               Change password
             </button>
+            <div class="user-menu-divider" aria-hidden="true" />
+            <div class="user-menu-theme">
+              <span class="user-menu-theme-label">Theme</span>
+              <div class="theme-switcher" role="group" aria-label="Theme">
+                <For each={themeOptions}>
+                  {(option) => (
+                    <button
+                      type="button"
+                      class={`theme-option${theme() === option.value ? " theme-option-active" : ""}`}
+                      aria-pressed={theme() === option.value}
+                      onClick={() => setTheme(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
             <div class="user-menu-divider" aria-hidden="true" />
             <button
               type="button"

@@ -49,6 +49,7 @@ impl Fixture {
                 &r3panel::store::NewUser {
                     username: "admin".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "root".to_string(),
                     php: "8.2".to_string(),
                     quota_mb: 0,
@@ -201,12 +202,15 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
             "starter",
             "--display-name",
             "Carol",
+            "--email",
+            "Carol@Example.COM",
             "--json",
         ],
         Some("carol correct horse battery\n"),
     );
     assert_eq!(user["username"], json!("carol"));
     assert_eq!(user["display_name"], json!("Carol"));
+    assert_eq!(user["email"], json!("carol@example.com"));
     assert_eq!(user["package_id"], json!(package_id));
     let user_id = user["id"].as_i64().unwrap();
 
@@ -234,6 +238,14 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         )["display_name"],
         json!("Carol Team")
     );
+    assert_eq!(
+        fixture.json(
+            &["user", "email", "carol", "Carol.Team@Example.ORG", "--json"],
+            None
+        )["email"],
+        json!("carol.team@example.org")
+    );
+    fixture.rejects(&["user", "email", "carol", "not-an-email", "--json"], None);
     assert_eq!(
         fixture.json(&["user", "start", "carol", "--json"], None)["state"],
         json!("starting")
@@ -575,7 +587,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(18));
+    assert_eq!(status["schema_version"], json!(19));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture

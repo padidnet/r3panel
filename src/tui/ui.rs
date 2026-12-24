@@ -245,6 +245,14 @@ fn render_users(frame: &mut Frame, area: Rect, state: &TuiState) {
                         user.display_name.clone()
                     },
                 ),
+                field(
+                    "email",
+                    if user.email.is_empty() {
+                        "-".to_string()
+                    } else {
+                        user.email.clone()
+                    },
+                ),
                 field("role", user.role.clone()),
                 field("state", user.state.clone()),
                 field("disabled", if user.disabled { "yes" } else { "no" }),
@@ -1068,7 +1076,7 @@ mod tests {
         Data {
             status: Status {
                 version: "0.2.0".to_string(),
-                schema_version: 18,
+                schema_version: 19,
                 state_dir: "/var/lib/r3panel".to_string(),
                 user_root: "/home".to_string(),
                 run_dir: "/run/r3panel".to_string(),
@@ -1094,6 +1102,7 @@ mod tests {
                     id: 30_000,
                     username: "alice".to_string(),
                     display_name: "Alice".to_string(),
+                    email: String::new(),
                     role: "user".to_string(),
                     disabled: false,
                     root: "/home/alice".to_string(),
@@ -1109,6 +1118,7 @@ mod tests {
                     id: 30_001,
                     username: "bob".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "user".to_string(),
                     disabled: true,
                     root: "/home/bob".to_string(),
@@ -1330,7 +1340,7 @@ mod tests {
         let state = TuiState::new(sample_data());
         let screen = draw(&state);
         assert!(screen.contains("r3panel 0.2.0"));
-        assert!(screen.contains("schema v18"));
+        assert!(screen.contains("schema v19"));
         assert!(screen.contains("1:Dashboard"));
         assert!(screen.contains("9:Jobs"));
         assert!(screen.contains("2 total / 1 running / 1 stopped"));

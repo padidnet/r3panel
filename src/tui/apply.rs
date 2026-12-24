@@ -95,6 +95,7 @@ fn execute(
         Effect::AddUser {
             username,
             display_name,
+            email,
             password,
             allow_weak_password,
             role,
@@ -144,6 +145,7 @@ fn execute(
                 &store::NewUser {
                     username: username.clone(),
                     display_name: display_name.clone(),
+                    email: email.clone(),
                     role: role.clone(),
                     php: effective_base_php,
                     quota_mb: base_quota,
@@ -249,6 +251,18 @@ fn execute(
                 "user {} display_name={}",
                 updated.username, updated.display_name
             ))
+        }
+        Effect::SetEmail { user_id, email, .. } => {
+            let user = st(store.user(*user_id))?
+                .ok_or_else(|| format!("user {user_id} does not exist"))?;
+            let updated = ctrl(control::update_email(
+                store,
+                &user.username,
+                email,
+                None,
+                now(),
+            ))?;
+            Ok(format!("user {} email={}", updated.username, updated.email))
         }
         Effect::SetUserPackage {
             user_id,

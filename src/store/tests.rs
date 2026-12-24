@@ -18,6 +18,7 @@ fn new_user(name: &str) -> NewUser {
     NewUser {
         username: name.to_string(),
         display_name: String::new(),
+        email: String::new(),
         role: "user".to_string(),
         php: "8.2".to_string(),
         quota_mb: 512,
@@ -33,8 +34,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 18);
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.schema_version().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 19);
 }
 
 #[test]
@@ -45,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -71,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -642,7 +643,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -676,7 +677,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -766,7 +767,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -847,7 +848,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -893,7 +894,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
 }
 
 #[test]
-fn v17_database_migrates_to_v18_with_update_jobs() {
+fn v17_database_migrates_to_current_with_update_jobs() {
     let path = temp_db("migrate-v17");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -905,7 +906,7 @@ fn v17_database_migrates_to_v18_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 18);
+    assert_eq!(store.migrate().unwrap(), 19);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -961,8 +962,47 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 18);
+    assert_eq!(copy.schema_version().unwrap(), 19);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());
+}
+
+#[test]
+fn email_changes_without_touching_identity() {
+    let mut store = open("email");
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(user.email, "");
+    store.set_email("shop", "shop@example.com", 2).unwrap();
+    let updated = store.user(user.id).unwrap().unwrap();
+    assert_eq!(updated.email, "shop@example.com");
+    assert_eq!(updated.username, "shop");
+    assert_eq!(updated.root, "/home/shop");
+    assert!(matches!(
+        store.set_email("missing", "x@example.com", 3),
+        Err(StoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn v18_database_migrates_to_v19_with_email() {
+    let path = temp_db("migrate-v18");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.migrate().unwrap(), 19);
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(user.email, "");
+    store.set_email("shop", "shop@example.com", 2).unwrap();
+    assert_eq!(
+        store.user(user.id).unwrap().unwrap().email,
+        "shop@example.com"
+    );
 }

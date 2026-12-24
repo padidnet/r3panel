@@ -118,7 +118,7 @@ jq -e '.title == "r3panel" and .description == "rock-style control panel" and (.
 curl -sS -D /tmp/ui.headers -o /tmp/ui.html -H "Host: $PANEL_HOST" https://127.0.0.1:8443/
 grep -qi '^content-type: text/html' /tmp/ui.headers
 grep -qi '^cache-control: no-store' /tmp/ui.headers
-grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" /tmp/ui.headers
+grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://secure.gravatar.com https://www.gravatar.com; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" /tmp/ui.headers
 grep -qi '^x-content-type-options: nosniff' /tmp/ui.headers
 grep -qi '^referrer-policy: no-referrer' /tmp/ui.headers
 UI_ASSET="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' /tmp/ui.html | head -1)"
@@ -157,6 +157,9 @@ wait_for "users running" sh -c '
 r3panel --config "$CONFIG" user display-name shop "Integration Shop"
 test "$(r3panel --config "$CONFIG" user list --json | \
     jq -r '.[] | select(.username == "shop") | .display_name')" = "Integration Shop"
+r3panel --config "$CONFIG" user email shop "Shop@Example.COM"
+test "$(r3panel --config "$CONFIG" user list --json | \
+    jq -r '.[] | select(.username == "shop") | .email')" = "shop@example.com"
 for statefile in /var/lib/r3panel/state.db /var/lib/r3panel/state.db-wal /var/lib/r3panel/state.db-shm; do
     [ ! -e "$statefile" ] || test "$(stat -c %u "$statefile")" = "$(id -u r3panel)"
 done
@@ -317,10 +320,11 @@ grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
 grep -q "href='adminer.css?v=" /tmp/adminer.html
-! grep -q "file=dark.css" /tmp/adminer.html
+grep -q "file=dark.css" /tmp/adminer.html
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
 cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
+grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css")" = "401"
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
@@ -579,7 +583,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 18 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 19 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -595,7 +599,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 18 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 19 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -866,7 +870,7 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 18 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 19 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"

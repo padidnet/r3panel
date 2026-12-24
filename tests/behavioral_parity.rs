@@ -67,6 +67,7 @@ impl Fixture {
                 &NewUser {
                     username: "admin".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "root".to_string(),
                     php: "8.2".to_string(),
                     quota_mb: 0,
@@ -277,6 +278,15 @@ fn run_api() -> ApiRun {
         Some(json!({"display_name":"Carol Team"})),
     );
     expect_ok(status, &value, "api display name");
+    let (status, value) = api_request(
+        &mut app,
+        &cookie,
+        &csrf,
+        "PATCH",
+        &format!("/v1/users/{user_id}"),
+        Some(json!({"email":"carol@example.com"})),
+    );
+    expect_ok(status, &value, "api email");
     let (status, value) = api_request(
         &mut app,
         &cookie,
@@ -533,6 +543,11 @@ fn run_cli() -> (Fixture, Value, Value, Value) {
         &["user", "display-name", "carol", "Carol Team", "--json"],
         None,
     );
+    cli_json(
+        &fixture,
+        &["user", "email", "carol", "carol@example.com", "--json"],
+        None,
+    );
     cli_json(&fixture, &["user", "role", "carol", "root", "--json"], None);
     cli_json(&fixture, &["user", "disable", "carol", "--json"], None);
     cli_json(&fixture, &["user", "enable", "carol", "--json"], None);
@@ -735,6 +750,7 @@ fn run_tui() -> Fixture {
         Effect::AddUser {
             username: "carol".to_string(),
             display_name: "Carol".to_string(),
+            email: String::new(),
             password: PASSWORD.to_string(),
             allow_weak_password: false,
             role: "user".to_string(),
@@ -765,6 +781,16 @@ fn run_tui() -> Fixture {
             user_id,
             username: username.clone(),
             display_name: "Carol Team".to_string(),
+        },
+    );
+    tui_apply(
+        &fixture,
+        &mut store,
+        &mut state,
+        Effect::SetEmail {
+            user_id,
+            username: username.clone(),
+            email: "carol@example.com".to_string(),
         },
     );
     tui_apply(
@@ -1042,7 +1068,7 @@ fn snapshot(fixture: &Fixture) -> Value {
     let connection = Connection::open(fixture.database()).unwrap();
     let users = rows(
         &connection,
-        "SELECT id, username, display_name, role, disabled, root, php, state, quota_mb, quota_inodes, deleted_at, package_id FROM users ORDER BY id",
+        "SELECT id, username, display_name, email, role, disabled, root, php, state, quota_mb, quota_inodes, deleted_at, package_id FROM users ORDER BY id",
     )
     .into_iter()
     .map(|mut row| {

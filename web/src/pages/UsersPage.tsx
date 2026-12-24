@@ -21,6 +21,7 @@ const createFields: FieldSpec[] = [
     hint: "Bypass the 12-character minimum for this new user (unsafe; explicit override).",
   },
   { name: "display_name", label: "Display name", placeholder: "Shop Inc" },
+  { name: "email", label: "Email", placeholder: "user@example.com" },
   {
     name: "role",
     label: "Role",
@@ -52,7 +53,7 @@ export function UsersPage() {
     const rows = users() ?? [];
     if (!query) return rows;
     return rows.filter((user) =>
-      [String(user.id), user.username, user.display_name, user.role, user.state]
+      [String(user.id), user.username, user.display_name, user.email, user.role, user.state]
         .some((value) => value.toLowerCase().includes(query)),
     );
   });
@@ -64,6 +65,7 @@ export function UsersPage() {
       render: (user) => <A href={`/users/${user.id}`} class="link-strong">{user.username}</A>,
     },
     { header: "Display name", render: (user) => user.display_name || "—" },
+    { header: "Email", render: (user) => user.email || "—" },
     { header: "Role", render: (user) => <Badge tone={user.role === "root" ? "info" : "neutral"}>{user.role}</Badge> },
     {
       header: "State",
@@ -113,7 +115,7 @@ export function UsersPage() {
           <Field label="Filter">
             <TextInput
               value={search()}
-              placeholder="Search username, id, role or state"
+              placeholder="Search username, email, id, role or state"
               onInput={(event) => setSearch(event.currentTarget.value)}
             />
           </Field>

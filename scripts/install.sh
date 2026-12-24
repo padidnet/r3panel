@@ -633,7 +633,7 @@ __R3PANEL_EOF__
 # Adminer and Dufs render inline application UI and Adminer sets its own
 # nonce-based CSP, so do not include this file in their locations.
 write_file /etc/nginx/r3panel/security-headers.conf 0644 root:root <<'__R3PANEL_EOF__'
-add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://secure.gravatar.com https://www.gravatar.com; media-src 'self'; frame-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
 add_header X-Content-Type-Options "nosniff" always;
 add_header Referrer-Policy "no-referrer" always;
 __R3PANEL_EOF__

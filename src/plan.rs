@@ -326,6 +326,7 @@ mod tests {
             id,
             username: username.into(),
             display_name: String::new(),
+            email: String::new(),
             root: format!("/home/{username}"),
             role: "user".into(),
             disabled: false,

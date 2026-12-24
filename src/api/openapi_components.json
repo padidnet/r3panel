@@ -344,6 +344,7 @@
         "id",
         "username",
         "display_name",
+        "email",
         "role",
         "disabled",
         "state",
@@ -365,6 +366,10 @@
         },
         "display_name": {
           "type": "string"
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional normalized lowercase email address; empty when unset."
         },
         "role": {
           "type": "string",
@@ -437,6 +442,10 @@
         "display_name": {
           "type": "string"
         },
+        "email": {
+          "type": "string",
+          "description": "Optional normalized lowercase email address."
+        },
         "package_id": {
           "type": "integer",
           "nullable": true,
@@ -490,6 +499,9 @@
           "type": "boolean"
         },
         "display_name": {
+          "type": "string"
+        },
+        "email": {
           "type": "string"
         }
       }

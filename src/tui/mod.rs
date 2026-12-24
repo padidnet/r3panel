@@ -185,6 +185,7 @@ mod tests {
                 &store::NewUser {
                     username: "alice".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "user".to_string(),
                     php: "8.2".to_string(),
                     quota_mb: 0,
@@ -300,6 +301,7 @@ mod tests {
             Effect::AddUser {
                 username: "carol".to_string(),
                 display_name: String::new(),
+                email: String::new(),
                 password: "correct horse battery".to_string(),
                 allow_weak_password: false,
                 role: "user".to_string(),
@@ -330,6 +332,16 @@ mod tests {
                 user_id,
                 username: username.clone(),
                 display_name: "Carol".to_string(),
+            },
+        );
+        apply_effect(
+            &mut store,
+            &config,
+            &mut state,
+            Effect::SetEmail {
+                user_id,
+                username: username.clone(),
+                email: "carol@example.com".to_string(),
             },
         );
         apply_effect(
@@ -668,6 +680,7 @@ mod tests {
                 &store::NewUser {
                     username: "alice".to_string(),
                     display_name: String::new(),
+                    email: String::new(),
                     role: "user".to_string(),
                     php: "8.2".to_string(),
                     quota_mb: 0,

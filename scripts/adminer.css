@@ -3,8 +3,8 @@
  *
  * Standalone Adminer stylesheet generated from the r3panel WebUI palette.
  * Adminer loads this file beside adminer.php without modifying upstream
- * Adminer. The palette mirrors web/src/styles.css; the theme is intentionally
- * light-only so Adminer does not load its bundled dark stylesheet.
+ * Adminer. The palette mirrors web/src/styles.css, including the OS-driven
+ * light/dark variables; no external assets are loaded.
  */
 
 html {
@@ -26,11 +26,16 @@ html {
   --r3-border-strong: #b5c4c1;
   --r3-primary: #617270;
   --r3-primary-hover: #4e5f5d;
+  --r3-primary-contrast: #ffffff;
   --r3-primary-soft: #e6eeed;
   --r3-danger: #b42318;
   --r3-danger-soft: #fef0ee;
+  --r3-danger-border: #f4b9b2;
+  --r3-danger-hover: #921d14;
+  --r3-on-danger: #ffffff;
   --r3-good: #166534;
   --r3-good-soft: #eaf7ee;
+  --r3-good-border: #b8dfc2;
   --r3-warn: #92400e;
   --r3-warn-soft: #fff5e0;
   --r3-info: #3f6b66;
@@ -40,6 +45,52 @@ html {
   --r3-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
     Arial, sans-serif;
   --r3-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --r3-zebra: #fbfcfc;
+  --r3-footer-bg: rgba(241, 244, 243, 0.94);
+  --r3-code-overlay: rgba(255, 255, 255, 0.55);
+  --r3-focus-ring: rgba(97, 114, 112, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  html {
+    color-scheme: dark;
+    --bg: #1b2321;
+    --fg: #e7efed;
+    --dim: #232d2b;
+    --lit: #243432;
+    --r3-logo-light: #8fa5a2;
+    --r3-logo-dark: #708884;
+    --r3-bg: #121817;
+    --r3-surface: #1b2321;
+    --r3-surface-muted: #232d2b;
+    --r3-sidebar: #0f1514;
+    --r3-sidebar-muted: #94a5a2;
+    --r3-text: #e7efed;
+    --r3-text-muted: #a5b5b2;
+    --r3-border: #34423f;
+    --r3-border-strong: #4b5d59;
+    --r3-primary: #7e9b95;
+    --r3-primary-hover: #9cb8b2;
+    --r3-primary-contrast: #0e1413;
+    --r3-primary-soft: #243432;
+    --r3-danger: #f97066;
+    --r3-danger-soft: #3b1d1a;
+    --r3-danger-border: #6b2c27;
+    --r3-danger-hover: #ff8a80;
+    --r3-on-danger: #1a0b0a;
+    --r3-good: #6ee7a0;
+    --r3-good-soft: #173323;
+    --r3-good-border: #2c5a3d;
+    --r3-warn: #f5b971;
+    --r3-warn-soft: #3a2a14;
+    --r3-info: #8fbdb6;
+    --r3-info-soft: #1b3230;
+    --r3-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    --r3-zebra: #1f2826;
+    --r3-footer-bg: rgba(18, 24, 23, 0.94);
+    --r3-code-overlay: rgba(0, 0, 0, 0.25);
+    --r3-focus-ring: rgba(126, 155, 149, 0.4);
+  }
 }
 
 body {
@@ -177,7 +228,7 @@ select:focus,
 textarea:focus,
 [contenteditable].jush:focus {
   border-color: var(--r3-primary);
-  outline: 2px solid rgba(97, 114, 112, 0.22);
+  outline: 2px solid var(--r3-focus-ring);
   outline-offset: 1px;
 }
 
@@ -217,7 +268,7 @@ button:not(.link):not(.icon) {
   border: 1px solid var(--r3-primary);
   border-radius: 7px;
   background: var(--r3-primary);
-  color: #ffffff;
+  color: var(--r3-primary-contrast);
   font: 600 13px/1.25 var(--r3-font);
   cursor: pointer;
   white-space: nowrap;
@@ -245,14 +296,15 @@ input[value="Drop"],
 input[value="Delete"] {
   border-color: var(--r3-danger);
   background: var(--r3-danger);
+  color: var(--r3-on-danger);
 }
 
 input[type="submit"][name="drop"]:hover,
 input[type="submit"][name="delete"]:hover,
 input[value="Drop"]:hover,
 input[value="Delete"]:hover {
-  border-color: #921d14;
-  background: #921d14;
+  border-color: var(--r3-danger-hover);
+  background: var(--r3-danger-hover);
 }
 
 input.default {
@@ -262,7 +314,7 @@ input.default {
 input.required,
 input.maxlength,
 textarea.maxlength {
-  border-color: rgba(180, 35, 24, 0.65);
+  border-color: var(--r3-danger);
   box-shadow: none;
 }
 
@@ -270,7 +322,7 @@ input.required:focus,
 input.maxlength:focus,
 textarea.maxlength:focus {
   border-color: var(--r3-danger);
-  outline-color: rgba(180, 35, 24, 0.18);
+  outline-color: var(--r3-focus-ring);
 }
 
 progress {
@@ -390,7 +442,7 @@ tbody tr:hover th {
 }
 
 .odds tbody tr:nth-child(2n) {
-  background: #fbfcfc;
+  background: var(--r3-zebra);
 }
 
 td.hover,
@@ -533,7 +585,7 @@ fieldset table {
   margin-inline-end: 0;
   padding: 8px 0 10px;
   border-top: 1px solid var(--r3-border);
-  background: rgba(241, 244, 243, 0.94);
+  background: var(--r3-footer-bg);
   box-shadow: none;
   backdrop-filter: blur(6px);
 }
@@ -565,13 +617,13 @@ fieldset table {
 .error {
   color: var(--r3-danger);
   background: var(--r3-danger-soft);
-  border-color: #f4b9b2;
+  border-color: var(--r3-danger-border);
 }
 
 .message {
   color: var(--r3-good);
   background: var(--r3-good-soft);
-  border-color: #b8dfc2;
+  border-color: var(--r3-good-border);
 }
 
 .message table {
@@ -588,7 +640,7 @@ fieldset table {
 
 .error pre code,
 .message pre code {
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--r3-code-overlay);
 }
 
 td .error {
@@ -627,7 +679,7 @@ td .error {
 }
 
 #content p.links a:hover {
-  border-color: #c7d6d3;
+  border-color: var(--r3-border-strong);
   background: var(--r3-primary-soft);
   color: var(--r3-primary-hover);
   text-decoration: none;
@@ -636,7 +688,7 @@ td .error {
 #content p.links a.active {
   border-color: var(--r3-primary);
   background: var(--r3-primary);
-  color: #ffffff;
+  color: var(--r3-primary-contrast);
 }
 
 /* Sidebar navigation */
@@ -1315,6 +1367,27 @@ table.layout tr:last-child td {
 
 .jush p {
   margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .jush {
+    --text-color: #e7efed;
+    --bg-color: #1b2321;
+    --border-color: #4b5d59;
+    --php-color: #9cb8b2;
+    --string-color: #6ee7a0;
+    --string-plain-color: #6ee7a0;
+    --keyword-color: #9cb8b2;
+    --identifier-color: #8fbdb6;
+    --value-color: #f5b971;
+    --number-color: #8fbdb6;
+    --attribute-color: #7e9b95;
+    --js-bg-color: #243432;
+    --css-bg-color: #3a2a14;
+    --php-bg-color: #243432;
+    --php-sql-bg-color: #3b1d1a;
+    --mark-bg-color: rgba(126, 155, 149, 0.3);
+  }
 }
 
 /* Responsive layout */
