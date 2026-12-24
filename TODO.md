@@ -250,3 +250,15 @@ each item is a concrete change, not a framework.
       stylesheet), authenticated theme CSS returns 200 with matching hash and
       `root:root 0644`, and unauthenticated `/adminer/<user>/adminer.css` and
       `/adminer/<user>/` return 401.
+
+## Done — v0.9.8 responsive header, user menu and root branding
+
+- [x] Added root config branding keys (`brand_title`, `brand_description`,
+      `brand_logo`) with embedded r3panel SVG data-URI default and public
+      `GET /v1/branding`; installer template, docs, parity and API/config tests
+      updated.
+- [x] Rebuilt the WebUI shell as a top header with brand, measured centered
+      navigation overflowing into `… More` (minimum two hidden items), user
+      capsule dropdown (display name/`@username`, account, password change,
+      logout), and mobile bottom navigation. Self password change moved from
+      the Account page into the user menu.

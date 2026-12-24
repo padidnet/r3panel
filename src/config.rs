@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// Default configuration path.
 pub const DEFAULT_PATH: &str = "/etc/r3panel/r3panel.conf";
 
+/// Embedded default panel logo used when `brand_logo` is empty.
+pub const DEFAULT_BRAND_LOGO: &str = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20502.4%20502.4%22%3E%3Cpolygon%20fill%3D%22%23707F7D%22%20points%3D%22125.6%2C467.2%200%2C251.2%20125.6%2C35.2%20376.8%2C35.2%20502.4%2C251.2%20376.8%2C467.2%22%2F%3E%3Cpolygon%20fill%3D%22%23617270%22%20points%3D%22125.6%2C467.2%200%2C251.2%20219.2%2C180.8%20376.8%2C35.2%20502.4%2C251.2%20350.4%2C427.2%22%2F%3E%3C%2Fsvg%3E";
+
 /// Runtime configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -92,6 +95,13 @@ pub struct Config {
     pub bandwidth_warn_percent: u32,
     /// Months of monthly `bandwidth_usage` rows to retain (`0` keeps all).
     pub bandwidth_retention_months: u32,
+    /// Header/login brand title (root-configurable).
+    pub brand_title: String,
+    /// Header/login brand description (root-configurable).
+    pub brand_description: String,
+    /// Optional `data:image/...` or panel-relative `/...` logo; empty uses the
+    /// embedded r3panel SVG data URI.
+    pub brand_logo: String,
 }
 
 impl Default for Config {
@@ -141,6 +151,9 @@ impl Default for Config {
             bandwidth_policy: "notify".to_string(),
             bandwidth_warn_percent: 80,
             bandwidth_retention_months: 12,
+            brand_title: "r3panel".to_string(),
+            brand_description: "rock-style control panel".to_string(),
+            brand_logo: String::new(),
         }
     }
 }
@@ -387,6 +400,30 @@ impl Config {
                         });
                     }
                 }
+                "brand_title" => {
+                    config.brand_title = label_text(key, value, 64, false).map_err(|message| {
+                        ConfigError::Syntax {
+                            line: index + 1,
+                            message,
+                        }
+                    })?;
+                }
+                "brand_description" => {
+                    config.brand_description =
+                        label_text(key, value, 120, true).map_err(|message| {
+                            ConfigError::Syntax {
+                                line: index + 1,
+                                message,
+                            }
+                        })?;
+                }
+                "brand_logo" => {
+                    config.brand_logo =
+                        brand_logo(key, value).map_err(|message| ConfigError::Syntax {
+                            line: index + 1,
+                            message,
+                        })?;
+                }
                 "id_base" => {
                     config.id_base = value.parse().map_err(|_| ConfigError::Syntax {
                         line: index + 1,
@@ -398,6 +435,45 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+fn label_text(
+    key: &str,
+    value: &str,
+    max_chars: usize,
+    allow_empty: bool,
+) -> Result<String, String> {
+    if !allow_empty && value.is_empty() {
+        return Err(format!("`{key}` must not be empty"));
+    }
+    if value.chars().count() > max_chars {
+        return Err(format!("`{key}` must be at most {max_chars} characters"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("`{key}` must not contain control characters"));
+    }
+    Ok(value.to_string())
+}
+
+fn brand_logo(key: &str, value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    if value.len() > 65_536 {
+        return Err(format!("`{key}` must be at most 65536 bytes"));
+    }
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!("`{key}` must be a single URL-encoded value"));
+    }
+    if value.starts_with("data:image/") && value.contains(',') {
+        return Ok(value.to_string());
+    }
+    if value.starts_with('/') && !value.contains("..") && !value.contains('\\') {
+        return Ok(value.to_string());
+    }
+    Err(format!(
+        "`{key}` must be empty, a data:image/... URI or an absolute / path"
+    ))
 }
 
 fn word(key: &str, value: &str) -> Result<String, ConfigError> {
@@ -442,6 +518,29 @@ mod tests {
         assert_eq!(config.cron_include, PathBuf::from("/etc/cron.d/r3panel"));
         assert_eq!(config.systemd_run_bin, "/usr/bin/systemd-run");
         assert_eq!(config.php_versions, vec!["8.2", "8.3", "8.4", "8.5"]);
+        assert_eq!(config.brand_title, "r3panel");
+        assert_eq!(config.brand_description, "rock-style control panel");
+        assert!(config.brand_logo.is_empty());
+        assert!(DEFAULT_BRAND_LOGO.starts_with("data:image/svg+xml,"));
+    }
+
+    #[test]
+    fn branding_configuration_is_bounded() {
+        let config = Config::parse(
+            "brand_title = Acme Hosting\nbrand_description = Custom panel\nbrand_logo = /assets/acme.svg\n",
+        )
+        .unwrap();
+        assert_eq!(config.brand_title, "Acme Hosting");
+        assert_eq!(config.brand_description, "Custom panel");
+        assert_eq!(config.brand_logo, "/assets/acme.svg");
+        let empty_description = Config::parse("brand_description =\n").unwrap();
+        assert_eq!(empty_description.brand_description, "");
+        let data_logo = Config::parse("brand_logo = data:image/png;base64,AAAA\n").unwrap();
+        assert_eq!(data_logo.brand_logo, "data:image/png;base64,AAAA");
+        assert!(Config::parse("brand_title =\n").is_err());
+        assert!(Config::parse("brand_title = bad\tname\n").is_err());
+        assert!(Config::parse("brand_logo = https://example.com/logo.svg\n").is_err());
+        assert!(Config::parse("brand_logo = /../logo.svg\n").is_err());
     }
 
     #[test]

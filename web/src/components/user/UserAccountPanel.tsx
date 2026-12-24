@@ -23,11 +23,6 @@ const passwordFields: FieldSpec[] = [
   { name: "password", label: "New password", type: "password", required: true },
 ];
 
-const selfPasswordFields: FieldSpec[] = [
-  { name: "current_password", label: "Current password", type: "password", required: true },
-  { name: "new_password", label: "New password", type: "password", required: true },
-];
-
 const displayFields: FieldSpec[] = [
   { name: "display_name", label: "Display name", allowEmpty: true, hint: "Optional human label; clear it to remove." },
 ];
@@ -47,7 +42,6 @@ const roleFields: FieldSpec[] = [
 
 export function UserAccountPanel(props: {
   user: User;
-  isSelf: boolean;
   onChanged: () => Promise<void> | void;
   onDeleted?: () => void;
 }) {
@@ -65,7 +59,6 @@ export function UserAccountPanel(props: {
   );
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [showPassword, setShowPassword] = createSignal(false);
-  const [showSelfPassword, setShowSelfPassword] = createSignal(false);
   const [showDisplay, setShowDisplay] = createSignal(false);
   const [showRole, setShowRole] = createSignal(false);
   const [showRename, setShowRename] = createSignal(false);
@@ -119,14 +112,6 @@ export function UserAccountPanel(props: {
     await reloadAll();
   }
 
-  async function saveSelfPassword(values: Record<string, unknown>): Promise<void> {
-    await api.post("/v1/auth/password", {
-      current_password: values.current_password,
-      new_password: values.new_password,
-    });
-    toast.success("Password changed; other sessions were revoked");
-  }
-
   async function renameUser(values: Record<string, unknown>): Promise<void> {
     await api.post(`/v1/users/${props.user.id}/rename`, {
       new_username: values.new_username,
@@ -178,9 +163,9 @@ export function UserAccountPanel(props: {
         </KeyValueGrid>
       </Card>
 
-      <Card title="Account actions" subtitle="Changes are audited; helper-backed changes are queued.">
-        <div class="action-grid">
-          <Show when={root()}>
+      <Show when={root()}>
+        <Card title="Account actions" subtitle="Changes are audited; helper-backed changes are queued.">
+          <div class="action-grid">
             <Button type="button" variant="secondary" onClick={() => setShowDisplay(true)}>
               Edit display name
             </Button>
@@ -199,32 +184,27 @@ export function UserAccountPanel(props: {
             <Button type="button" variant="danger" onClick={() => setConfirmDelete(true)}>
               Delete user
             </Button>
+          </div>
+          <Show when={renameJob.error}>
+            <ErrorBanner message={apiErrorMessage(renameJob.error)} />
           </Show>
-          <Show when={props.isSelf}>
-            <Button type="button" variant="secondary" onClick={() => setShowSelfPassword(true)}>
-              Change my password
-            </Button>
+          <Show when={renameJob()}>
+            {(job) => (
+              <div class="notice">
+                <strong>Rename maintenance</strong>
+                <span>
+                  {job().old_username} → {job().new_username}{" "}
+                  <Badge tone={stateTone(job().status)}>{job().status}</Badge>{" "}
+                  <span class="muted">stage: {job().stage} · updated {formatDate(job().updated_at)}</span>
+                </span>
+                <Show when={job().error}>
+                  <span class="text-danger">{job().error}</span>
+                </Show>
+              </div>
+            )}
           </Show>
-        </div>
-        <Show when={renameJob.error}>
-          <ErrorBanner message={apiErrorMessage(renameJob.error)} />
-        </Show>
-        <Show when={renameJob()}>
-          {(job) => (
-            <div class="notice">
-              <strong>Rename maintenance</strong>
-              <span>
-                {job().old_username} → {job().new_username}{" "}
-                <Badge tone={stateTone(job().status)}>{job().status}</Badge>{" "}
-                <span class="muted">stage: {job().stage} · updated {formatDate(job().updated_at)}</span>
-              </span>
-              <Show when={job().error}>
-                <span class="text-danger">{job().error}</span>
-              </Show>
-            </div>
-          )}
-        </Show>
-      </Card>
+        </Card>
+      </Show>
 
       <FormModal
         open={showDisplay()}
@@ -249,14 +229,6 @@ export function UserAccountPanel(props: {
         fields={passwordFields}
         onSubmit={savePassword}
         onClose={() => setShowPassword(false)}
-      />
-      <FormModal
-        open={showSelfPassword()}
-        title="Change password"
-        description="Requires the current password; other sessions are revoked."
-        fields={selfPasswordFields}
-        onSubmit={saveSelfPassword}
-        onClose={() => setShowSelfPassword(false)}
       />
       <FormModal
         open={showRename()}

@@ -112,6 +112,8 @@ sshd -t
 nginx -t
 
 log "static WebUI serving and security headers"
+curl -sS -H "Host: $PANEL_HOST" https://127.0.0.1:8443/v1/branding >/tmp/branding.json
+jq -e '.title == "r3panel" and .description == "rock-style control panel" and (.logo | startswith("data:image/svg+xml,"))' /tmp/branding.json >/dev/null
 curl -sS -D /tmp/ui.headers -o /tmp/ui.html -H "Host: $PANEL_HOST" https://127.0.0.1:8443/
 grep -qi '^content-type: text/html' /tmp/ui.headers
 grep -qi '^cache-control: no-store' /tmp/ui.headers

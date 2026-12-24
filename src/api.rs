@@ -183,6 +183,7 @@ impl App {
                 set_cookie: None,
                 www_authenticate: None,
             }),
+            routes::Handler::Branding => self.branding(),
             routes::Handler::Login => self.login(request),
             routes::Handler::Logout => self.logout(request),
             routes::Handler::Me => self.me(request),
@@ -616,7 +617,7 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
     use routes::Handler::*;
     use tokens::Scope::*;
     match handler {
-        Health | Openapi | Login | MetricsPrometheus => RouteAccess::Public,
+        Health | Openapi | Branding | Login | MetricsPrometheus => RouteAccess::Public,
         Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
             RouteAccess::SessionOnly
         }

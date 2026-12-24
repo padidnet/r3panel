@@ -1192,9 +1192,14 @@ browser uses the existing same-origin `/v1/` API, `__Host-r3panel` session
 cookie, per-session CSRF header, a native Files page that consumes the existing
 Dufs JSON/WebDAV endpoints (listing/search, uploads, new file/folder, move,
 delete, download/zip, text editor, image/audio/video/sandboxed PDF preview),
-and Adminer links. No Node runtime, SSR server, extra network listener or
-backend framework is added to hosts; Node/npm are development and CI/release-build
-tools only.
+and Adminer links. The app shell uses a top header with root-configurable
+brand title/description/logo from `r3panel.conf` (defaulting to the embedded
+r3panel SVG data URI and "rock-style control panel"), centered navigation with
+measured overflow into a `… More` menu (never a one-item More menu), a user
+capsule dropdown containing password change/account/logout, and a responsive
+mobile header plus bottom navigation. No Node runtime, SSR server, extra network
+listener or backend framework is added to hosts; Node/npm are development and
+CI/release-build tools only.
 
 Release CI builds the frontend once with a pinned Node 22 and lockfile, publishes
 `r3panel-web-<version>.tar.gz` plus SHA-256, and bundles the same static output

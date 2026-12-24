@@ -12,9 +12,9 @@ export function AccountPage() {
         <div class="stack">
           <PageHeader
             title="Account"
-            subtitle="Profile, limits, bandwidth and password settings."
+            subtitle="Profile, limits, bandwidth and account actions."
           />
-          <UserAccountPanel user={account()} isSelf={true} onChanged={refreshMe} />
+          <UserAccountPanel user={account()} onChanged={refreshMe} />
           <UserLimitsPanel user={account()} onChanged={refreshMe} />
         </div>
       )}

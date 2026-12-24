@@ -356,6 +356,26 @@
         ],
         "type": "object"
       },
+      "Branding": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "logo": {
+            "description": "Embedded data:image URI or panel-relative / path configured by root.",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "logo"
+        ],
+        "type": "object"
+      },
       "CreateApiToken": {
         "additionalProperties": false,
         "properties": {
@@ -2440,6 +2460,25 @@
           "$ref": "#/components/parameters/TokenId"
         }
       ]
+    },
+    "/v1/branding": {
+      "get": {
+        "operationId": "branding",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Branding"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "security": [],
+        "summary": "Public panel branding (title, description and logo)"
+      }
     },
     "/v1/files/authorize": {
       "get": {

@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import { api, onUnauthorized, setCsrfToken } from "./api";
+import { loadBranding } from "./branding";
 import type { LoginResponse, User } from "./types";
 
 export interface Session {
@@ -30,12 +31,16 @@ export async function bootstrap(): Promise<void> {
   if (bootstrapped) return;
   bootstrapped = true;
   try {
-    const me = await api.get<LoginResponse>("/v1/auth/me");
-    setCsrfToken(me.csrf);
-    setSession({ user: me.user, csrf: me.csrf });
-  } catch {
-    setSession(null);
-    setCsrfToken("");
+    const brand = loadBranding();
+    try {
+      const me = await api.get<LoginResponse>("/v1/auth/me");
+      setCsrfToken(me.csrf);
+      setSession({ user: me.user, csrf: me.csrf });
+    } catch {
+      setSession(null);
+      setCsrfToken("");
+    }
+    await brand;
   } finally {
     setReady(true);
   }

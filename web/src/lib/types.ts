@@ -2,6 +2,7 @@ import type { components } from "./api-types";
 
 export type Schemas = components["schemas"];
 export type User = Schemas["User"];
+export type Branding = Schemas["Branding"];
 export type LoginResponse = Schemas["LoginResponse"];
 export type Package = Schemas["Package"];
 export type CreatePackage = Schemas["CreatePackage"];

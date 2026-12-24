@@ -1075,6 +1075,9 @@ nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
 bandwidth_policy = notify
 bandwidth_warn_percent = 80
 bandwidth_retention_months = 12
+brand_title     = r3panel
+brand_description = rock-style control panel
+brand_logo      =
 __R3PANEL_CONF__
 
 CONFIG_BACKUP=/etc/r3panel/r3panel.conf.pre-upgrade

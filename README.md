@@ -183,7 +183,10 @@ The static operator WebUI is built from `web/` with SolidJS, TypeScript and
 Vite into `web/dist` and installed root-owned at `/usr/share/r3panel/web`.
 nginx serves it only from the dedicated panel HTTPS server on `:8443` with a
 strict CSP and no inline scripts/styles; the browser calls the same-origin
-`/v1/` API with the `__Host-r3panel` cookie and CSRF token. Node/npm are
+`/v1/` API with the `__Host-r3panel` cookie and CSRF token. The responsive top
+header uses embedded/root-configured branding from `/v1/branding`, folds
+overflowing navigation into `… More`, keeps account/password/logout in the user
+capsule menu, and switches to bottom navigation on mobile. Node/npm are
 build-time tools only: the host runs no Node process and no WebUI backend.
 Release packages bundle the built assets, and `scripts/install.sh --web-dir
 DIR` supports local builds. WebUI actions are checked against

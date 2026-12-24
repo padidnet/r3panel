@@ -3,6 +3,28 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.8 — 2026-12-24
+
+### Added
+
+- Root-configurable WebUI branding via `r3panel.conf` (`brand_title`,
+  `brand_description`, `brand_logo`) and the public read-only
+  `GET /v1/branding` endpoint. Defaults are the embedded r3panel SVG data URI
+  (`brand_logo` empty), title `r3panel` and description `rock-style control
+  panel`; logo values accept a URL-encoded `data:image/...` URI or absolute
+  panel path.
+
+### Changed
+
+- Replaced the sidebar/topbar shell with a responsive top header: brand
+  logo/title/description on the left, centered navigation with measured
+  overflow into a `… More` menu (never a one-item More menu), and a clickable
+  display-name/`@username` capsule on the right. The capsule dropdown contains
+  account settings, self-service password change and logout; the old in-page
+  "Change my password" button and topbar logout were removed.
+- Mobile widths now keep the header and show a fixed bottom navigation bar for
+  every available panel destination.
+
 ## v0.9.7 — 2026-12-24
 
 ### Added

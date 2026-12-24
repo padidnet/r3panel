@@ -101,11 +101,19 @@ nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
 bandwidth_policy = notify
 bandwidth_warn_percent = 80
 bandwidth_retention_months = 12
+brand_title     = r3panel
+brand_description = rock-style control panel
+brand_logo      =
 ```
 
 You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
 `quota_backend`, `php_extension_dir`, `php_versions`, or a different `dig`
-binary) and reload/restart the affected services. Reinstalling or upgrading
+binary) and reload/restart the affected services. Root-configurable
+`brand_title`, `brand_description` and `brand_logo` control the WebUI header and
+login brand; `brand_logo` defaults to the embedded r3panel SVG data URI when
+empty and otherwise accepts a single URL-encoded `data:image/...` URI or
+panel-root `/...` path (restart `r3panel.service` after changes). Reinstalling
+or upgrading
 merges every recognized key from the existing `/etc/r3panel/r3panel.conf` into
 the new template, drops unknown/legacy keys such as `tenant_root`, and writes a
 `0600` backup of the previous file to
@@ -699,6 +707,7 @@ Endpoints:
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/v1/openapi.json` | OpenAPI 3.0 document; no authentication |
+| `GET` | `/v1/branding` | Public header/login `{title,description,logo}` from root config; no authentication |
 | `GET` | `/v1/metrics` | root; aggregate username/IP throttle counters (JSON) |
 | `GET` | `/v1/metrics/prometheus` | Prometheus 0.0.4 gauges; aggregate-only, unauthenticated |
 | `GET` | `/v1/status` | root; schema, paths, resource counts and queue state |
@@ -1294,7 +1303,11 @@ using the `__Host-r3panel` cookie and `X-CSRF-Token` from `/v1/auth/me`; HTTPS i
 required because the cookie is `Secure`. The native Files page (`/files`) talks
 to the same-origin Dufs endpoints under `/files/<username>/...` with the panel
 cookie; Adminer links (`/adminer/<username>/`) open the database dashboard from
-the Databases page instead of reimplementing SQL browsing in the UI.
+the Databases page instead of reimplementing SQL browsing in the UI. The header
+shows the root-configured brand from `GET /v1/branding` (title, description and
+embedded SVG data URI logo by default), folds overflowing navigation items into
+`… More`, puts self-service password change/logout in the user capsule menu, and
+switches to a bottom navigation bar on mobile widths.
 
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
 'self'; img-src 'self' data:; media-src 'self'; frame-src 'self'; font-src

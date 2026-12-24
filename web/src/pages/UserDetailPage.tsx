@@ -103,7 +103,6 @@ export function UserDetailContent(props: {
               <Match when={tab() === "account"}>
                 <UserAccountPanel
                   user={account()}
-                  isSelf={isSelf()}
                   onChanged={reload}
                   onDeleted={props.onDeleted}
                 />

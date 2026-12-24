@@ -1,16 +1,8 @@
-import { A, useNavigate } from "@solidjs/router";
-import { For, Show, type ParentProps } from "solid-js";
-import { currentUser, isRoot, logout } from "../lib/session";
-import { Logo } from "./Logo";
-import { Badge } from "./ui/Feedback";
-import { Button } from "./ui/Button";
-import { ToastHost, toast } from "./ui/Toast";
-
-interface NavItem {
-  href: string;
-  label: string;
-  end?: boolean;
-}
+import { A } from "@solidjs/router";
+import { For, type ParentProps } from "solid-js";
+import { isRoot } from "../lib/session";
+import { AppHeader, type NavItem } from "./AppHeader";
+import { ToastHost } from "./ui/Toast";
 
 const userNav: NavItem[] = [
   { href: "/files", label: "Files" },
@@ -31,67 +23,26 @@ const adminNav: NavItem[] = [
 ];
 
 export function AppShell(props: ParentProps) {
-  const navigate = useNavigate();
-  const user = () => currentUser();
   const nav = () => (isRoot() ? [...userNav, ...adminNav] : userNav);
-
-  async function signOut(): Promise<void> {
-    try {
-      await logout();
-      navigate("/", { replace: true });
-    } catch {
-      toast.error("Could not log out");
-    }
-  }
 
   return (
     <div class="shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <span class="brand-logo">
-            <Logo />
-          </span>
-          <div>
-            <strong>r3panel</strong>
-            <span class="brand-subtitle">rock-solid hosting</span>
-          </div>
-        </div>
-        <nav class="nav" aria-label="Primary">
-          <For each={nav()}>
-            {(item) => (
-              <A href={item.href} end={item.end} class="nav-link" activeClass="nav-link-active">
-                {item.label}
-              </A>
-            )}
-          </For>
-        </nav>
-      </aside>
-      <div class="main">
-        <header class="topbar">
-          <div class="topbar-context">
-            <Show when={user()}>
-              {(account) => (
-                <>
-                  <span class="topbar-name">
-                    {account().display_name || account().username}
-                  </span>
-                  <span class="topbar-username">@{account().username}</span>
-                  <Badge tone={account().role === "root" ? "info" : "neutral"}>
-                    {account().role}
-                  </Badge>
-                  <Show when={account().disabled}>
-                    <Badge tone="danger">disabled</Badge>
-                  </Show>
-                </>
-              )}
-            </Show>
-          </div>
-          <Button type="button" variant="ghost" size="sm" onClick={() => void signOut()}>
-            Log out
-          </Button>
-        </header>
-        <main class="content">{props.children}</main>
-      </div>
+      <AppHeader items={nav()} />
+      <main class="content">{props.children}</main>
+      <nav class="mobile-nav" aria-label="Primary mobile">
+        <For each={nav()}>
+          {(item) => (
+            <A
+              href={item.href}
+              end={item.end}
+              class="mobile-nav-link"
+              activeClass="nav-link-active"
+            >
+              {item.label}
+            </A>
+          )}
+        </For>
+      </nav>
       <ToastHost />
     </div>
   );

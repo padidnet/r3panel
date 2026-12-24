@@ -6,6 +6,22 @@ use super::{ApiError, App};
 use crate::{present, system};
 
 impl App {
+    pub(super) fn branding(&self) -> Result<super::Response, ApiError> {
+        let logo = if self.config.brand_logo.is_empty() {
+            crate::config::DEFAULT_BRAND_LOGO
+        } else {
+            self.config.brand_logo.as_str()
+        };
+        Ok(super::Response::json(
+            200,
+            json!({
+                "title": self.config.brand_title,
+                "description": self.config.brand_description,
+                "logo": logo,
+            }),
+        ))
+    }
+
     pub(super) fn status(&mut self, request: &super::Request) -> Result<super::Response, ApiError> {
         let auth = self.authenticate(request)?;
         self.require_root(&auth)?;

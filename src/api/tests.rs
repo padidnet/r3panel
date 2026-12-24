@@ -170,6 +170,27 @@ fn test_key_line(name: &str) -> String {
 }
 
 #[test]
+fn branding_is_public_and_uses_root_configuration() {
+    let mut fixture = fixture("branding");
+    let response = fixture.app.handle(request("GET", "/v1/branding", None));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = value(&response);
+    assert_eq!(body["title"], json!("r3panel"));
+    assert_eq!(body["description"], json!("rock-style control panel"));
+    assert_eq!(body["logo"], json!(crate::config::DEFAULT_BRAND_LOGO));
+
+    fixture.app.config.brand_title = "Acme Hosting".to_string();
+    fixture.app.config.brand_description = "Custom panel".to_string();
+    fixture.app.config.brand_logo = "/assets/acme.svg".to_string();
+    let response = fixture.app.handle(request("GET", "/v1/branding", None));
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = value(&response);
+    assert_eq!(body["title"], json!("Acme Hosting"));
+    assert_eq!(body["description"], json!("Custom panel"));
+    assert_eq!(body["logo"], json!("/assets/acme.svg"));
+}
+
+#[test]
 fn login_sessions_and_csrf() {
     let mut fixture = fixture("auth");
     add_user(&mut fixture.app, "admin", "correct horse battery", "root");

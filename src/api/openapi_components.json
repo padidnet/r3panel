@@ -287,6 +287,26 @@
         }
       }
     },
+    "Branding": {
+      "type": "object",
+      "required": [
+        "title",
+        "description",
+        "logo"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "logo": {
+          "type": "string",
+          "description": "Embedded data:image URI or panel-relative / path configured by root."
+        }
+      }
+    },
     "PasswordChange": {
       "type": "object",
       "required": [

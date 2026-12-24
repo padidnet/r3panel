@@ -9,6 +9,7 @@
 pub(crate) enum Handler {
     Health,
     Openapi,
+    Branding,
     Login,
     Logout,
     Me,
@@ -173,6 +174,18 @@ pub(crate) const ROUTES: &[Route] = &[
         None,
         200,
         Some(OK_OBJECT),
+    ),
+    route(
+        "GET",
+        "/v1/branding",
+        Handler::Branding,
+        "branding",
+        "Public panel branding (title, description and logo)",
+        AuthKind::Public,
+        false,
+        None,
+        200,
+        Some(Schema::Ref("Branding")),
     ),
     route(
         "POST",

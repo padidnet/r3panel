@@ -1,0 +1,355 @@
+import { A, useLocation, useNavigate } from "@solidjs/router";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  onCleanup,
+  onMount,
+} from "solid-js";
+import { api } from "../lib/api";
+import { branding } from "../lib/branding";
+import { currentUser, isRoot, logout, refreshMe } from "../lib/session";
+import { Logo } from "./Logo";
+import { Badge } from "./ui/Feedback";
+import { FormModal, type FieldSpec } from "./ui/FormModal";
+import { toast } from "./ui/Toast";
+
+export interface NavItem {
+  href: string;
+  label: string;
+  end?: boolean;
+}
+
+const selfPasswordFields: FieldSpec[] = [
+  { name: "current_password", label: "Current password", type: "password", required: true },
+  { name: "new_password", label: "New password", type: "password", required: true },
+];
+
+function isNavActive(item: NavItem, pathname: string): boolean {
+  if (item.end) return pathname === item.href;
+  return pathname === item.href || pathname.startsWith(`${item.href}/`);
+}
+
+function UserMenu(props: {
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  const [passwordOpen, setPasswordOpen] = createSignal(false);
+  const user = () => currentUser();
+  const displayName = () => {
+    const account = user();
+    return account ? account.display_name || account.username : "";
+  };
+  const username = () => user()?.username ?? "";
+  const initial = () => (displayName().trim().slice(0, 1) || "?").toUpperCase();
+
+  async function signOut(): Promise<void> {
+    props.onClose();
+    try {
+      await logout();
+      navigate("/", { replace: true });
+    } catch {
+      toast.error("Could not log out");
+    }
+  }
+
+  function openPassword(): void {
+    props.onClose();
+    setPasswordOpen(true);
+  }
+
+  async function savePassword(values: Record<string, unknown>): Promise<void> {
+    await api.post("/v1/auth/password", {
+      current_password: values.current_password,
+      new_password: values.new_password,
+    });
+    toast.success("Password changed; other sessions were revoked");
+    await refreshMe().catch(() => undefined);
+  }
+
+  return (
+    <>
+      <div class="user-menu">
+        <button
+          type="button"
+          class="user-menu-trigger"
+          aria-haspopup="menu"
+          aria-expanded={props.open}
+          onClick={props.onToggle}
+        >
+          <span class="user-avatar" aria-hidden="true">{initial()}</span>
+          <span class="user-menu-copy">
+            <span class="user-menu-name">{displayName()}</span>
+            <span class="user-menu-username">@{username()}</span>
+          </span>
+          <svg class="user-menu-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="m3.5 6 4.5 4.5L12.5 6"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+        <Show when={props.open}>
+          <div class="header-menu user-menu-panel" role="menu" aria-label="Account menu">
+            <div class="user-menu-details">
+              <span class="user-avatar user-avatar-lg" aria-hidden="true">{initial()}</span>
+              <div class="user-menu-details-copy">
+                <strong>{displayName()}</strong>
+                <span class="user-menu-details-username">@{username()}</span>
+                <div class="user-menu-badges">
+                  <Badge tone={user()?.role === "root" ? "info" : "neutral"}>
+                    {user()?.role ?? "user"}
+                  </Badge>
+                  <Show when={user()?.disabled}>
+                    <Badge tone="danger">disabled</Badge>
+                  </Show>
+                </div>
+              </div>
+            </div>
+            <div class="user-menu-divider" aria-hidden="true" />
+            <A href="/account" class="menu-item" role="menuitem" onClick={props.onClose}>
+              Account settings
+            </A>
+            <button type="button" class="menu-item" role="menuitem" onClick={openPassword}>
+              Change password
+            </button>
+            <div class="user-menu-divider" aria-hidden="true" />
+            <button
+              type="button"
+              class="menu-item menu-item-danger"
+              role="menuitem"
+              onClick={() => void signOut()}
+            >
+              Log out
+            </button>
+          </div>
+        </Show>
+      </div>
+      <FormModal
+        open={passwordOpen()}
+        title="Change password"
+        description="Requires the current password; other sessions are revoked."
+        fields={selfPasswordFields}
+        onSubmit={savePassword}
+        onClose={() => setPasswordOpen(false)}
+      />
+    </>
+  );
+}
+
+export function AppHeader(props: { items: NavItem[] }) {
+  const location = useLocation();
+  const brand = branding;
+  const [openMenu, setOpenMenu] = createSignal<"more" | "user" | null>(null);
+  const [visibleCount, setVisibleCount] = createSignal(props.items.length);
+  let headerRef: HTMLElement | undefined;
+  let navRef: HTMLDivElement | undefined;
+  let measureRef: HTMLDivElement | undefined;
+  let resizeObserver: ResizeObserver | null = null;
+
+  const visibleItems = createMemo(() => props.items.slice(0, visibleCount()));
+  const hiddenItems = createMemo(() => props.items.slice(visibleCount()));
+  const moreActive = createMemo(() =>
+    hiddenItems().some((item) => isNavActive(item, location.pathname)),
+  );
+
+  function recalculateNav(): void {
+    if (!navRef || !measureRef) return;
+    const items = props.items;
+    const total = items.length;
+    const available = navRef.clientWidth;
+    if (total === 0 || available <= 0) {
+      setVisibleCount(total);
+      return;
+    }
+    const measureItems = Array.from(
+      measureRef.querySelectorAll<HTMLElement>("[data-measure-nav]"),
+    );
+    const widths = measureItems.map((node) => node.getBoundingClientRect().width);
+    const moreMeasure = measureRef.querySelector<HTMLElement>("[data-measure-more]");
+    const style = getComputedStyle(measureRef);
+    const gap = Number.parseFloat(style.columnGap || style.gap || "0") || 0;
+    const moreWidth = moreMeasure?.getBoundingClientRect().width ?? 0;
+    const totalWidth =
+      widths.reduce((sum, width) => sum + width, 0) + gap * Math.max(0, total - 1);
+    if (totalWidth <= available) {
+      setVisibleCount(total);
+      return;
+    }
+    let used = 0;
+    let count = 0;
+    for (let index = 0; index < total; index += 1) {
+      const nextUsed = used + (count > 0 ? gap : 0) + (widths[index] ?? 0);
+      if (nextUsed + gap + moreWidth <= available) {
+        used = nextUsed;
+        count += 1;
+      } else {
+        break;
+      }
+    }
+    let visible = count;
+    if (total - visible === 1) {
+      visible = visible > 0 ? visible - 1 : total;
+    }
+    if (total - visible < 2) visible = total;
+    setVisibleCount(visible);
+  }
+
+  function toggleMore(): void {
+    setOpenMenu((current) => (current === "more" ? null : "more"));
+  }
+
+  function toggleUser(): void {
+    setOpenMenu((current) => (current === "user" ? null : "user"));
+  }
+
+  function closeMenus(): void {
+    setOpenMenu(null);
+  }
+
+  function onDocumentPointerDown(event: PointerEvent): void {
+    if (!headerRef || !(event.target instanceof Node) || !headerRef.contains(event.target)) {
+      closeMenus();
+    }
+  }
+
+  function onDocumentKeyDown(event: KeyboardEvent): void {
+    if (event.key === "Escape") closeMenus();
+  }
+
+  createEffect(
+    on(
+      () => props.items.map((item) => `${item.href}:${item.label}`).join("|"),
+      () => {
+        setVisibleCount(props.items.length);
+        recalculateNav();
+      },
+    ),
+  );
+
+  createEffect(
+    on(
+      () => location.pathname,
+      () => closeMenus(),
+    ),
+  );
+
+  onMount(() => {
+    recalculateNav();
+    resizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => recalculateNav());
+    if (resizeObserver && navRef) resizeObserver.observe(navRef);
+    window.addEventListener("resize", recalculateNav);
+    document.addEventListener("pointerdown", onDocumentPointerDown);
+    document.addEventListener("keydown", onDocumentKeyDown);
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(() => recalculateNav()).catch(() => undefined);
+    }
+  });
+
+  onCleanup(() => {
+    resizeObserver?.disconnect();
+    window.removeEventListener("resize", recalculateNav);
+    document.removeEventListener("pointerdown", onDocumentPointerDown);
+    document.removeEventListener("keydown", onDocumentKeyDown);
+  });
+
+  return (
+    <header class="app-header" ref={headerRef}>
+      <div class="app-header-inner">
+        <A
+          href={isRoot() ? "/" : "/account"}
+          class="header-brand"
+          aria-label={`${brand().title} home`}
+        >
+          <span class="brand-mark">
+            <Logo class="brand-logo" />
+          </span>
+          <span class="brand-copy">
+            <strong class="brand-title">{brand().title}</strong>
+            <Show when={brand().description}>
+              <span class="brand-description">{brand().description}</span>
+            </Show>
+          </span>
+        </A>
+
+        <div class="header-nav-wrap" ref={navRef}>
+          <nav class="header-nav" aria-label="Primary">
+            <For each={visibleItems()}>
+              {(item) => (
+                <A
+                  href={item.href}
+                  end={item.end}
+                  class="nav-link"
+                  activeClass="nav-link-active"
+                  onClick={closeMenus}
+                >
+                  {item.label}
+                </A>
+              )}
+            </For>
+            <Show when={hiddenItems().length > 0}>
+              <div class="nav-more">
+                <button
+                  type="button"
+                  class={`nav-link nav-more-button${moreActive() ? " nav-link-active" : ""}`}
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu() === "more"}
+                  onClick={toggleMore}
+                >
+                  <span class="nav-more-ellipsis" aria-hidden="true">…</span> More
+                </button>
+                <Show when={openMenu() === "more"}>
+                  <div class="header-menu nav-more-menu" role="menu" aria-label="More navigation">
+                    <For each={hiddenItems()}>
+                      {(item) => (
+                        <A
+                          href={item.href}
+                          end={item.end}
+                          class="menu-item"
+                          activeClass="menu-item-active"
+                          role="menuitem"
+                          onClick={closeMenus}
+                        >
+                          {item.label}
+                        </A>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+          </nav>
+          <div class="header-nav-measure" ref={measureRef} aria-hidden="true">
+            <For each={props.items}>
+              {(item) => (
+                <span class="nav-link" data-measure-nav="true">
+                  {item.label}
+                </span>
+              )}
+            </For>
+            <span class="nav-link" data-measure-more="true">
+              <span class="nav-more-ellipsis">…</span> More
+            </span>
+          </div>
+        </div>
+
+        <UserMenu
+          open={openMenu() === "user"}
+          onToggle={toggleUser}
+          onClose={closeMenus}
+        />
+      </div>
+    </header>
+  );
+}

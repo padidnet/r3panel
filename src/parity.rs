@@ -834,6 +834,7 @@ fn tui_forms_validate_types_enums_required_fields_and_booleans() {
 const API_ONLY_OPERATIONS: &[(&str, &str)] = &[
     ("health", "liveness probe"),
     ("openapi", "API document metadata"),
+    ("branding", "public branding metadata for login/header"),
     ("login", "session auth only"),
     ("logout", "session auth only"),
     ("me", "session auth only"),
@@ -1054,7 +1055,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 39, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 42, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template
