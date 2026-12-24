@@ -289,3 +289,21 @@ each item is a concrete change, not a framework.
   Adminer theme with matching light/dark palette and SQL syntax variables.
 - [x] Updated CSP allowlist for Gravatar, schema/migration/config docs, API
   snapshot/types, parity/action tests, integration checks and changelog.
+- [x] Committed as `36aa6e8` (+ integration schema fixture fix `81db780`);
+  local checks and GitHub CI `51629537172` passed (`web`, `check`, `deps`,
+  `integration`). Released `v0.9.9`; verified signed `SHA256SUMS.sig` and
+  target/web packages.
+- [x] Updated `botsaz-pizza` manually for host assets (updater intentionally
+  leaves them alone): installed release `adminer.css` root-owned `0644` and
+  added Gravatar hosts to `/etc/nginx/r3panel/security-headers.conf` with
+  backup `/root/r3panel-security-headers.before-gravatar`; `nginx -t` + graceful
+  reload. Updated via `r3panel update 0.9.9`: job id 9 completed, backup
+  `/var/backups/r3panel/updates/20261224T170325Z-0.9.8-to-0.9.9`, schema
+  migrated 18→19, versions/helper `0.9.9`, `/v1/health` ok, config hash
+  unchanged, ACME timer active, hosted PIDs unchanged (`nginx=679937`,
+  `php8.2-fpm=657`, `mariadb=797`, `cron=642`, `ssh=751`).
+- [x] Live verification: panel CSP allows Gravatar, built assets contain the
+  theme switcher/Gravatar/email controls and dark media CSS, `/v1/branding`
+  defaults intact, `/v1/auth/me` includes empty `email`, and Adminer emits
+  bundled `dark.css` (media) before the updated custom `adminer.css` with dark
+  `prefers-color-scheme` palette (`401` unauthenticated).
