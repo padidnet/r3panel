@@ -362,6 +362,20 @@ code,
   text-decoration: none;
 }
 
+.nav-link svg,
+.menu-item svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  opacity: 0.85;
+}
+
+.menu-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .nav-link:focus-visible,
 .user-menu-trigger:focus-visible,
 .menu-item:focus-visible,
@@ -861,6 +875,18 @@ code,
   text-decoration: none;
 }
 
+.btn-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
 .btn:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -1355,6 +1381,9 @@ code,
 }
 
 .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 9px 12px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -1363,6 +1392,13 @@ code,
   cursor: pointer;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.tab svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  opacity: 0.85;
 }
 
 .tab:hover {
@@ -1638,6 +1674,7 @@ code,
     flex: 1 0 auto;
     align-items: center;
     justify-content: center;
+    gap: 6px;
     padding: 8px 11px;
     border-radius: 8px;
     color: var(--text-muted);
@@ -1645,6 +1682,13 @@ code,
     font-weight: 600;
     text-decoration: none;
     white-space: nowrap;
+  }
+
+  .mobile-nav-link svg {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    opacity: 0.85;
   }
 
   .mobile-nav-link:hover {

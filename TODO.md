@@ -407,3 +407,16 @@ each item is a concrete change, not a framework.
       and table-drop POSTs work, table SQL DDL works as `test`, `CREATE
       DATABASE` is denied, Adminer create-database/database-list-drop return
       `403`, and existing `test` grant includes database-scoped `DROP`.
+
+
+## Done — v0.9.15 scope isolation, icons, Adminer create-table UX
+
+- [x] Root user-role `/user/<username>/account` and limits tabs no longer show
+      admin account actions/modals; admin controls remain only on
+      `/root/<username>/users/<id>` (explicit `admin` prop, not session role).
+- [x] Added self-hosted inline SVG icons to desktop/mobile nav, account detail
+      tabs, and `+` icons on all add/create buttons and add-form submits.
+- [x] Adminer new-table page defaults to InnoDB (`InnoDB (MySQL default)`),
+      adds a create-table hint and client-side empty-column validation to avoid
+      `CREATE TABLE name ();` errors.
+- [x] Updated docs/parity/integration markers; version bumped to 0.9.15.

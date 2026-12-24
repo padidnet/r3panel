@@ -5,6 +5,7 @@ import { CopyField } from "../ui/CopyField";
 import { Badge, Card, ErrorBanner } from "../ui/Feedback";
 import { DataTable, type Column } from "../ui/DataTable";
 import { FormModal, type FieldSpec } from "../ui/FormModal";
+import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
 import { domainStatusTone, formatDate } from "../../lib/format";
@@ -108,7 +109,7 @@ export function UserDomainsPanel(props: { user: User }) {
         title="Manage domains"
         subtitle="Hostnames bind to the user's relative web path after DNS TXT ownership verification."
         actions={
-          <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" size="sm" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add domain
           </Button>
         }
@@ -131,6 +132,7 @@ export function UserDomainsPanel(props: { user: User }) {
         fields={addFields}
         initial={{ web_path: "public_html" }}
         submitLabel="Add domain"
+        submitIcon={<PlusIcon class="btn-icon" />}
         onSubmit={createDomain}
         onClose={() => setAddOpen(false)}
       />

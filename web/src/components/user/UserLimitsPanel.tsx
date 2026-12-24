@@ -5,7 +5,6 @@ import { FormModal, type FieldSpec } from "../ui/FormModal";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
-import { isRoot } from "../../lib/session";
 import type { BandwidthUsage, Package, User, UserLimits } from "../../lib/types";
 
 const overrideFields: FieldSpec[] = [
@@ -25,8 +24,12 @@ const overrideFields: FieldSpec[] = [
   { name: "clear", label: "Clear all overrides first", type: "checkbox", hint: "When checked, all other fields are ignored." },
 ];
 
-export function UserLimitsPanel(props: { user: User; onChanged: () => Promise<void> | void }) {
-  const root = () => isRoot();
+export function UserLimitsPanel(props: {
+  user: User;
+  admin?: boolean;
+  onChanged: () => Promise<void> | void;
+}) {
+  const admin = () => props.admin === true;
   const [limits, limitsActions] = createResource(() => props.user.id, (id) =>
     api.get<UserLimits>(`/v1/users/${id}/limits`),
   );
@@ -34,7 +37,7 @@ export function UserLimitsPanel(props: { user: User; onChanged: () => Promise<vo
     api.get<BandwidthUsage>(`/v1/users/${id}/bandwidth`),
   );
   const [packages] = createResource(
-    () => (root() ? "packages" : null),
+    () => (admin() ? "packages" : null),
     () => api.get<Package[]>("/v1/packages"),
   );
   const [showPackage, setShowPackage] = createSignal(false);
@@ -87,7 +90,7 @@ export function UserLimitsPanel(props: { user: User; onChanged: () => Promise<vo
           title="Package and overrides"
           subtitle="Effective values resolve override, then package, then current user values."
           actions={
-            <Show when={root()}>
+            <Show when={admin()}>
               <div class="row-actions">
                 <Button type="button" size="sm" variant="secondary" onClick={() => setShowPackage(true)}>
                   Assign package
@@ -157,23 +160,25 @@ export function UserLimitsPanel(props: { user: User; onChanged: () => Promise<vo
         </Card>
       </div>
 
-      <FormModal
-        open={showPackage()}
-        title="Assign package"
-        fields={packageFields()}
-        initial={{ package_id: props.user.package_id === null ? "" : String(props.user.package_id) }}
-        onSubmit={assignPackage}
-        onClose={() => setShowPackage(false)}
-      />
-      <FormModal
-        open={showOverrides()}
-        title="Edit per-user overrides"
-        description="Blank fields clear that override. Zero is a real value and means unlimited for quota/count/bandwidth limits. Check “Clear all overrides first” to reset every override."
-        fields={overrideFields}
-        initial={{ ...(limits()?.overrides ?? {}), clear: false }}
-        onSubmit={saveOverrides}
-        onClose={() => setShowOverrides(false)}
-      />
+      <Show when={admin()}>
+        <FormModal
+          open={showPackage()}
+          title="Assign package"
+          fields={packageFields()}
+          initial={{ package_id: props.user.package_id === null ? "" : String(props.user.package_id) }}
+          onSubmit={assignPackage}
+          onClose={() => setShowPackage(false)}
+        />
+        <FormModal
+          open={showOverrides()}
+          title="Edit per-user overrides"
+          description="Blank fields clear that override. Zero is a real value and means unlimited for quota/count/bandwidth limits. Check “Clear all overrides first” to reset every override."
+          fields={overrideFields}
+          initial={{ ...(limits()?.overrides ?? {}), clear: false }}
+          onSubmit={saveOverrides}
+          onClose={() => setShowOverrides(false)}
+        />
+      </Show>
     </div>
   );
 }

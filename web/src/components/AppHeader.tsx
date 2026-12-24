@@ -8,6 +8,7 @@ import {
   on,
   onCleanup,
   onMount,
+  type JSX,
 } from "solid-js";
 import { api } from "../lib/api";
 import { branding } from "../lib/branding";
@@ -23,6 +24,7 @@ import { toast } from "./ui/Toast";
 export interface NavItem {
   href: string;
   label: string;
+  icon?: JSX.Element;
   end?: boolean;
 }
 
@@ -363,6 +365,7 @@ export function AppHeader(props: { items: NavItem[] }) {
                   activeClass="nav-link-active"
                   onClick={closeMenus}
                 >
+                  {item.icon}
                   {item.label}
                 </A>
               )}
@@ -390,7 +393,10 @@ export function AppHeader(props: { items: NavItem[] }) {
                           role="menuitem"
                           onClick={closeMenus}
                         >
-                          {item.label}
+                          <span class="menu-item-label">
+                            {item.icon}
+                            {item.label}
+                          </span>
                         </A>
                       )}
                     </For>
@@ -403,6 +409,7 @@ export function AppHeader(props: { items: NavItem[] }) {
             <For each={props.items}>
               {(item) => (
                 <span class="nav-link" data-measure-nav="true">
+                  {item.icon}
                   {item.label}
                 </span>
               )}

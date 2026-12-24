@@ -7,6 +7,7 @@ import { FormModal, type FieldSpec } from "../components/ui/FormModal";
 import { toast } from "../components/ui/Toast";
 import { api, apiErrorMessage } from "../lib/api";
 import { isRoot } from "../lib/session";
+import { PlusIcon } from "../components/ui/Icons";
 import type { Package } from "../lib/types";
 
 const packageFields: FieldSpec[] = [
@@ -104,7 +105,7 @@ export function PackagesPage() {
         title="Packages"
         subtitle="Flat limit sets assigned to users, with optional per-user overrides."
         actions={
-          <Button type="button" variant="primary" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add package
           </Button>
         }
@@ -125,6 +126,7 @@ export function PackagesPage() {
         fields={packageFields}
         initial={editing() ? { ...editing() } : { default_php: "8.2" }}
         submitLabel={editing() ? "Save changes" : "Create package"}
+        submitIcon={editing() ? undefined : <PlusIcon class="btn-icon" />}
         onSubmit={savePackage}
         onClose={() => {
           setAddOpen(false);

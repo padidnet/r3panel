@@ -1222,7 +1222,11 @@ pages under
 account's user dropdown exposes separate clickable `Root` and `User` role
 entries, normal users stay in the user role, and `RoleLayout` canonicalizes the
 route username/role against the authoritative session; legacy unprefixed
-routes redirect to the matching role-prefixed URL. The TUI mirrors this with a
+routes redirect to the matching role-prefixed URL. Admin-only account controls
+(role/password/rename/delete/disable/package/overrides) are gated by the root
+user-detail route rather than merely the signed-in role, so a root account's
+own `/user/<username>/account` view stays strictly self-scoped; navigation,
+tabs and add/create buttons use inline SVG icons. The TUI mirrors this with a
 `v` role toggle between the root operator screens and a read-only user view
 scoped to the selected hosting account. No Node runtime, SSR server, extra
 network listener or backend framework is added to hosts; Node/npm are

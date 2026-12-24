@@ -2,27 +2,41 @@ import { A } from "@solidjs/router";
 import { For, type ParentProps } from "solid-js";
 import { useRole } from "../lib/role";
 import { AppHeader, type NavItem } from "./AppHeader";
+import {
+  AccountIcon,
+  AuditIcon,
+  ClockIcon,
+  DashboardIcon,
+  DatabaseIcon,
+  FilesIcon,
+  GlobeIcon,
+  JobsIcon,
+  MetricsIcon,
+  PackageIcon,
+  ShieldIcon,
+  UsersIcon,
+} from "./ui/Icons";
 import { ToastHost } from "./ui/Toast";
 
 function userNav(href: (suffix: string) => string): NavItem[] {
   return [
-    { href: href("/files"), label: "Files" },
-    { href: href("/databases"), label: "Databases" },
-    { href: href("/domains"), label: "Domains" },
-    { href: href("/cronjobs"), label: "Cronjobs" },
-    { href: href("/security"), label: "Security" },
-    { href: href("/account"), label: "Account" },
+    { href: href("/files"), label: "Files", icon: <FilesIcon /> },
+    { href: href("/databases"), label: "Databases", icon: <DatabaseIcon /> },
+    { href: href("/domains"), label: "Domains", icon: <GlobeIcon /> },
+    { href: href("/cronjobs"), label: "Cronjobs", icon: <ClockIcon /> },
+    { href: href("/security"), label: "Security", icon: <ShieldIcon /> },
+    { href: href("/account"), label: "Account", icon: <AccountIcon /> },
   ];
 }
 
 function rootNav(href: (suffix: string) => string): NavItem[] {
   return [
-    { href: href("/dashboard"), label: "Dashboard" },
-    { href: href("/users"), label: "Users" },
-    { href: href("/packages"), label: "Packages" },
-    { href: href("/jobs"), label: "Jobs" },
-    { href: href("/audit"), label: "Audit" },
-    { href: href("/metrics"), label: "Metrics" },
+    { href: href("/dashboard"), label: "Dashboard", icon: <DashboardIcon /> },
+    { href: href("/users"), label: "Users", icon: <UsersIcon /> },
+    { href: href("/packages"), label: "Packages", icon: <PackageIcon /> },
+    { href: href("/jobs"), label: "Jobs", icon: <JobsIcon /> },
+    { href: href("/audit"), label: "Audit", icon: <AuditIcon /> },
+    { href: href("/metrics"), label: "Metrics", icon: <MetricsIcon /> },
   ];
 }
 
@@ -43,6 +57,7 @@ export function AppShell(props: ParentProps) {
               class="mobile-nav-link"
               activeClass="nav-link-active"
             >
+              {item.icon}
               {item.label}
             </A>
           )}

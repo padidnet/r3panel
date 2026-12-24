@@ -429,6 +429,12 @@ if (isset($_GET['db'])) {
     }
 }
 
+// Default new tables to InnoDB (the MySQL/MariaDB default storage engine)
+// instead of Adminer's ambiguous "(engine)" placeholder.
+if (empty($_COOKIE['adminer_engine'])) {
+    $_COOKIE['adminer_engine'] = 'InnoDB';
+}
+
 function adminer_object()
 {
     $user = $GLOBALS['r3panel_user'];
@@ -458,6 +464,66 @@ function adminer_object()
                 . "if(f&&!sessionStorage.getItem('r3panel_adminer_autologin')){"
                 . "sessionStorage.setItem('r3panel_adminer_autologin','1');f.submit();}"
             );
+        }
+
+        public function head($dark = null)
+        {
+            if (isset($_GET['create']) && $_GET['create'] === '' && !isset($_GET['table'])) {
+                echo \Adminer\script(<<<'JS'
+(function () {
+  function r3InitCreateTable() {
+    var form = document.getElementById('form');
+    if (!form || form.dataset.r3CreateReady === '1') return;
+    form.dataset.r3CreateReady = '1';
+    var engine = form.querySelector('select[name="Engine"]');
+    if (engine) {
+      for (var i = 0; i < engine.options.length; i++) {
+        if (engine.options[i].value === 'InnoDB') {
+          engine.options[i].textContent = 'InnoDB (MySQL default)';
+          if (!engine.value) engine.value = 'InnoDB';
+          break;
+        }
+      }
+    }
+    var hint = document.createElement('p');
+    hint.className = 'r3-create-hint';
+    hint.textContent = 'InnoDB is selected by default (MySQL-compatible storage engine). Add at least one column before saving.';
+    form.insertBefore(hint, form.firstChild);
+    var error = document.createElement('p');
+    error.id = 'r3-create-column-error';
+    error.className = 'r3-create-error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    form.insertBefore(error, hint.nextSibling);
+    form.addEventListener('submit', function (event) {
+      if (engine && !engine.value) engine.value = 'InnoDB';
+      var inputs = form.querySelectorAll('input[name^="fields["][name$="][field]"]');
+      var hasColumn = false;
+      for (var i = 0; i < inputs.length; i++) {
+        if (inputs[i].value.trim() !== '') {
+          hasColumn = true;
+          break;
+        }
+      }
+      if (!hasColumn) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        error.textContent = 'Add at least one column name before saving the table.';
+        error.hidden = false;
+        if (inputs.length) inputs[0].focus();
+      }
+    }, true);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', r3InitCreateTable);
+  } else {
+    r3InitCreateTable();
+  }
+})();
+JS
+                );
+            }
+            return true;
         }
     };
 }

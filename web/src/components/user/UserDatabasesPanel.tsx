@@ -6,6 +6,7 @@ import { Badge, Card, ErrorBanner, KeyValue, KeyValueGrid } from "../ui/Feedback
 import { DataTable, type Column } from "../ui/DataTable";
 import { Field, Select, TextInput } from "../ui/Inputs";
 import { FormModal, type FieldSpec } from "../ui/FormModal";
+import { PlusIcon } from "../ui/Icons";
 import { Modal } from "../ui/Modal";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
@@ -129,7 +130,7 @@ export function UserDatabasesPanel(props: { user: User }) {
         title="Manage databases"
         subtitle={`Prefixed MariaDB databases owned by ${props.user.username}.`}
         actions={
-          <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" size="sm" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add database
           </Button>
         }
@@ -151,6 +152,7 @@ export function UserDatabasesPanel(props: { user: User }) {
         fields={addFields}
         initial={{ password_user: false }}
         submitLabel="Add database"
+        submitIcon={<PlusIcon class="btn-icon" />}
         onSubmit={createDatabase}
         onClose={() => setAddOpen(false)}
       />
@@ -308,7 +310,7 @@ function DatabaseBackupsContent(props: { userId: number; database: UserDatabase 
             <option value="failed">failed</option>
           </Select>
         </Field>
-        <Button type="submit" variant="primary" loading={busy()}>Record backup</Button>
+        <Button type="submit" variant="primary" loading={busy()} icon={<PlusIcon class="btn-icon" />}>Record backup</Button>
       </form>
       <Show when={error()}>
         <ErrorBanner message={error()} />

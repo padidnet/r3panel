@@ -3,6 +3,28 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.15 — 2026-12-24
+
+### Fixed
+
+- Isolated admin-only account controls (change role, set password, rename,
+  delete, disable, assign package, edit overrides) to the root user-detail tab
+  under `/root/<username>/users/<id>`. The `/user/<username>/account` and
+  limits tabs now remain self-scoped profile/usage views even when signed in as
+  a root account; the admin controls and modals are not rendered there.
+- Adminer create-table UX: new tables default to InnoDB (labelled
+  `InnoDB (MySQL default)`) instead of the ambiguous `(engine)` placeholder,
+  show a short create-table hint, and block submission in the browser when no
+  column name is filled, avoiding the confusing `CREATE TABLE name ();` SQL
+  error. Stock upstream Adminer remains unmodified.
+
+### Added
+
+- Inline SVG icons for all WebUI navigation items, mobile navigation, account
+  detail tabs, and `+` icons on add/create buttons and add-form submits.
+- Parity/integration markers for the Adminer create-table hints, default
+  engine cookie and validation script.
+
 ## v0.9.14 — 2026-12-24
 
 ### Added

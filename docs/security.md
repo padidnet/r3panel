@@ -228,6 +228,10 @@ that user's database. That is the isolation boundary.
     route scope, rejects expired/revoked/disabled-owner tokens with 401, and
     missing scopes with 403.
 16. User access is one assignment check; only the `root` role is global.
+    Admin-only account controls in the WebUI are rendered only on the root
+    `/root/<username>/users/<id>` page; the user-role account/limits pages are
+    self-scoped even for a root account, while API authorization stays the
+    authoritative enforcement boundary.
     Only root may create, update, disable or assign panel users. Login failure
     windows live in SQLite, so a restart does not reset them; the source-address
     window groups IPv6 by /64 and trusts nginx's `X-Real-IP`, with the socket

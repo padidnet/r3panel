@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on } from "solid-js";
+import { For, Show, createEffect, createSignal, on, type JSX } from "solid-js";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
 import { Field, Select, TextInput, Textarea } from "./Inputs";
@@ -47,6 +47,7 @@ export function FormModal(props: {
   fields: FieldSpec[];
   initial?: Record<string, unknown>;
   submitLabel?: string;
+  submitIcon?: JSX.Element;
   danger?: boolean;
   onSubmit: (values: Record<string, unknown>) => Promise<void> | void;
   onClose: () => void;
@@ -220,7 +221,12 @@ export function FormModal(props: {
           <Button type="button" variant="secondary" onClick={props.onClose} disabled={busy()}>
             Cancel
           </Button>
-          <Button type="submit" variant={props.danger ? "danger" : "primary"} loading={busy()}>
+          <Button
+            type="submit"
+            variant={props.danger ? "danger" : "primary"}
+            loading={busy()}
+            icon={props.submitIcon}
+          >
             {props.submitLabel ?? "Save"}
           </Button>
         </div>

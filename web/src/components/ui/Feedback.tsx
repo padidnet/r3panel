@@ -110,7 +110,7 @@ export function PageHeader(props: { title: string; subtitle?: string; actions?: 
 }
 
 export function TabBar<T extends string>(props: {
-  tabs: { id: T; label: string }[];
+  tabs: { id: T; label: string; icon?: JSX.Element }[];
   active: T;
   onSelect: (id: T) => void;
 }) {
@@ -125,6 +125,7 @@ export function TabBar<T extends string>(props: {
             class={`tab${props.active === tab.id ? " tab-active" : ""}`}
             onClick={() => props.onSelect(tab.id)}
           >
+            {tab.icon}
             {tab.label}
           </button>
         )}

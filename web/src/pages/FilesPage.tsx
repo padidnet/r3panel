@@ -1,6 +1,7 @@
 import { Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { useLocation, useNavigate } from "@solidjs/router";
 import { Card, ErrorBanner, PageHeader } from "../components/ui/Feedback";
+import { PlusIcon } from "../components/ui/Icons";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { FormModal, type FieldSpec } from "../components/ui/FormModal";
 import { toast } from "../components/ui/Toast";
@@ -498,6 +499,11 @@ export function FilesPage() {
         fields={dialogFields()}
         initial={dialogInitial()}
         submitLabel={dialogSubmitLabel()}
+        submitIcon={
+          nameDialog()?.kind === "new-folder" || nameDialog()?.kind === "new-file" ? (
+            <PlusIcon class="btn-icon" />
+          ) : undefined
+        }
         onSubmit={submitNameDialog}
         onClose={() => setNameDialog(null)}
       />

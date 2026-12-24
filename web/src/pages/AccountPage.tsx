@@ -12,7 +12,7 @@ export function AccountPage() {
         <div class="stack">
           <PageHeader
             title="Account"
-            subtitle="Profile, limits, bandwidth and account actions."
+            subtitle="Profile, limits and bandwidth for your hosting account."
           />
           <UserAccountPanel user={account()} onChanged={refreshMe} />
           <UserLimitsPanel user={account()} onChanged={refreshMe} />

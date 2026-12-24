@@ -4,6 +4,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Badge, Card, ErrorBanner } from "../ui/Feedback";
 import { DataTable, type Column } from "../ui/DataTable";
 import { FormModal, type FieldSpec } from "../ui/FormModal";
+import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
 import { formatDate } from "../../lib/format";
@@ -107,7 +108,7 @@ export function UserCronPanel(props: { user: User }) {
         title="Manage cronjobs"
         subtitle="Root cron dispatches transient systemd units inside the user's standard slice."
         actions={
-          <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" size="sm" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add cron job
           </Button>
         }
@@ -129,6 +130,7 @@ export function UserCronPanel(props: { user: User }) {
         fields={cronFields}
         initial={{ enabled: true }}
         submitLabel="Add job"
+        submitIcon={<PlusIcon class="btn-icon" />}
         onSubmit={createJob}
         onClose={() => setAddOpen(false)}
       />

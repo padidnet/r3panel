@@ -10,6 +10,7 @@ import { api, apiErrorMessage } from "../lib/api";
 import { stateTone } from "../lib/format";
 import { isRoot } from "../lib/session";
 import { useRole } from "../lib/role";
+import { PlusIcon } from "../components/ui/Icons";
 import type { User } from "../lib/types";
 
 const createFields: FieldSpec[] = [
@@ -107,7 +108,7 @@ export function UsersPage() {
         title="Users"
         subtitle="One hosting account per Unix user, tree, database prefix and web identity."
         actions={
-          <Button type="button" variant="primary" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add user
           </Button>
         }
@@ -142,6 +143,7 @@ export function UsersPage() {
         fields={createFields}
         initial={{ role: "user" }}
         submitLabel="Create user"
+        submitIcon={<PlusIcon class="btn-icon" />}
         onSubmit={createUser}
         onClose={() => setAddOpen(false)}
       />

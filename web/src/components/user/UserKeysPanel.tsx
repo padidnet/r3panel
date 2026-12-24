@@ -4,6 +4,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Card, ErrorBanner } from "../ui/Feedback";
 import { DataTable, type Column } from "../ui/DataTable";
 import { FormModal, type FieldSpec } from "../ui/FormModal";
+import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
 import { formatDate } from "../../lib/format";
@@ -58,7 +59,7 @@ export function UserKeysPanel(props: { user: User }) {
         title="SSH keys"
         subtitle="Public keys are stored root-owned for SFTP access through sshd Match rules."
         actions={
-          <Button type="button" variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+          <Button type="button" variant="primary" size="sm" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
             Add SSH key
           </Button>
         }
@@ -76,6 +77,7 @@ export function UserKeysPanel(props: { user: User }) {
         description="The key is synchronized into the root-owned authorized_keys file by the helper."
         fields={keyFields}
         submitLabel="Add key"
+        submitIcon={<PlusIcon class="btn-icon" />}
         onSubmit={addKey}
         onClose={() => setAddOpen(false)}
       />

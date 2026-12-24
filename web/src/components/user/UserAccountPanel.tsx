@@ -6,7 +6,6 @@ import { FormModal, type FieldSpec } from "../ui/FormModal";
 import { toast } from "../ui/Toast";
 import { ApiError, api, apiErrorMessage } from "../../lib/api";
 import { formatDate, stateTone } from "../../lib/format";
-import { isRoot } from "../../lib/session";
 import type { RenameJob, User } from "../../lib/types";
 
 const renameFields: FieldSpec[] = [
@@ -52,12 +51,13 @@ const roleFields: FieldSpec[] = [
 
 export function UserAccountPanel(props: {
   user: User;
+  admin?: boolean;
   onChanged: () => Promise<void> | void;
   onDeleted?: () => void;
 }) {
-  const root = () => isRoot();
+  const admin = () => props.admin === true;
   const [renameJob, renameActions] = createResource(
-    () => (root() ? props.user.id : null),
+    () => (admin() ? props.user.id : null),
     async (id) => {
       try {
         return await api.get<RenameJob>(`/v1/users/${id}/rename`);
@@ -76,7 +76,7 @@ export function UserAccountPanel(props: {
 
   async function reloadAll(): Promise<void> {
     await props.onChanged();
-    if (root()) await renameActions.refetch();
+    if (admin()) await renameActions.refetch();
   }
 
   async function lifecycle(action: "start" | "stop"): Promise<void> {
@@ -151,7 +151,7 @@ export function UserAccountPanel(props: {
             <Button type="button" size="sm" variant="secondary" onClick={() => void lifecycle("stop")}>
               Stop
             </Button>
-            <Show when={root()}>
+            <Show when={admin()}>
               <Button type="button" size="sm" variant="secondary" onClick={() => void toggleDisabled()}>
                 {props.user.disabled ? "Enable" : "Disable"}
               </Button>
@@ -181,7 +181,7 @@ export function UserAccountPanel(props: {
         </KeyValueGrid>
       </Card>
 
-      <Show when={root()}>
+      <Show when={admin()}>
         <Card title="Account actions" subtitle="Changes are audited; helper-backed changes are queued.">
           <div class="action-grid">
             <Button type="button" variant="secondary" onClick={() => setShowDisplay(true)}>
@@ -225,57 +225,56 @@ export function UserAccountPanel(props: {
             )}
           </Show>
         </Card>
+        <FormModal
+          open={showDisplay()}
+          title="Edit display name"
+          fields={displayFields}
+          initial={{ display_name: props.user.display_name }}
+          onSubmit={saveDisplay}
+          onClose={() => setShowDisplay(false)}
+        />
+        <FormModal
+          open={showEmail()}
+          title="Edit email"
+          fields={emailFields}
+          initial={{ email: props.user.email }}
+          onSubmit={saveEmail}
+          onClose={() => setShowEmail(false)}
+        />
+        <FormModal
+          open={showRole()}
+          title="Change role"
+          fields={roleFields}
+          initial={{ role: props.user.role }}
+          onSubmit={saveRole}
+          onClose={() => setShowRole(false)}
+        />
+        <FormModal
+          open={showPassword()}
+          title={`Set password for ${props.user.username}`}
+          description="The password is handed to the root helper for the OS/SFTP account as well as the panel login."
+          fields={passwordFields}
+          onSubmit={savePassword}
+          onClose={() => setShowPassword(false)}
+        />
+        <FormModal
+          open={showRename()}
+          title={`Rename ${props.user.username}`}
+          description="Admin maintenance operation: the helper backs up state, changes the immutable username, and records rollback progress. All other mutations are rejected while active."
+          fields={renameFields}
+          onSubmit={renameUser}
+          onClose={() => setShowRename(false)}
+        />
+        <ConfirmDialog
+          open={confirmDelete()}
+          title="Delete hosting user"
+          message={`Queue deletion for ${props.user.username}? Web/cron are stopped immediately; data is retained for the configured retention window before purging.`}
+          confirmLabel="Delete user"
+          danger
+          onConfirm={deleteUser}
+          onClose={() => setConfirmDelete(false)}
+        />
       </Show>
-
-      <FormModal
-        open={showDisplay()}
-        title="Edit display name"
-        fields={displayFields}
-        initial={{ display_name: props.user.display_name }}
-        onSubmit={saveDisplay}
-        onClose={() => setShowDisplay(false)}
-      />
-      <FormModal
-        open={showEmail()}
-        title="Edit email"
-        fields={emailFields}
-        initial={{ email: props.user.email }}
-        onSubmit={saveEmail}
-        onClose={() => setShowEmail(false)}
-      />
-      <FormModal
-        open={showRole()}
-        title="Change role"
-        fields={roleFields}
-        initial={{ role: props.user.role }}
-        onSubmit={saveRole}
-        onClose={() => setShowRole(false)}
-      />
-      <FormModal
-        open={showPassword()}
-        title={`Set password for ${props.user.username}`}
-        description="The password is handed to the root helper for the OS/SFTP account as well as the panel login."
-        fields={passwordFields}
-        onSubmit={savePassword}
-        onClose={() => setShowPassword(false)}
-      />
-      <FormModal
-        open={showRename()}
-        title={`Rename ${props.user.username}`}
-        description="Admin maintenance operation: the helper backs up state, changes the immutable username, and records rollback progress. All other mutations are rejected while active."
-        fields={renameFields}
-        onSubmit={renameUser}
-        onClose={() => setShowRename(false)}
-      />
-      <ConfirmDialog
-        open={confirmDelete()}
-        title="Delete hosting user"
-        message={`Queue deletion for ${props.user.username}? Web/cron are stopped immediately; data is retained for the configured retention window before purging.`}
-        confirmLabel="Delete user"
-        danger
-        onConfirm={deleteUser}
-        onClose={() => setConfirmDelete(false)}
-      />
     </div>
   );
 }

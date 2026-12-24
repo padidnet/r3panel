@@ -350,6 +350,8 @@ grep -Fq 'input[name="db[]"]' /tmp/adminer-theme.css
 grep -Fq 'a[href*="privileges="]' /tmp/adminer-theme.css
 grep -Fq '.scrollable thead' /tmp/adminer-theme.css
 grep -Fq 'filter: none' /tmp/adminer-theme.css
+grep -Fq '.r3-create-hint' /tmp/adminer-theme.css
+grep -Fq '.r3-create-error' /tmp/adminer-theme.css
 ! grep -Fq 'input[type="submit"][name="drop"]' /tmp/adminer-theme.css
 ! grep -Fq 'Databases are managed from the r3panel panel' /tmp/adminer-theme.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
@@ -390,6 +392,12 @@ for query in "db=shop_shopdb" "db=shop_shopdb&database=" "db=shop_shopdb&create=
         -o /dev/null -w '%{http_code}' \
         "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&$query")" = "200"
 done
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&db=shop_shopdb&create=" \
+    -o /tmp/adminer-create.html
+grep -q 'r3-create-hint' /tmp/adminer-create.html
+grep -q 'InnoDB (MySQL default)' /tmp/adminer-create.html
+grep -q 'Add at least one column name before saving the table.' /tmp/adminer-create.html
 
 log "per-job cron wrapper, root dispatcher, limits, slice and log file"
 CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"

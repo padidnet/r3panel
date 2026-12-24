@@ -1251,6 +1251,8 @@ fn adminer_theme_is_self_hosted_and_wired() {
         ".scrollable thead",
         "thead th a",
         "filter: none",
+        ".r3-create-hint",
+        ".r3-create-error",
     ] {
         assert!(
             css.contains(selector),
@@ -1273,6 +1275,10 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "['kill', 'grant', 'revoke']",
         "!empty($_POST['drop']) && (!isset($_GET['db']) || isset($_GET['database']))",
         "isset($_GET['database']) && !isset($_GET['db'])",
+        "$_COOKIE['adminer_engine'] = 'InnoDB'",
+        "function head($dark = null)",
+        "InnoDB (MySQL default)",
+        "Add at least one column name before saving the table.",
         "http_response_code(403)",
     ] {
         assert!(

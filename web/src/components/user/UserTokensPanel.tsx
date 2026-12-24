@@ -6,6 +6,7 @@ import { Badge, Card, ErrorBanner } from "../ui/Feedback";
 import { DataTable, type Column } from "../ui/DataTable";
 import { Checkbox, Field, TextInput } from "../ui/Inputs";
 import { Modal } from "../ui/Modal";
+import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
 import { formatDate } from "../../lib/format";
@@ -121,6 +122,7 @@ export function UserTokensPanel() {
             type="button"
             variant="primary"
             size="sm"
+            icon={<PlusIcon class="btn-icon" />}
             onClick={() => {
               resetCreate();
               setCreateOpen(true);
@@ -183,7 +185,7 @@ export function UserTokensPanel() {
             <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)} disabled={busy()}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={busy()}>
+            <Button type="submit" variant="primary" loading={busy()} icon={<PlusIcon class="btn-icon" />}>
               Create token
             </Button>
           </div>

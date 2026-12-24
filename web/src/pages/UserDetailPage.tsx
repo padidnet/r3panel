@@ -1,9 +1,18 @@
 import { A, useNavigate, useParams } from "@solidjs/router";
-import { Show, Switch, Match, createResource, createSignal } from "solid-js";
+import { Show, Switch, Match, createResource, createSignal, type JSX } from "solid-js";
 import { ErrorBanner, PageHeader, TabBar } from "../components/ui/Feedback";
-import { ExternalLinkIcon } from "../components/ui/Icons";
+import {
+  AccountIcon,
+  ClockIcon,
+  DatabaseIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  KeyIcon,
+  SlidersIcon,
+  TokenIcon,
+} from "../components/ui/Icons";
 import { api, apiErrorMessage } from "../lib/api";
-import { currentUser, isRoot } from "../lib/session";
+import { currentUser } from "../lib/session";
 import { useRole } from "../lib/role";
 import type { User } from "../lib/types";
 import { UserAccountPanel } from "../components/user/UserAccountPanel";
@@ -45,18 +54,18 @@ export function UserDetailContent(props: {
   );
   const [tab, setTab] = createSignal<TabId>("account");
   const isSelf = () => currentUser()?.id === props.id;
-  const root = () => isRoot();
+  const root = () => role.role() === "root";
 
   const tabs = () => {
-    const items: { id: TabId; label: string }[] = [
-      { id: "account", label: "Account" },
-      { id: "limits", label: "Limits & bandwidth" },
-      { id: "domains", label: "Domains" },
-      { id: "databases", label: "Databases" },
-      { id: "cron", label: "Cronjobs" },
-      { id: "keys", label: "SSH keys" },
+    const items: { id: TabId; label: string; icon: JSX.Element }[] = [
+      { id: "account", label: "Account", icon: <AccountIcon /> },
+      { id: "limits", label: "Limits & bandwidth", icon: <SlidersIcon /> },
+      { id: "domains", label: "Domains", icon: <GlobeIcon /> },
+      { id: "databases", label: "Databases", icon: <DatabaseIcon /> },
+      { id: "cron", label: "Cronjobs", icon: <ClockIcon /> },
+      { id: "keys", label: "SSH keys", icon: <KeyIcon /> },
     ];
-    if (isSelf()) items.push({ id: "tokens", label: "API tokens" });
+    if (isSelf()) items.push({ id: "tokens", label: "API tokens", icon: <TokenIcon /> });
     return items;
   };
 
@@ -106,12 +115,13 @@ export function UserDetailContent(props: {
               <Match when={tab() === "account"}>
                 <UserAccountPanel
                   user={account()}
+                  admin={root()}
                   onChanged={reload}
                   onDeleted={props.onDeleted}
                 />
               </Match>
               <Match when={tab() === "limits"}>
-                <UserLimitsPanel user={account()} onChanged={reload} />
+                <UserLimitsPanel user={account()} admin={root()} onChanged={reload} />
               </Match>
               <Match when={tab() === "domains"}>
                 <UserDomainsPanel user={account()} />

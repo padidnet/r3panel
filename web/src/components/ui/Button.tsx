@@ -4,6 +4,7 @@ export interface ButtonProps extends ComponentProps<"button"> {
   variant?: "primary" | "secondary" | "danger" | "ghost";
   size?: "sm" | "md";
   loading?: boolean;
+  icon?: JSX.Element;
   children?: JSX.Element;
 }
 
@@ -12,6 +13,7 @@ export function Button(props: ButtonProps) {
     "variant",
     "size",
     "loading",
+    "icon",
     "class",
     "disabled",
     "children",
@@ -27,7 +29,10 @@ export function Button(props: ButtonProps) {
       .join(" ");
   return (
     <button {...rest} class={classes()} disabled={local.disabled || local.loading}>
-      <span class={local.loading ? "btn-loading" : undefined}>{local.children}</span>
+      <span class={`btn-content${local.loading ? " btn-loading" : ""}`}>
+        {local.icon}
+        {local.children}
+      </span>
     </button>
   );
 }

@@ -886,7 +886,12 @@ without `db=` or with `database=`), and server/user administration actions
 server-side with `403`; table-context actions remain allowed and normal
 database/table SQL, import/export and SQL console requests are checked by
 MariaDB grants (no global `CREATE`, explicit database-scoped privileges
-including table `DROP`).
+including table `DROP`). New-table forms default to **InnoDB** (the
+MySQL/MariaDB default engine, labelled `InnoDB (MySQL default)`) instead of
+Adminer's ambiguous `(engine)` placeholder, show a short create-table hint,
+and reject submission client-side when no column name is filled in so the
+confusing `CREATE TABLE name ();` SQL error is avoided. Adminer is otherwise
+stock upstream UI; these are small wrapper/theme additions only.
 Recheck the theme visually when bumping upstream Adminer because
 its selectors can change between releases; never edit `adminer.php` to adjust
 the theme. Routine `r3panel update` does not modify Adminer assets or this
@@ -1338,9 +1343,16 @@ session role remains authoritative; `RoleLayout` verifies the URL username and
 role against the session and canonicalizes mismatches, while legacy unprefixed
 routes redirect to the matching role-prefixed URL. A root account opens the user
 dropdown to click separate `Root` and `User` role entries; normal users only see
-the user role. Because the role is part of the URL, a root account can keep the
-root view and its own user view open in separate tabs; other accounts still use
-separate browser profiles because the session cookie is per origin. The native
+the user role. Admin-only account controls (change role, set password, rename,
+delete, disable, assign package, edit overrides) are rendered only on the root
+administration user detail tab under `/root/<username>/users/<id>`; the
+`/user/<username>/account` and limits tabs remain self-scoped read-only profile
+and usage views even when the signed-in account has the root role. Because the
+role is part of the URL, a root account can keep the root view and its own user
+view open in separate tabs; other accounts still use separate browser profiles
+because the session cookie is per origin. Navigation items, account detail tabs
+and add/create buttons use inline self-hosted SVG icons (including `+` icons on
+add/create actions). The native
 Files page (`/user/<username>/files`, with legacy `/files` redirect) talks to
 the same-origin Dufs endpoints under `/files/<username>/...` with the panel
 cookie; Adminer links (`/adminer/<username>/`) open the database dashboard from
