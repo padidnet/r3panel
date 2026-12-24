@@ -151,7 +151,8 @@ paths are created by the helper safely. `r3panel-helper boot` restores volatile
 runtime directories, readiness, cron wrappers and the root cron include before
 php-fpm/nginx start.
 Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
-wrapper that pins the login to `<username>`.
+wrapper that pins the login to `<username>` and a self-hosted r3panel stylesheet
+theme loaded without modifying upstream Adminer.
 
 The nginx map generator and the static site block
 are embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file.

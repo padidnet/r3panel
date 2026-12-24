@@ -224,3 +224,12 @@ each item is a concrete change, not a framework.
       patched UI and ACME challenge route.
 - [x] Committed as `7a184ab`; local `scripts/ci.sh` and GitHub CI
       `51604241330` passed (`web`, `check`, `deps`, `integration`).
+
+## Done — v0.9.7 self-hosted Adminer theme and live verification
+
+- [x] Added `scripts/adminer.css` (`r3panel-theme-adminer`) using the WebUI
+      palette/logo and light-only styling; stock `adminer.php` stays untouched
+      and Adminer auto-loads the root-owned file beside it.
+- [x] Wired the theme into `scripts/install.sh`, release packages, docs,
+      parity assertions and integration checks (authenticated CSS 200 matching
+      the source, unauthenticated 401, dark stylesheet suppressed).

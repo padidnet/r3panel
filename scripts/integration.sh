@@ -68,6 +68,9 @@ CONFIG=/etc/r3panel/r3panel.conf
 test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
 test -f /usr/share/r3panel/adminer.php
+test -f /usr/share/r3panel/adminer.css
+cmp -s "$REPO/scripts/adminer.css" /usr/share/r3panel/adminer.css
+test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.css)" = "root:root 644"
 test -f /usr/share/r3panel/web/index.html
 test -f /usr/share/r3panel/web/favicon.svg
 test -x /usr/local/sbin/r3panel-update
@@ -310,6 +313,13 @@ grep -q "r3panel_adminer_autologin" /tmp/adminer.html
 grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
+grep -q "href='adminer.css?v=" /tmp/adminer.html
+! grep -q "file=dark.css" /tmp/adminer.html
+curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
+cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css")" = "401"
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -D /tmp/adminer-post.headers -o /dev/null -X POST \
@@ -734,7 +744,8 @@ FAKEHELPER
     cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
     cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
         "$REPO/scripts/uninstall.sh" "$REPO/scripts/acme-deploy.sh" \
-        "$REPO/scripts/release-key.pub.pem" "$build_dir/$UPDATE_TOP/scripts/"
+        "$REPO/scripts/adminer.css" "$REPO/scripts/release-key.pub.pem" \
+        "$build_dir/$UPDATE_TOP/scripts/"
     (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
     (cd "$build_dir" && sha256sum "$UPDATE_PKG_NAME" > SHA256SUMS)
     openssl pkeyutl -sign -inkey "$UPDATE_TEST/test-key.pem" -rawin \
@@ -963,6 +974,7 @@ test ! -e /etc/cron.d/r3panel
 test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php
+test ! -e /usr/share/r3panel/adminer.css
 test ! -e /usr/share/r3panel/web/index.html
 test ! -e /usr/local/sbin/r3panel-update
 test ! -e /etc/r3panel/release-key.pub.pem

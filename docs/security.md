@@ -300,7 +300,7 @@ that user's database. That is the isolation boundary.
 | `r3panel-helper` argument injection reaches root | critical | fixed argv, typed arguments, no paths from callers, no shell, tiny code |
 | Shared database account across users | critical | **never**: one account per user, grants scoped to one database |
 | Panel writes nginx routing policy | critical | only the root helper writes the map; targets derived from ids; static root-owned site block |
-| Adminer database access | high | root-owned script; user FPM uid; panel-session/Basic `auth_request`; user assignment check; no DB password exposed |
+| Adminer database access | high | root-owned script and self-hosted theme; stock upstream Adminer; user FPM uid; panel-session/Basic `auth_request`; user assignment check; no DB password exposed |
 | User SSH key injection | high | strict plain-key validation; helper re-validates and re-hashes; root-owned `AuthorizedKeysFile`; no-follow `openat2`; sshd `sshd -t` before reload |
 | File access cross-user | high | `auth_request` cookie/Basic panel auth + user assignment; root-owned group `r3panel-web` `files.sock`; private user `dufs/` socket; Dufs runs user uid; no symlink escape |
 | Dufs proxy/socket exposure | medium | public socket mode `0660` root:`r3panel-web`; backend under `0700` user directory; nginx strips Authorization; Basic verified by panel with shared login throttle |

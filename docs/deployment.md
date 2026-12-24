@@ -8,8 +8,8 @@ filesystem project quotas. Debian 12/13 are the reference platforms.
 
 `scripts/install.sh` is a POSIX root installer that replaces the old file-by-file
 deployment layout. It embeds the systemd units, nginx configuration, tmpfiles rules,
-`files.env`, `r3panel.conf` template and Adminer wrapper, so a release archive
-only needs the `r3panel` and `r3panel-helper` binaries:
+`files.env`, `r3panel.conf` template, Adminer wrapper and Adminer theme, so a
+release archive only needs the `r3panel` and `r3panel-helper` binaries:
 
 ```sh
 sudo ./scripts/install.sh
@@ -28,7 +28,7 @@ upstream assets at install time with verified SHA-256 checksums:
 | Dufs aarch64 tarball | 0.47.0 | `faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a` |
 
 The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
-`/usr/share/r3panel/adminer.php`);
+`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/adminer.css`);
 the static WebUI is installed from `--web-dir`, a local `web/dist` build, or the
 packaged `web/` directory to `/usr/share/r3panel/web`. The upstream assets are
 not vendored in this repository; the WebUI is built from `web/` source in CI.
@@ -857,8 +857,19 @@ user sees all databases granted to their account; open
 `https://panel.example.com/adminer/<username>/` or add `?db=<name>` to select one.
 Never include the Adminer route in a hosted site block.
 
-Adminer can load a custom `/usr/share/r3panel/adminer.css` beside
-`adminer.php`; review the theme's license before installing it.
+The installer also places the self-hosted `r3panel-theme-adminer` stylesheet at
+root-owned `0644` `/usr/share/r3panel/adminer.css` from `scripts/adminer.css`.
+Adminer automatically detects this file beside `adminer.php` without modifying
+stock upstream Adminer. nginx serves it only through the auth-gated
+`/adminer/<username>/adminer.css` location, and the stylesheet mirrors the
+WebUI palette and logo with no external assets or third-party theme dependency.
+It is intentionally light-only, so Adminer does not load its bundled dark
+stylesheet. Recheck the theme visually when bumping upstream Adminer because
+its selectors can change between releases; never edit `adminer.php` to adjust
+the theme. Routine `r3panel update` does not modify Adminer assets or this
+theme; install the new `scripts/adminer.css` root-owned at
+`/usr/share/r3panel/adminer.css` or rerun `scripts/install.sh` when the theme
+changes.
 
 ## 11. SFTP
 

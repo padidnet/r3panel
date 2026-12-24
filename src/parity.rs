@@ -1208,12 +1208,37 @@ fn web_build_is_wired_into_the_static_installer() {
         "location ^~ /.well-known/acme-challenge/",
         "root /var/lib/r3panel-acme-www;",
         "r3panel-acme-deploy",
+        "$SCRIPT_DIR/adminer.css",
+        "/usr/share/r3panel/adminer.css",
     ] {
         assert!(
             install.contains(needle),
             "WebUI installer marker missing: {needle}"
         );
     }
+}
+
+#[test]
+fn adminer_theme_is_self_hosted_and_wired() {
+    let css = include_str!("../scripts/adminer.css");
+    assert!(css.contains("r3panel-theme-adminer"));
+    assert!(
+        !css.contains("prefers-color-scheme"),
+        "Adminer theme must stay light-only so the bundled dark stylesheet is not loaded"
+    );
+    assert!(
+        !css.contains("@import"),
+        "Adminer theme must not import stylesheets"
+    );
+    assert!(
+        !css.contains("url(http") && !css.contains("url(//"),
+        "Adminer theme must not load remote assets"
+    );
+    let release = include_str!("../.github/workflows/release.yml");
+    assert!(
+        release.contains("scripts/adminer.css"),
+        "release packages must include scripts/adminer.css"
+    );
 }
 
 #[test]
@@ -1317,6 +1342,7 @@ fn release_workflow_signs_release_checksums_with_pinned_key() {
     for needle in [
         "scripts/update.sh",
         "scripts/acme-deploy.sh",
+        "scripts/adminer.css",
         "scripts/release-key.pub.pem",
         "SHA256SUMS.sig",
         "secrets.R3PANEL_RELEASE_SIGNING_KEY",

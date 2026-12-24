@@ -3,6 +3,18 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.7 — 2026-12-24
+
+### Added
+
+- Self-hosted **r3panel Adminer theme** (`scripts/adminer.css`, installed
+  root-owned at `/usr/share/r3panel/adminer.css`) using the WebUI palette and
+  logo. Stock upstream `adminer.php` stays untouched: Adminer auto-loads the
+  stylesheet beside it, nginx serves it only after `/v1/adminer/authorize`,
+  and the light-only theme has no external assets or third-party theme
+  dependency. Installer, release archive, parity and integration checks cover
+  the theme and its unauthenticated 401 response.
+
 ## v0.9.6 — 2026-12-24
 
 ### Added

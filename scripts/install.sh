@@ -291,6 +291,7 @@ record file /usr/local/sbin/r3panel-update
 [ -f "$SCRIPT_DIR/acme-deploy.sh" ] || fail "ACME deploy hook $SCRIPT_DIR/acme-deploy.sh is missing"
 install -m 0755 "$SCRIPT_DIR/acme-deploy.sh" /usr/local/sbin/r3panel-acme-deploy
 record file /usr/local/sbin/r3panel-acme-deploy
+[ -f "$SCRIPT_DIR/adminer.css" ] && [ ! -L "$SCRIPT_DIR/adminer.css" ] || fail "Adminer theme $SCRIPT_DIR/adminer.css is missing"
 install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 record file /etc/r3panel/release-key.pub.pem
 
@@ -340,6 +341,8 @@ download "https://github.com/vrana/adminer/releases/download/v${ADMINER_VERSION}
 verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
 install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
 record file /usr/share/r3panel/adminer.php
+install -m 0644 -o root -g root "$SCRIPT_DIR/adminer.css" /usr/share/r3panel/adminer.css
+record file /usr/share/r3panel/adminer.css
 
 # Static WebUI assets are built in CI/release and copied root-owned for nginx.
 if [ -L /usr/share/r3panel/web ]; then

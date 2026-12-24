@@ -972,10 +972,16 @@ The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
 third-party code, so it is not tracked in this repository. `scripts/install.sh` embeds
 the 61-line root-owned wrapper and downloads the pinned upstream release URL,
 verifies its SHA-256, and installs it root-owned
-`/usr/share/r3panel/adminer.php`. Rejected: vendoring a large
-minified upstream file in the audit surface (first tried in rc.46), or running
-Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP and
-breaks per-user uid/unix_socket authentication).
+`/usr/share/r3panel/adminer.php` and the repo-maintained
+`scripts/adminer.css` (`r3panel-theme-adminer`) as
+`/usr/share/r3panel/adminer.css`. The theme is a standalone root-owned CSS file
+using the WebUI palette and logo, with no external assets or third-party theme
+download; Adminer auto-detects it beside its stock PHP file, matching the
+native Files page replacing third-party Dufs themes. Rejected: vendoring a
+large minified upstream file in the audit surface (first tried in rc.46),
+running Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP
+and breaks per-user uid/unix_socket authentication), and downloading
+third-party Adminer themes.
 
 ## ADR-050 — Dufs is fetched and verified, not vendored
 

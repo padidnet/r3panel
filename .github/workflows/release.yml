@@ -77,7 +77,7 @@ jobs:
           done
           mkdir -p "package/r3panel-${{ matrix.target }}/scripts" "package/r3panel-${{ matrix.target }}/web"
           cp scripts/install.sh scripts/uninstall.sh scripts/update.sh \
-            scripts/acme-deploy.sh scripts/release-key.pub.pem \
+            scripts/acme-deploy.sh scripts/adminer.css scripts/release-key.pub.pem \
             "package/r3panel-${{ matrix.target }}/scripts/"
           tar -xzf web-package/r3panel-web-*.tar.gz -C "package/r3panel-${{ matrix.target }}/web"
           tar -C package -czf "r3panel-${{ matrix.target }}.tar.gz" "r3panel-${{ matrix.target }}"
