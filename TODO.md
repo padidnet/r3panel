@@ -396,3 +396,14 @@ each item is a concrete change, not a framework.
 - [x] Added TUI `v` role switch with read-only tenant view scoped to the
       selected account and role indicator.
 - [x] Updated docs/parity/integration tests; version bumped to 0.9.14.
+- [x] CI run `51650897811` passed on main `5cbccc0`; released signed
+      **v0.9.14** after release workflow `51651443013` passed. Installed
+      root-owned wrapper `0644` (`c1266ec3…`), `adminer.css` `0644`
+      (`0617075b…`) and ran `r3panel update 0.9.14` on `botsaz-pizza`
+      (job 14 completed, backup
+      `/var/backups/r3panel/updates/20261224T192131Z-0.9.13-to-0.9.14`).
+      Verified health ok, config hash and hosted PIDs unchanged, ACME timer
+      active, role-prefixed SPA routes serve `index.html`, Adminer create-table
+      and table-drop POSTs work, table SQL DDL works as `test`, `CREATE
+      DATABASE` is denied, Adminer create-database/database-list-drop return
+      `403`, and existing `test` grant includes database-scoped `DROP`.
