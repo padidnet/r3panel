@@ -1039,7 +1039,7 @@ td .error {
   align-items: center;
   gap: 8px;
   margin: 0;
-  padding: 4px 28px 4px 10px;
+  padding: 4px 10px;
   border: 1px solid var(--r3-border);
   border-radius: 999px;
   background: var(--r3-surface-muted);
@@ -1087,8 +1087,7 @@ td .error {
 
 #foot .r3-user-trigger::after {
   content: "";
-  position: absolute;
-  right: 10px;
+  display: inline-block;
   width: 12px;
   height: 12px;
   flex: 0 0 12px;

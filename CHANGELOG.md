@@ -3,6 +3,14 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.18 — 2026-12-24
+
+### Fixed
+
+- Adminer user-menu chevron now lays out as a normal flex item in the capsule
+  instead of an absolutely-positioned pseudo-element, keeping it vertically
+  centered next to the username.
+
 ## v0.9.17 — 2026-12-24
 
 ### Changed

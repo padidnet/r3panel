@@ -459,3 +459,5 @@ each item is a concrete change, not a framework.
 - [x] Styled select-page filters as inline toolbar segments and query line as
       a highlighted bar; centered card/table layout closer to modern SQL UI.
 - [x] Updated wrapper script/theme markers, docs and version 0.9.17.
+
+- [x] v0.9.18: fixed Adminer user capsule chevron alignment (flex item).
