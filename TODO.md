@@ -262,3 +262,19 @@ each item is a concrete change, not a framework.
       capsule dropdown (display name/`@username`, account, password change,
       logout), and mobile bottom navigation. Self password change moved from
       the Account page into the user menu.
+- [x] Committed as `4b4046f` (+ integration readiness fix `7090902`); local
+      checks and GitHub CI `51623285800` passed (`web`, `check`, `deps`,
+      `integration`). Released `v0.9.8`; verified signed `SHA256SUMS.sig` and
+      web/target packages.
+- [x] Updated `botsaz-pizza` via `r3panel update 0.9.8`: job id 8 completed,
+      backup `/var/backups/r3panel/updates/20261224T162451Z-0.9.7-to-0.9.8`,
+      versions/helper now `0.9.8`, `/v1/health` ok, config hash unchanged,
+      ACME timer active, hosted PIDs unchanged (`nginx=679937`,
+      `php8.2-fpm=657`, `mariadb=797`, `cron=642`, `ssh=751`). Verified public
+      `/v1/branding` defaults (`r3panel` / `rock-style control panel` /
+      embedded SVG data URI) and the new header/user-menu/mobile-nav asset
+      strings served from the panel.
+- [x] Live config uses built-in brand defaults; root can add `brand_title`,
+      `brand_description`, `brand_logo` to `/etc/r3panel/r3panel.conf` and
+      restart `r3panel.service` to override them (updater intentionally does
+      not edit config; fresh installs/installer upgrades include the keys).
