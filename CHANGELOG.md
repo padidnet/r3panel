@@ -11,7 +11,7 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   0.9.1` CLI job and root-helper claim/worker flow on the deployed panel
   instance. No schema, API, WebUI or configuration changes.
 
-## Unreleased
+## v0.9.2 — 2026-12-24
 
 ### Fixed
 
