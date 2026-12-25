@@ -429,6 +429,11 @@ if (isset($_GET['db'])) {
     }
 }
 
+// Fetch a full explorer page of rows for the client-side table pagination.
+if (isset($_GET['select']) && !isset($_GET['limit'])) {
+    $_GET['limit'] = '100';
+}
+
 // Default new tables to InnoDB (the MySQL/MariaDB default storage engine)
 // instead of Adminer's ambiguous "(engine)" placeholder.
 if (empty($_COOKIE['adminer_engine'])) {
@@ -710,10 +715,17 @@ function adminer_object()
         select.title = 'Browse ' + name;
         select.className = 'r3-table-link' + (active ? ' active' : '');
         select.setAttribute('aria-label', 'Browse table ' + name);
+        var editHref = structure.getAttribute('href') || '';
+        try {
+          var editUrl = new URL(editHref, location.href);
+          editUrl.searchParams.delete('table');
+          editUrl.searchParams.set('create', name);
+          structure.setAttribute('href', editUrl.pathname + editUrl.search);
+        } catch (error) {}
         structure.textContent = '';
-        structure.title = 'Show structure for ' + name;
-        structure.setAttribute('aria-label', 'Show structure for ' + name);
-        structure.className = 'r3-table-structure' + (structureActive ? ' active' : '');
+        structure.title = 'Edit table ' + name;
+        structure.setAttribute('aria-label', 'Edit table ' + name);
+        structure.className = 'r3-table-structure r3-table-edit' + (structureActive ? ' active' : '');
       } else if (select) {
         select.className = 'r3-table-link' + (select.classList.contains('active') ? ' active' : '');
       } else if (structure) {
@@ -1193,80 +1205,20 @@ function adminer_object()
     if (!links.length) return;
     var selectLink = null;
     var structureLink = null;
-    var editTableLink = null;
     var addRowLink = null;
-    var otherLinks = [];
     links.forEach(function (link) {
       var href = link.getAttribute('href') || '';
       if (!selectLink && /[?&]select=/.test(href)) selectLink = link;
       else if (!structureLink && /[?&]table=/.test(href)) structureLink = link;
-      else if (!editTableLink && /[?&]create=/.test(href)) editTableLink = link;
       else if (!addRowLink && /[?&]edit=/.test(href)) addRowLink = link;
-      else otherLinks.push(link);
     });
     if (!selectLink && !structureLink) return;
     content.dataset.r3TablePage = '1';
+    content.r3AddRowHref = addRowLink ? (addRowLink.getAttribute('href') || '') : '';
 
     var h2 = content.querySelector(':scope > h2');
-    if (h2) {
-      var titleMatch = h2.textContent.match(/^(Table|Select):\s*(.+)$/);
-      if (titleMatch) {
-        h2.textContent = '';
-        h2.classList.add('r3-table-page-title');
-        var kicker = document.createElement('span');
-        kicker.className = 'r3-page-kicker';
-        kicker.textContent = titleMatch[1] === 'Select' ? 'Table data' : 'Table structure';
-        var titleName = document.createElement('span');
-        titleName.className = 'r3-table-page-name';
-        titleName.textContent = titleMatch[2].trim();
-        h2.appendChild(kicker);
-        h2.appendChild(titleName);
-      }
-    }
-
-    function makeWorkspaceTab(link, label, title) {
-      if (!link) return null;
-      var active = link.classList.contains('active');
-      link.className = 'r3-workspace-tab' + (active ? ' active' : '');
-      link.textContent = label;
-      link.title = title;
-      link.setAttribute('role', 'tab');
-      link.setAttribute('aria-selected', active ? 'true' : 'false');
-      return link;
-    }
-
-    var toolbar = document.createElement('div');
-    toolbar.className = 'r3-table-toolbar';
-    var tabs = document.createElement('div');
-    tabs.className = 'r3-table-tabs';
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Table views');
-    var dataTab = makeWorkspaceTab(selectLink, 'Data', 'Browse table data');
-    var structureTab = makeWorkspaceTab(structureLink, 'Structure', 'Show table columns and definitions');
-    if (dataTab) tabs.appendChild(dataTab);
-    if (structureTab) tabs.appendChild(structureTab);
-    toolbar.appendChild(tabs);
-
-    var actions = document.createElement('div');
-    actions.className = 'r3-table-actions';
-    if (editTableLink) {
-      editTableLink.className = 'r3-workspace-action';
-      editTableLink.textContent = 'Edit table';
-      editTableLink.title = 'Alter table structure';
-      actions.appendChild(editTableLink);
-    }
-    if (addRowLink) {
-      addRowLink.className = 'r3-workspace-action r3-workspace-action-primary';
-      addRowLink.textContent = 'Add row';
-      addRowLink.title = 'Insert a new row';
-      actions.appendChild(addRowLink);
-    }
-    otherLinks.forEach(function (link) {
-      link.className = 'r3-workspace-action';
-      actions.appendChild(link);
-    });
-    toolbar.appendChild(actions);
-    actionBar.parentNode.replaceChild(toolbar, actionBar);
+    if (h2 && h2.parentNode) h2.parentNode.removeChild(h2);
+    actionBar.parentNode.removeChild(actionBar);
 
     var sectionPanels = [];
     var structurePanel = null;
@@ -1370,7 +1322,7 @@ function adminer_object()
     selectSection(activeKey);
   }
 
-  function r3EnhanceFilterForm(form) {
+  function r3EnhanceFilterForm(form, addRowHref) {
     if (!form || form.dataset.r3Filter === '1') return;
     form.dataset.r3Filter = '1';
     var fieldsets = Array.prototype.slice.call(form.querySelectorAll(':scope > fieldset'));
@@ -1380,69 +1332,145 @@ function adminer_object()
       submit.classList.add('r3-apply-button');
     }
     var limitInput = form.querySelector('input[name="limit"]');
+    var limitFieldset = limitInput ? limitInput.closest('fieldset') : null;
+    var submitFieldset = submit ? submit.closest('fieldset') : null;
+    var params = new URLSearchParams(location.search);
     var active = 0;
-    new URLSearchParams(location.search).forEach(function (value, key) {
-      if (/^(where|order|columns|text_length)/.test(key) && value !== '' && value !== '=' && value !== '1') active++;
+    params.forEach(function (value, key) {
+      if (/^where\[.*\]\[val\]$/.test(key) && value.trim() !== '') active++;
+      else if (/^order\[/.test(key) && value.trim() !== '') active++;
+      else if (/^columns\[/.test(key) && value.trim() !== '') active++;
     });
+    if (params.get('text_length') && params.get('text_length') !== '100') active++;
+
     var advanced = [];
     fieldsets.forEach(function (fs) {
       if (submit && fs.contains(submit)) return;
-      if (limitInput && fs.contains(limitInput)) return;
+      if (limitFieldset && fs === limitFieldset) return;
       advanced.push(fs);
     });
+
     var toolbar = document.createElement('div');
-    toolbar.className = 'r3-filter-toolbar';
+    toolbar.className = 'r3-data-toolbar';
+    var searchWrap = document.createElement('label');
+    searchWrap.className = 'r3-data-search';
+    var searchIcon = document.createElement('span');
+    searchIcon.className = 'r3-data-search-icon';
+    searchIcon.setAttribute('aria-hidden', 'true');
+    var searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'r3-data-search-input';
+    searchInput.placeholder = 'Search all columns';
+    searchInput.setAttribute('aria-label', 'Search all columns');
+    searchInput.autocomplete = 'off';
+    searchWrap.appendChild(searchIcon);
+    searchWrap.appendChild(searchInput);
+    toolbar.appendChild(searchWrap);
+
+    if (addRowHref) {
+      var addRow = document.createElement('a');
+      addRow.className = 'r3-add-row-button';
+      addRow.href = addRowHref;
+      addRow.textContent = 'Add row';
+      addRow.title = 'Insert a new row';
+      toolbar.appendChild(addRow);
+    }
+
+    var spacer = document.createElement('span');
+    spacer.className = 'r3-data-toolbar-spacer';
+    toolbar.appendChild(spacer);
+
+    var toggleButton = null;
     if (advanced.length) {
-      var toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'r3-filter-toggle';
-      toggle.setAttribute('aria-expanded', 'false');
-      toggle.innerHTML = '<span class="r3-filter-toggle-icon" aria-hidden="true"></span><span>Filters</span>';
+      toggleButton = document.createElement('button');
+      toggleButton.type = 'button';
+      toggleButton.className = 'r3-filter-toggle';
+      toggleButton.setAttribute('aria-expanded', 'false');
+      toggleButton.innerHTML = '<span class="r3-filter-toggle-icon" aria-hidden="true"></span><span>Filters</span>';
       if (active > 0) {
-        toggle.classList.add('active');
+        toggleButton.classList.add('active');
         var badge = document.createElement('span');
         badge.className = 'r3-filter-badge';
         badge.textContent = String(active);
-        toggle.appendChild(badge);
+        toggleButton.appendChild(badge);
       }
-      toolbar.appendChild(toggle);
-    }
-    var spacer = document.createElement('span');
-    spacer.className = 'r3-filter-spacer';
-    toolbar.appendChild(spacer);
-    if (limitInput) {
-      var limitLabel = document.createElement('label');
-      limitLabel.className = 'r3-filter-limit';
-      limitLabel.appendChild(document.createTextNode('Rows'));
-      limitLabel.appendChild(limitInput);
-      toolbar.appendChild(limitLabel);
+      toolbar.appendChild(toggleButton);
     }
     if (submit) toolbar.appendChild(submit);
     form.appendChild(toolbar);
+    if (submitFieldset && submitFieldset.parentNode) submitFieldset.parentNode.removeChild(submitFieldset);
+
     if (limitInput) {
-      var oldLimit = limitInput.closest('fieldset');
-      if (oldLimit && oldLimit.parentNode) oldLimit.parentNode.removeChild(oldLimit);
+      limitInput.type = 'hidden';
+      if (limitFieldset && limitFieldset.parentNode) limitFieldset.parentNode.removeChild(limitFieldset);
+      form.appendChild(limitInput);
     }
-    if (submit) {
-      var oldAction = submit.closest('fieldset');
-      if (oldAction && oldAction.parentNode) oldAction.parentNode.removeChild(oldAction);
+
+    var panel = null;
+    if (advanced.length) {
+      panel = document.createElement('div');
+      panel.className = 'r3-filter-panel';
+      panel.hidden = active === 0;
+      advanced.forEach(function (fs) {
+        var link = fs.querySelector('legend a.toggle');
+        if (link && link.textContent.trim() === 'Select') link.textContent = 'Columns';
+        panel.appendChild(fs);
+      });
+      form.appendChild(panel);
     }
-    if (!advanced.length) return;
-    var panel = document.createElement('div');
-    panel.className = 'r3-filter-panel';
-    panel.hidden = active === 0;
-    advanced.forEach(function (fs) {
-      var link = fs.querySelector('legend a.toggle');
-      if (link && link.textContent.trim() === 'Select') link.textContent = 'Columns';
-      panel.appendChild(fs);
-    });
-    form.appendChild(panel);
-    var toggleButton = toolbar.querySelector('.r3-filter-toggle');
-    toggleButton.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-    toggleButton.addEventListener('click', function () {
-      var open = panel.hidden;
-      panel.hidden = !open;
-      toggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+
+    var nativeSearch = form.querySelector('input[name="where[0][val]"]');
+    var nativeCol = form.querySelector('select[name="where[0][col]"]');
+    var nativeOp = form.querySelector('select[name="where[0][op]"]');
+    if (nativeSearch) searchInput.value = nativeSearch.value || '';
+    function applyAllColumnSearch() {
+      if (!nativeSearch) return;
+      nativeSearch.value = searchInput.value;
+      if (nativeCol) nativeCol.value = '';
+      if (nativeOp) {
+        for (var i = 0; i < nativeOp.options.length; i++) {
+          if (nativeOp.options[i].value === 'LIKE %%') {
+            nativeOp.value = 'LIKE %%';
+            break;
+          }
+        }
+      }
+    }
+    if (nativeOp && (!nativeSearch || !nativeSearch.value)) {
+      if (nativeCol) nativeCol.value = '';
+      for (var j = 0; j < nativeOp.options.length; j++) {
+        if (nativeOp.options[j].value === 'LIKE %%') {
+          nativeOp.value = 'LIKE %%';
+          break;
+        }
+      }
+    }
+    if (nativeSearch) {
+      searchInput.addEventListener('input', function () {
+        if (searchInput.value.trim() === '') nativeSearch.value = '';
+        else applyAllColumnSearch();
+      });
+      nativeSearch.addEventListener('input', function () {
+        searchInput.value = nativeSearch.value || '';
+      });
+    }
+    if (toggleButton && panel) {
+      toggleButton.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+      toggleButton.addEventListener('click', function () {
+        var open = panel.hidden;
+        panel.hidden = !open;
+        toggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+    form.addEventListener('submit', function (event) {
+      if (searchInput.value.trim() !== '') applyAllColumnSearch();
+      if ((form.getAttribute('method') || '').toLowerCase() === 'post') return;
+      event.preventDefault();
+      var query = new URLSearchParams(new FormData(form)).toString();
+      var target = new URL(location.href);
+      target.search = query;
+      target.hash = '';
+      r3SoftNavigate(target.href, { push: true, scroll: 0 });
     });
   }
 
@@ -1469,12 +1497,9 @@ function adminer_object()
     workspace.className = 'r3-data-workspace';
     content.insertBefore(workspace, filterForm);
     filterForm.classList.add('r3-filter-form');
-    r3EnhanceFilterForm(filterForm);
+    r3EnhanceFilterForm(filterForm, content.r3AddRowHref || '');
     workspace.appendChild(filterForm);
-    if (queryLine) {
-      queryLine.classList.add('r3-query-line');
-      workspace.appendChild(queryLine);
-    }
+    if (queryLine && queryLine.parentNode) queryLine.parentNode.removeChild(queryLine);
     resultForm.classList.add('r3-result-form');
     workspace.appendChild(resultForm);
 
@@ -1496,7 +1521,10 @@ function adminer_object()
         }
       }
       if (kept) footer.classList.add('r3-result-footer');
-      else footer.parentNode.removeChild(footer);
+      else {
+        footer.parentNode.removeChild(footer);
+        footer = null;
+      }
     }
 
     var table = document.getElementById('table');
@@ -1572,24 +1600,64 @@ function adminer_object()
       sizeSelect.appendChild(option);
     });
     sizeLabel.appendChild(sizeSelect);
+    var nav = document.createElement('span');
+    nav.className = 'r3-page-nav';
     var prev = document.createElement('button');
     prev.type = 'button';
-    prev.className = 'r3-page-button';
-    prev.textContent = 'Previous';
-    var pageStatus = document.createElement('span');
-    pageStatus.className = 'r3-page-status';
+    prev.className = 'r3-page-button r3-page-prev';
+    prev.title = 'Previous page';
+    prev.setAttribute('aria-label', 'Previous page');
+    prev.innerHTML = '<span aria-hidden="true">\u2039</span>';
+    var pageNumbers = document.createElement('span');
+    pageNumbers.className = 'r3-page-numbers';
     var next = document.createElement('button');
     next.type = 'button';
-    next.className = 'r3-page-button';
-    next.textContent = 'Next';
+    next.className = 'r3-page-button r3-page-next';
+    next.title = 'Next page';
+    next.setAttribute('aria-label', 'Next page');
+    next.innerHTML = '<span aria-hidden="true">\u203a</span>';
+    nav.appendChild(prev);
+    nav.appendChild(pageNumbers);
+    nav.appendChild(next);
     controls.appendChild(sizeLabel);
-    controls.appendChild(prev);
-    controls.appendChild(pageStatus);
-    controls.appendChild(next);
+    controls.appendChild(nav);
     pagination.appendChild(info);
     pagination.appendChild(controls);
-    workspace.appendChild(pagination);
+    if (footer && footer.parentNode === resultForm) resultForm.insertBefore(pagination, footer);
+    else resultForm.appendChild(pagination);
 
+    function addPageButton(page) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'r3-page-number' + (page === currentPage ? ' active' : '');
+      btn.textContent = String(page + 1);
+      if (page === currentPage) btn.setAttribute('aria-current', 'page');
+      btn.addEventListener('click', function () {
+        currentPage = page;
+        renderPage();
+      });
+      pageNumbers.appendChild(btn);
+    }
+    function addEllipsis() {
+      var span = document.createElement('span');
+      span.className = 'r3-page-ellipsis';
+      span.textContent = '\u2026';
+      pageNumbers.appendChild(span);
+    }
+    function renderPageNumbers(pages) {
+      while (pageNumbers.firstChild) pageNumbers.removeChild(pageNumbers.firstChild);
+      if (pages <= 7) {
+        for (var n = 0; n < pages; n++) addPageButton(n);
+        return;
+      }
+      addPageButton(0);
+      var start = Math.max(1, currentPage - 1);
+      var end = Math.min(pages - 2, currentPage + 1);
+      if (start > 1) addEllipsis();
+      for (var p = start; p <= end; p++) addPageButton(p);
+      if (end < pages - 2) addEllipsis();
+      addPageButton(pages - 1);
+    }
     function renderPage() {
       var total = rows.length;
       var pages = Math.max(1, Math.ceil(total / pageSize));
@@ -1601,7 +1669,7 @@ function adminer_object()
         rows[rowIndex].hidden = rowIndex < start || rowIndex >= end;
       }
       info.textContent = total === 0 ? 'No rows' : 'Showing ' + (start + 1) + '\u2013' + end + ' of ' + total + ' rows';
-      pageStatus.textContent = 'Page ' + (currentPage + 1) + ' of ' + pages;
+      renderPageNumbers(pages);
       prev.disabled = currentPage === 0;
       next.disabled = currentPage >= pages - 1;
     }

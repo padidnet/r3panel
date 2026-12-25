@@ -592,3 +592,15 @@ each item is a concrete change, not a framework.
       `r3panel update 0.9.25` on `botsaz-pizza` (job 25 completed, backup
       `/var/backups/r3panel/updates/20261225T095332Z-0.9.24-to-0.9.25`).
       Verified health, config/PIDs unchanged, ACME active.
+
+
+## Done — v0.9.26 Excel-like Adminer data page and table-list edit button
+
+- [x] Removed Adminer table page title/toolbar and Data/Structure tabs; kept
+      structure section tabs/panels and freed vertical space for table data.
+- [x] Data page: single Excel-like grid card with all-column search field +
+      adjacent Add row button, Apply and collapsible Filters panel; removed
+      query line; pagination directly under grid with per-page dropdown and
+      numbered page controls; wrapper default limit 100.
+- [x] Table listing: table name browses data, pencil button edits table
+      (replaced structure button).

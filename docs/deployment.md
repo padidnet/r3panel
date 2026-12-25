@@ -884,21 +884,22 @@ aligned beside the logo, and user dropdown (custom language dropdown plus
 Adminer donation link; no Adminer logout button); a left sidebar with table
 search containing refresh and a `…` actions menu (New table, New query, Import,
 Export) inside the search field and a bordered, shaded collapsible table list
-with structure actions; and a centered main table/content view. The breadcrumb
-path sits left with the jump/search field right-aligned and icon-labelled. Table
-pages now get a structured workspace: a table title with a `Table data` /
-`Table structure` kicker, a clean Data/Structure tab bar with `Edit table` and
-`Add row` actions, and on the structure page tabbed section panels for Columns,
-Indexes, Foreign keys, Checks and Triggers with counts, friendly empty states
-and renamed actions (Manage indexes, Add foreign key, Add check, Add trigger).
-Data pages are a single paginated explorer card: a modern filter toolbar with
-a `Filters` toggle (advanced Columns/Search/Sort controls in a collapsible
-panel, active-filter count badge), compact Rows limit and Apply button; SQL
-query bar; full-width grid with row numbers, sticky column headers, zebra rows
-and clickable cells that open the existing Adminer edit page; page size
-selector (25/50/100), Previous/Next and row-range status. Bulk footer actions
-are compacted and the inline Import control is removed (Import remains in the
-sidebar `…` menu). The Adminer logo no longer links to adminer.org; the header
+with a pencil edit-table action in place of the structure button; and a
+centered main table/content view. The breadcrumb path sits left with the
+jump/search field right-aligned and icon-labelled. Table pages no longer render
+the redundant page title/toolbar or Data/Structure tabs: structure pages start
+directly with tabbed section panels for Columns, Indexes, Foreign keys, Checks
+and Triggers (with counts, friendly empty states and renamed actions), while
+data pages are a single Excel-like explorer card. Each table loads up to 100
+rows by default; the data card has a compact toolbar with an all-column search
+field, an adjacent `Add row` button, an Apply button and a Filters toggle with
+active-filter badge for advanced Columns/Search/Sort controls; the SQL query
+line and inline Import are removed (Import stays in the sidebar `…` menu). The
+full-width grid has row numbers, sticky column headers, vertical/horizontal
+grid lines, zebra rows and clickable cells that open the existing Adminer edit
+page; pagination sits directly under the grid with rows-per-page selector
+(25/50/100), numbered page buttons with ellipses and Previous/Next arrows,
+plus a compact bulk-action footer. The Adminer logo no longer links to adminer.org; the header
 shows `Database:` beside the database dropdown and the empty database option is
 hidden. Soft-navigation body scripts skip the one-time Adminer
 bootstrap constants, mutate the existing `indexColumns` object when present,

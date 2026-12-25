@@ -3,6 +3,24 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.26 — 2026-12-25
+
+### Changed
+
+- Reworked the Adminer data page into an Excel-like table explorer: removed
+  the redundant page title and Data/Structure toolbar/tabs to free space for
+  the grid; added a compact toolbar with a visible all-column search field and
+  an adjacent `Add row` button; removed the SQL query line and kept advanced
+  Columns/Search/Sort behind the Filters toggle; restyled the grid with
+  horizontal/vertical grid lines and sticky headers.
+- Moved pagination directly under the data grid with a rows-per-page dropdown
+  (25/50/100), numbered page buttons with ellipses and Previous/Next arrows;
+  the wrapper now defaults table queries to 100 rows.
+- Replaced the table-list structure button with a pencil edit-table button
+  (opens Adminer's Alter table page) while keeping the table name as the data
+  link; table structure pages keep their section tabs without the extra title
+  or action toolbar.
+
 ## v0.9.25 — 2026-12-25
 
 ### Changed
