@@ -472,3 +472,15 @@ each item is a concrete change, not a framework.
       (`064f5e02…`) and ran `r3panel update 0.9.18` (job 18 completed, backup
       `/var/backups/r3panel/updates/20261224T205850Z-0.9.17-to-0.9.18`);
       verified health, config hash/PIDs unchanged, ACME active, served CSS hash.
+
+
+## Done — v0.9.19 Adminer sidebar + table view
+
+- [x] Replaced header navigation with slim header + left sidebar containing
+      custom database dropdown, table search, refresh, + New menu and
+      collapsible table list; main content remains table view.
+- [x] Converted database and language selectors to custom dropdown menus while
+      keeping native Adminer selects/change handlers for navigation.
+- [x] Added mobile off-canvas sidebar/backdrop and desktop collapse state.
+- [x] Kept wrapper JS same-origin/nonce-bound/DOM-only, no new network or DB
+      access; updated docs/parity/integration and version 0.9.19.

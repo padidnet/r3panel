@@ -493,102 +493,364 @@ function adminer_object()
       } else if (select) {
         select.className = 'r3-table-link' + (select.classList.contains('active') ? ' active' : '');
       } else if (structure) {
-        var n = structure.textContent.trim();
-        structure.textContent = n;
         structure.className = 'r3-table-link' + (structure.classList.contains('active') ? ' active' : '');
       }
     }
-    if (!count) tables.remove();
+    return count;
   }
 
-  function r3SetupOverflow(wrap, actions, moreWrap, moreButton, moreMenu) {
-    var links = Array.prototype.slice.call(actions.querySelectorAll(':scope > a'));
-    if (!links.length) return;
-    links.forEach(function (link) { link.classList.add('r3-action-link'); });
-    var measure = document.createElement('div');
-    measure.className = 'r3-actions-measure';
-    measure.setAttribute('aria-hidden', 'true');
-    links.forEach(function (link) { measure.appendChild(link.cloneNode(true)); });
-    var moreMeasure = document.createElement('button');
-    moreMeasure.type = 'button';
-    moreMeasure.className = 'r3-more-button';
-    moreMeasure.innerHTML = '<span aria-hidden="true">…</span> More';
-    measure.appendChild(moreMeasure);
-    wrap.appendChild(measure);
+  function r3CreateSelect(select, options) {
+    options = options || {};
+    var wrap = document.createElement('div');
+    wrap.className = 'r3-select' + (options.className ? ' ' + options.className : '');
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'r3-select-button';
+    button.setAttribute('aria-haspopup', 'listbox');
+    button.setAttribute('aria-expanded', 'false');
+    if (options.label) button.setAttribute('aria-label', options.label);
+    var valueSpan = document.createElement('span');
+    valueSpan.className = 'r3-select-value';
+    var chevron = document.createElement('span');
+    chevron.className = 'r3-select-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    button.appendChild(valueSpan);
+    button.appendChild(chevron);
+    var menu = document.createElement('div');
+    menu.className = 'r3-select-menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
 
-    function visibleCount() {
-      var available = wrap.clientWidth;
-      if (available <= 0) return links.length;
-      var nodes = measure.querySelectorAll('a');
-      var widths = [];
-      for (var i = 0; i < nodes.length; i++) widths.push(nodes[i].getBoundingClientRect().width);
-      var moreWidth = moreMeasure.getBoundingClientRect().width;
-      var style = getComputedStyle(actions);
-      var gap = parseFloat(style.columnGap || style.gap || '0') || 0;
-      var total = widths.reduce(function (sum, width) { return sum + width; }, 0) + gap * Math.max(0, links.length - 1);
-      if (total <= available) return links.length;
-      var used = 0;
-      var count = 0;
-      for (var j = 0; j < links.length; j++) {
-        var next = used + (count > 0 ? gap : 0) + widths[j];
-        if (next + gap + moreWidth <= available) {
-          used = next;
-          count++;
-        } else {
-          break;
-        }
-      }
-      return count;
+    var placeholder = options.placeholder || '—';
+    function labelOf(option) {
+      var text = option ? (option.textContent || '').trim() : '';
+      return text || placeholder;
     }
+    function updateValue() {
+      var option = select.options[select.selectedIndex];
+      valueSpan.textContent = labelOf(option);
+    }
+    function close() {
+      menu.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+      wrap.classList.remove('open');
+    }
+    function choose(value) {
+      if (select.value !== value) {
+        select.value = value;
+        updateValue();
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      close();
+    }
+    function appendOption(option) {
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'r3-select-option';
+      item.setAttribute('role', 'option');
+      item.dataset.value = option.value;
+      item.textContent = labelOf(option);
+      if (option.value === select.value) {
+        item.classList.add('selected');
+        item.setAttribute('aria-selected', 'true');
+      }
+      item.addEventListener('click', function (event) {
+        event.stopPropagation();
+        choose(option.value);
+      });
+      menu.appendChild(item);
+    }
+    for (var i = 0; i < select.children.length; i++) {
+      var child = select.children[i];
+      if (child.tagName === 'OPTGROUP') {
+        var group = document.createElement('div');
+        group.className = 'r3-select-group';
+        group.textContent = child.label;
+        menu.appendChild(group);
+        for (var j = 0; j < child.children.length; j++) appendOption(child.children[j]);
+      } else if (child.tagName === 'OPTION') {
+        appendOption(child);
+      }
+    }
+    updateValue();
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      var open = menu.hidden;
+      var others = document.querySelectorAll('.r3-select.open');
+      for (var k = 0; k < others.length; k++) {
+        if (others[k] === wrap) continue;
+        others[k].classList.remove('open');
+        var otherMenu = others[k].querySelector('.r3-select-menu');
+        if (otherMenu) otherMenu.hidden = true;
+        var otherButton = others[k].querySelector('.r3-select-button');
+        if (otherButton) otherButton.setAttribute('aria-expanded', 'false');
+      }
+      menu.hidden = !open;
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      wrap.classList.toggle('open', open);
+    });
+    menu.addEventListener('click', function (event) { event.stopPropagation(); });
+    document.addEventListener('click', function (event) {
+      if (!wrap.contains(event.target)) close();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') close();
+    });
+    select.addEventListener('change', updateValue);
+    wrap.appendChild(button);
+    wrap.appendChild(menu);
+    return wrap;
+  }
 
-    var current = -1;
-    function render() {
-      var count = visibleCount();
-      if (count === current) return;
-      current = count;
-      links.forEach(function (link, index) {
-        if (index < count) {
-          if (link.parentNode !== actions) actions.appendChild(link);
-        } else if (link.parentNode !== moreMenu) {
-          moreMenu.appendChild(link);
+  function r3EnhanceLanguage(langForm) {
+    if (!langForm || langForm.dataset.r3Lang === '1') return;
+    langForm.dataset.r3Lang = '1';
+    var lang = langForm.querySelector('#lang');
+    if (!lang) return;
+    var select = lang.querySelector('select[name="lang"]');
+    if (!select) return;
+    var nativeLabel = select.closest('label');
+    if (nativeLabel) nativeLabel.classList.add('r3-native-select');
+    lang.classList.add('r3-lang-row');
+    var label = document.createElement('span');
+    label.className = 'r3-dropdown-label';
+    label.textContent = 'Language';
+    lang.appendChild(label);
+    lang.appendChild(r3CreateSelect(select, { className: 'r3-lang-select', label: 'Language', placeholder: 'Language' }));
+  }
+
+  function r3BuildSidebar(foot, content, dbForm, langForm, actions, tables, logins) {
+    var sidebar = document.createElement('aside');
+    sidebar.id = 'r3-sidebar';
+    sidebar.className = 'r3-sidebar';
+    sidebar.setAttribute('aria-label', 'Database navigation');
+
+    var head = document.createElement('div');
+    head.className = 'r3-sidebar-head';
+    if (dbForm) {
+      dbForm.classList.add('r3-db-form');
+      var dbSelect = dbForm.querySelector('select[name="db"]');
+      if (dbSelect) {
+        var dbLabel = dbSelect.closest('label');
+        if (dbLabel) dbLabel.classList.add('r3-native-select');
+        dbForm.appendChild(r3CreateSelect(dbSelect, { className: 'r3-db-select', label: 'Database', placeholder: 'Select database' }));
+      }
+      head.appendChild(dbForm);
+    }
+    sidebar.appendChild(head);
+
+    var tools = document.createElement('div');
+    tools.className = 'r3-sidebar-tools';
+    var searchBox = document.createElement('label');
+    searchBox.className = 'r3-sidebar-search';
+    var searchIcon = document.createElement('span');
+    searchIcon.className = 'r3-sidebar-search-icon';
+    searchIcon.setAttribute('aria-hidden', 'true');
+    var searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.placeholder = 'Search tables';
+    searchInput.setAttribute('aria-label', 'Search tables');
+    searchBox.appendChild(searchIcon);
+    searchBox.appendChild(searchInput);
+    tools.appendChild(searchBox);
+
+    var toolbar = document.createElement('div');
+    toolbar.className = 'r3-sidebar-toolbar';
+    var refresh = document.createElement('button');
+    refresh.type = 'button';
+    refresh.className = 'r3-icon-button r3-sidebar-refresh';
+    refresh.title = 'Refresh';
+    refresh.setAttribute('aria-label', 'Refresh');
+    refresh.addEventListener('click', function () { location.reload(); });
+    toolbar.appendChild(refresh);
+
+    var actionLinks = actions ? Array.prototype.slice.call(actions.querySelectorAll('a')) : [];
+    if (actionLinks.length) {
+      var newMenu = document.createElement('div');
+      newMenu.className = 'r3-new-menu';
+      var newButton = document.createElement('button');
+      newButton.type = 'button';
+      newButton.className = 'r3-new-button';
+      newButton.setAttribute('aria-haspopup', 'menu');
+      newButton.setAttribute('aria-expanded', 'false');
+      newButton.innerHTML = '<span class="r3-new-plus" aria-hidden="true"></span> New';
+      var newList = document.createElement('div');
+      newList.className = 'r3-new-menu-list';
+      newList.setAttribute('role', 'menu');
+      newList.hidden = true;
+      actionLinks.forEach(function (link) {
+        var href = link.getAttribute('href') || '';
+        var label = link.textContent.trim();
+        if (href.indexOf('create=') !== -1) label = 'New table';
+        else if (href.indexOf('sql=') !== -1) label = 'New query';
+        else if (href.indexOf('import=') !== -1) label = 'Import';
+        else if (href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1) label = 'Export';
+        link.textContent = label;
+        link.classList.add('r3-action-link');
+        newList.appendChild(link);
+      });
+      newButton.addEventListener('click', function (event) {
+        event.stopPropagation();
+        var open = newList.hidden;
+        newList.hidden = !open;
+        newButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+        newMenu.classList.toggle('open', open);
+      });
+      newList.addEventListener('click', function (event) { event.stopPropagation(); });
+      document.addEventListener('click', function (event) {
+        if (!newMenu.contains(event.target)) {
+          newList.hidden = true;
+          newButton.setAttribute('aria-expanded', 'false');
+          newMenu.classList.remove('open');
         }
       });
-      var hidden = links.length - count;
-      moreWrap.hidden = hidden === 0;
-      if (hidden === 0) {
-        moreMenu.hidden = true;
-        moreButton.setAttribute('aria-expanded', 'false');
-        moreWrap.classList.remove('open');
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') {
+          newList.hidden = true;
+          newButton.setAttribute('aria-expanded', 'false');
+          newMenu.classList.remove('open');
+        }
+      });
+      newMenu.appendChild(newButton);
+      newMenu.appendChild(newList);
+      toolbar.appendChild(newMenu);
+    }
+    tools.appendChild(toolbar);
+    sidebar.appendChild(tools);
+
+    var tableCount = tables ? r3SimplifyTables(tables) : 0;
+    var empty = document.createElement('div');
+    empty.className = 'r3-sidebar-empty';
+    empty.hidden = true;
+    if (tables) {
+      if (tableCount === 0) {
+        tables.hidden = true;
+        empty.textContent = 'No tables in this database.';
+        empty.hidden = false;
       }
+      var section = document.createElement('div');
+      section.className = 'r3-sidebar-section';
+      var sectionToggle = document.createElement('button');
+      sectionToggle.type = 'button';
+      sectionToggle.className = 'r3-sidebar-section-toggle';
+      sectionToggle.setAttribute('aria-expanded', 'true');
+      sectionToggle.innerHTML = '<span>Tables</span><span class="r3-count">' + tableCount + '</span>';
+      var sectionBody = document.createElement('div');
+      sectionBody.className = 'r3-sidebar-section-body';
+      sectionBody.appendChild(tables);
+      sectionBody.appendChild(empty);
+      sectionToggle.addEventListener('click', function () {
+        var collapsed = section.classList.toggle('collapsed');
+        sectionToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      });
+      section.appendChild(sectionToggle);
+      section.appendChild(sectionBody);
+      sidebar.appendChild(section);
+    }
+    if (logins) {
+      var loginSection = document.createElement('div');
+      loginSection.className = 'r3-sidebar-section r3-sidebar-logins';
+      var loginToggle = document.createElement('button');
+      loginToggle.type = 'button';
+      loginToggle.className = 'r3-sidebar-section-toggle';
+      loginToggle.setAttribute('aria-expanded', 'true');
+      loginToggle.innerHTML = '<span>Logins</span>';
+      var loginBody = document.createElement('div');
+      loginBody.className = 'r3-sidebar-section-body';
+      loginBody.appendChild(logins);
+      loginToggle.addEventListener('click', function () {
+        var collapsed = loginSection.classList.toggle('collapsed');
+        loginToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      });
+      loginSection.appendChild(loginToggle);
+      loginSection.appendChild(loginBody);
+      sidebar.appendChild(loginSection);
     }
 
-    function closeMore() {
-      moreMenu.hidden = true;
-      moreButton.setAttribute('aria-expanded', 'false');
-      moreWrap.classList.remove('open');
+    if (tables) {
+      searchInput.addEventListener('input', function () {
+        var query = searchInput.value.trim().toLowerCase();
+        var items = tables.querySelectorAll('li');
+        var shown = 0;
+        for (var i = 0; i < items.length; i++) {
+          var match = !query || (items[i].textContent || '').toLowerCase().indexOf(query) !== -1;
+          items[i].hidden = !match;
+          if (match) shown++;
+        }
+        if (tableCount === 0) {
+          empty.textContent = 'No tables in this database.';
+        } else if (shown === 0) {
+          empty.textContent = 'No matching tables.';
+        }
+        empty.hidden = tableCount !== 0 && shown !== 0;
+      });
     }
 
-    moreButton.addEventListener('click', function (event) {
-      event.stopPropagation();
-      var open = moreMenu.hidden;
-      moreMenu.hidden = !open;
-      moreButton.setAttribute('aria-expanded', open ? 'true' : 'false');
-      moreWrap.classList.toggle('open', open);
+    var backdrop = document.createElement('div');
+    backdrop.className = 'r3-sidebar-backdrop';
+    backdrop.addEventListener('click', function () {
+      document.body.classList.remove('r3-sidebar-open');
     });
-    document.addEventListener('click', function (event) { if (!moreWrap.contains(event.target)) closeMore(); });
-    document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMore(); });
-    window.addEventListener('resize', render);
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(render).catch(function () {});
-    }
-    render();
-    requestAnimationFrame(render);
+    document.body.appendChild(backdrop);
+    document.body.insertBefore(sidebar, content);
+    document.body.classList.add('r3-has-sidebar');
   }
 
-  function r3EnhanceHeader() {
+  function r3BuildUserMenu(menu, logout, langForm, donation) {
+    if (!logout) return;
+    var userWrap = document.createElement('div');
+    userWrap.className = 'r3-user-menu';
+    logout.classList.add('r3-user-trigger');
+    logout.setAttribute('role', 'button');
+    logout.setAttribute('tabindex', '0');
+    logout.setAttribute('aria-haspopup', 'menu');
+    logout.setAttribute('aria-expanded', 'false');
+    var logoutInput = logout.querySelector('#logout');
+    if (logoutInput) logoutInput.remove();
+    var hiddenInputs = logout.querySelectorAll('input[type="hidden"]');
+    for (var i = 0; i < hiddenInputs.length; i++) hiddenInputs[i].remove();
+    var dropdown = document.createElement('div');
+    dropdown.className = 'r3-user-dropdown';
+    dropdown.setAttribute('role', 'menu');
+    dropdown.hidden = true;
+    if (langForm) {
+      langForm.classList.add('r3-dropdown-row');
+      dropdown.appendChild(langForm);
+    }
+    if (donation) {
+      donation.classList.add('r3-dropdown-link');
+      donation.textContent = '♥ Donate to Adminer';
+      dropdown.appendChild(donation);
+    }
+    userWrap.appendChild(logout);
+    userWrap.appendChild(dropdown);
+    menu.appendChild(userWrap);
+    var toggleUser = function (open) {
+      var next = typeof open === 'boolean' ? open : dropdown.hidden;
+      dropdown.hidden = !next;
+      logout.setAttribute('aria-expanded', next ? 'true' : 'false');
+      userWrap.classList.toggle('open', next);
+    };
+    logout.addEventListener('click', function () { toggleUser(); });
+    logout.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        toggleUser();
+      }
+    });
+    document.addEventListener('click', function (event) {
+      if (!userWrap.contains(event.target)) toggleUser(false);
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') toggleUser(false);
+    });
+  }
+
+  function r3EnhanceUi() {
     var menu = document.getElementById('menu');
     var foot = document.getElementById('foot');
-    if (!menu || !foot || menu.dataset.r3Ready === '1') return;
+    var content = document.getElementById('content');
+    if (!menu || !foot || !content || menu.dataset.r3Ready === '1') return;
     menu.dataset.r3Ready = '1';
     var h1 = menu.querySelector('h1');
     var dbForm = null;
@@ -601,6 +863,7 @@ function adminer_object()
     }
     var tables = document.getElementById('tables');
     var logins = document.getElementById('logins');
+    if (logins && !logins.querySelector('a')) logins = null;
     var logoutForm = null;
     for (var j = 0; j < foot.children.length; j++) {
       if (foot.children[j].tagName === 'FORM') {
@@ -611,103 +874,63 @@ function adminer_object()
     var logout = logoutForm ? logoutForm.querySelector('.logout') : null;
     var donation = logoutForm ? logoutForm.querySelector('#donation') : null;
 
-    if (tables) r3SimplifyTables(tables);
-    if (tables && !tables.isConnected) tables = null;
-    if (logins && !logins.querySelector('a')) logins = null;
+    if (langForm) r3EnhanceLanguage(langForm);
+    if (logoutForm && logoutForm.querySelector('#logout')) logoutForm.querySelector('#logout').remove();
+
+    var hasSidebar = !!(dbForm || tables || actions || logins);
+    if (hasSidebar) r3BuildSidebar(foot, content, dbForm, langForm, actions, tables, logins);
 
     while (menu.firstChild) menu.removeChild(menu.firstChild);
-    if (h1) menu.appendChild(h1);
-    if (dbForm) menu.appendChild(dbForm);
-
-    var actionsWrap = document.createElement('div');
-    actionsWrap.className = 'r3-actions-wrap';
-    if (actions) {
-      actions.classList.add('r3-actions');
-      actionsWrap.appendChild(actions);
-    }
-    var moreWrap = document.createElement('div');
-    moreWrap.className = 'r3-nav-more';
-    moreWrap.hidden = true;
-    var moreButton = document.createElement('button');
-    moreButton.type = 'button';
-    moreButton.className = 'r3-more-button';
-    moreButton.setAttribute('aria-haspopup', 'menu');
-    moreButton.setAttribute('aria-expanded', 'false');
-    moreButton.innerHTML = '<span aria-hidden="true">…</span> More';
-    var moreMenu = document.createElement('div');
-    moreMenu.className = 'r3-more-menu';
-    moreMenu.setAttribute('role', 'menu');
-    moreMenu.hidden = true;
-    moreWrap.appendChild(moreButton);
-    moreWrap.appendChild(moreMenu);
-    actionsWrap.appendChild(moreWrap);
-    menu.appendChild(actionsWrap);
-
-    if (logout && logoutForm) {
-      var userWrap = document.createElement('div');
-      userWrap.className = 'r3-user-menu';
-      logout.classList.add('r3-user-trigger');
-      logout.setAttribute('role', 'button');
-      logout.setAttribute('tabindex', '0');
-      logout.setAttribute('aria-haspopup', 'menu');
-      logout.setAttribute('aria-expanded', 'false');
-      var logoutInput = logout.querySelector('#logout');
-      if (logoutInput) logoutInput.remove();
-      var dropdown = document.createElement('div');
-      dropdown.className = 'r3-user-dropdown';
-      dropdown.setAttribute('role', 'menu');
-      dropdown.hidden = true;
-      if (langForm) {
-        langForm.classList.add('r3-dropdown-row');
-        dropdown.appendChild(langForm);
-      }
-      if (donation) {
-        donation.classList.add('r3-dropdown-link');
-        donation.textContent = '♥ Donate to Adminer';
-        dropdown.appendChild(donation);
-      }
-      userWrap.appendChild(logout);
-      userWrap.appendChild(dropdown);
-      menu.appendChild(userWrap);
-      var toggleUser = function (open) {
-        var next = typeof open === 'boolean' ? open : dropdown.hidden;
-        dropdown.hidden = !next;
-        logout.setAttribute('aria-expanded', next ? 'true' : 'false');
-        userWrap.classList.toggle('open', next);
-        if (next) {
-          moreMenu.hidden = true;
-          moreButton.setAttribute('aria-expanded', 'false');
-          moreWrap.classList.remove('open');
-        }
+    var headerLeft = document.createElement('div');
+    headerLeft.className = 'r3-header-left';
+    if (hasSidebar) {
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'r3-sidebar-toggle';
+      toggle.title = 'Toggle sidebar';
+      toggle.setAttribute('aria-label', 'Toggle sidebar');
+      toggle.setAttribute('aria-controls', 'r3-sidebar');
+      toggle.innerHTML = '<span class="r3-sidebar-toggle-icon" aria-hidden="true"></span>';
+      var applyToggleState = function () {
+        var mobile = window.matchMedia('(max-width: 900px)').matches;
+        var open = mobile ? document.body.classList.contains('r3-sidebar-open') : !document.body.classList.contains('r3-sidebar-collapsed');
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       };
-      logout.addEventListener('click', function () { toggleUser(); });
-      logout.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          toggleUser();
+      try {
+        if (localStorage.getItem('r3AdminerSidebarCollapsed') === '1') {
+          document.body.classList.add('r3-sidebar-collapsed');
+        }
+      } catch (error) {}
+      toggle.addEventListener('click', function () {
+        if (window.matchMedia('(max-width: 900px)').matches) {
+          document.body.classList.toggle('r3-sidebar-open');
+        } else {
+          var collapsed = document.body.classList.toggle('r3-sidebar-collapsed');
+          try { localStorage.setItem('r3AdminerSidebarCollapsed', collapsed ? '1' : '0'); } catch (error) {}
+        }
+        applyToggleState();
+      });
+      window.addEventListener('resize', applyToggleState);
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && document.body.classList.contains('r3-sidebar-open')) {
+          document.body.classList.remove('r3-sidebar-open');
+          applyToggleState();
         }
       });
-      document.addEventListener('click', function (event) {
-        if (!userWrap.contains(event.target)) toggleUser(false);
-      });
-      document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape') toggleUser(false);
-      });
+      headerLeft.appendChild(toggle);
+      applyToggleState();
+    }
+    if (h1) headerLeft.appendChild(h1);
+    menu.appendChild(headerLeft);
+
+    if (logout) {
+      r3BuildUserMenu(menu, logout, langForm, donation);
     } else if (langForm) {
       langForm.classList.add('r3-login-lang');
       menu.appendChild(langForm);
     }
     if (logoutForm) logoutForm.remove();
-
-    if (tables || logins) {
-      var subnav = document.createElement('div');
-      subnav.className = 'r3-subnav';
-      if (tables) subnav.appendChild(tables);
-      if (logins) subnav.appendChild(logins);
-      foot.appendChild(subnav);
-    }
-
-    if (actions) r3SetupOverflow(actionsWrap, actions, moreWrap, moreButton, moreMenu);
+    if (actions && actions.parentNode) actions.parentNode.removeChild(actions);
   }
 
   function r3InitCreateTable() {
@@ -758,7 +981,7 @@ function adminer_object()
   }
 
   function r3Init() {
-    r3EnhanceHeader();
+    r3EnhanceUi();
     r3InitCreateTable();
   }
 

@@ -990,10 +990,13 @@ verifies its SHA-256, and installs it root-owned
 using the WebUI palette and logo, with no external assets or third-party theme
 download; Adminer auto-detects it beside its stock PHP file, matching the
 native Files page replacing third-party Dufs themes. It restyles the stock DOM
-through a small root-owned header-enhancement script and CSS into an r3panel-like
-top-header shell with a database selector, centered actions (measured overflow
-into `… More`), a compact table-tab strip, user dropdown (language and donation
-only; no logout), inline SVG mask icons and centered content; the wrapper also
+through a small root-owned same-origin nonce-protected enhancement script and
+CSS into a sidebar + table-view shell: slim header (logo/sidebar toggle, user
+dropdown with custom language dropdown and donation link, no Adminer logout),
+left sidebar with custom database dropdown, table search, refresh, `+ New`
+creation menu and collapsible table list; existing native selects/change
+handlers and Adminer links remain authoritative. Inline SVG mask icons are
+self-hosted and no external assets/new DB access are added; the wrapper also
 adds the create-table default-engine/validation script. Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),
 running Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP

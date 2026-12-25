@@ -3,6 +3,24 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.19 — 2026-12-24
+
+### Changed
+
+- Adminer layout redesigned around a **sidebar + table view**: slim top header
+  (logo, sidebar toggle, user dropdown), left sidebar with custom database
+  dropdown, table search filter, refresh button, `+ New` menu (New table, New
+  query, Import, Export), collapsible table list with browse/structure icons,
+  and a wider centered main content/table canvas.
+- Database and language pickers are now custom dropdown menus backed by
+  Adminer's existing native selects and change handlers. Language lives in the
+  user dropdown alongside the donation link; Adminer logout remains removed.
+- Responsive mobile sidebar becomes an off-canvas drawer with backdrop; desktop
+  sidebar can be collapsed and remembers state locally.
+- All wrapper enhancement remains root-owned, nonce-bound, same-origin DOM-only
+  with no external requests, no eval and no new database access; public theme
+  CSS stays self-hosted and asset-free.
+
 ## v0.9.18 — 2026-12-24
 
 ### Fixed
