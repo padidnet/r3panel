@@ -834,6 +834,14 @@ body.r3-has-sidebar #foot.foot {
   height: 34px;
   min-width: 0;
   align-items: center;
+  gap: 7px;
+}
+
+.r3-db-label {
+  color: var(--r3-text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .r3-header-left .r3-db-select {
@@ -2276,6 +2284,252 @@ body.r3-sidebar-collapsed #r3-sidebar {
   background: var(--r3-surface-muted);
 }
 
+/* Single-card paginated data explorer workspace */
+.r3-data-workspace {
+  margin-top: 16px;
+  overflow: hidden;
+  border: 1px solid var(--r3-border);
+  border-radius: var(--r3-radius);
+  background: var(--r3-surface);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.r3-data-workspace .r3-filter-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--r3-border);
+  border-radius: 0;
+  background: var(--r3-surface);
+  box-shadow: none;
+}
+
+.r3-data-workspace .r3-filter-form > fieldset {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--r3-border);
+  border-radius: 8px;
+  background: var(--r3-surface-muted);
+  vertical-align: middle;
+}
+
+.r3-data-workspace .r3-filter-form > fieldset > legend {
+  float: none;
+  margin: 0;
+  padding: 0;
+  color: var(--r3-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.r3-data-workspace .r3-filter-form > fieldset > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+}
+
+.r3-data-workspace .r3-filter-form > fieldset > div.hidden {
+  display: none;
+}
+
+.r3-data-workspace .r3-query-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 7px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--r3-border);
+  border-radius: 0;
+  background: var(--r3-surface-muted);
+  font-size: 12px;
+}
+
+.r3-data-workspace .r3-query-line code.sql {
+  padding: 0;
+  background: transparent;
+  color: var(--r3-text);
+}
+
+.r3-data-workspace .r3-query-line .time {
+  color: var(--r3-text-muted);
+}
+
+.r3-data-workspace .r3-query-line a {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--r3-border);
+  border-radius: 6px;
+  background: var(--r3-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.r3-data-workspace .r3-result-form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.r3-data-workspace .r3-data-grid-wrap {
+  max-height: 68vh;
+  margin: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: var(--r3-surface);
+  box-shadow: none;
+}
+
+.r3-data-workspace .r3-data-empty {
+  margin: 0;
+  padding: 34px 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--r3-surface);
+  color: var(--r3-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.r3-data-workspace .r3-result-footer {
+  position: static;
+  z-index: auto;
+  margin: 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--r3-border);
+  border-bottom: 0;
+  border-radius: 0;
+  background: var(--r3-surface);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.r3-data-workspace .r3-result-footer > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  background: transparent;
+}
+
+.r3-data-workspace .r3-result-footer fieldset {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.r3-data-workspace .r3-result-footer fieldset > legend {
+  padding: 0;
+  color: var(--r3-text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.r3-data-workspace .r3-result-footer fieldset > div {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.r3-data-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--r3-border);
+  background: var(--r3-surface-muted);
+  color: var(--r3-text-muted);
+  font-size: 12px;
+}
+
+.r3-pagination-info {
+  color: var(--r3-text-muted);
+  font-weight: 600;
+}
+
+.r3-pagination-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.r3-page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--r3-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.r3-page-size select {
+  width: auto;
+  min-width: 58px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.r3-page-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border: 1px solid var(--r3-border);
+  border-radius: 6px;
+  background: var(--r3-surface);
+  color: var(--r3-text);
+  font: 600 11.5px/1.2 var(--r3-font);
+  cursor: pointer;
+}
+
+.r3-page-button:hover:not(:disabled) {
+  border-color: var(--r3-border-strong);
+  background: var(--r3-primary-soft);
+}
+
+.r3-page-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.r3-page-status {
+  min-width: 78px;
+  color: var(--r3-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
 /* Modern clickable data grid for table data pages */
 .r3-data-grid-wrap {
   max-width: 100%;
@@ -2328,12 +2582,8 @@ body.r3-sidebar-collapsed #r3-sidebar {
   display: none;
 }
 
-#table.r3-data-grid tbody {
-  counter-reset: r3-row;
-}
-
-#table.r3-data-grid tbody tr {
-  counter-increment: r3-row;
+#table.r3-data-grid tbody tr[hidden] {
+  display: none;
 }
 
 #table.r3-data-grid tbody td {
@@ -2367,7 +2617,7 @@ body.r3-sidebar-collapsed #r3-sidebar {
 }
 
 #table.r3-data-grid tbody td:first-child::before {
-  content: counter(r3-row);
+  content: attr(data-r3-row);
   display: inline-block;
   min-width: 18px;
   margin-inline-end: 5px;
@@ -2888,8 +3138,14 @@ table.layout tr:last-child td {
     min-width: 226px;
   }
 
-  #content > form#form > fieldset {
+  #content > form#form > fieldset,
+  .r3-data-workspace .r3-filter-form > fieldset {
     margin-bottom: 6px;
+  }
+
+  .r3-data-pagination {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 

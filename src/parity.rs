@@ -1269,6 +1269,9 @@ fn adminer_theme_is_self_hosted_and_wired() {
         ".r3-table-toolbar",
         ".r3-section-tabs",
         ".r3-structure-grid",
+        ".r3-data-workspace",
+        ".r3-data-pagination",
+        ".r3-db-label",
     ] {
         assert!(
             css.contains(selector),
@@ -1301,6 +1304,9 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "r3-new-ellipsis",
         "r3EnhanceDataGrid",
         "r3EnhanceTablePage",
+        "r3-data-workspace",
+        "r3-db-label",
+        "r3-pagination-info",
         "r3-sidebar-toggle",
         "r3SoftNavigate",
         "data-r3-edit-href",

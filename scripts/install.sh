@@ -582,7 +582,7 @@ function adminer_object()
           try { inline.setAttribute(inlineAttr.name, inlineAttr.value); } catch (error) {}
         }
         inline.nonce = r3PageNonce;
-        inline.textContent = old.textContent;
+        inline.textContent = old.textContent.replace(/^((?:const|let)\s+)([A-Za-z_$][\w$]*\s*=)/gm, 'var $2');
         old.parentNode.replaceChild(inline, old);
       }
     }
@@ -752,6 +752,7 @@ function adminer_object()
       close();
     }
     function appendOption(option) {
+      if (options.skipEmpty && option.value === '') return;
       var item = document.createElement('button');
       item.type = 'button';
       item.className = 'r3-select-option';
@@ -835,7 +836,11 @@ function adminer_object()
     if (!select) return;
     var label = select.closest('label');
     if (label) label.classList.add('r3-native-select');
-    dbForm.appendChild(r3CreateSelect(select, { className: 'r3-db-select', label: 'Database', placeholder: 'Select database' }));
+    var prefix = document.createElement('span');
+    prefix.className = 'r3-db-label';
+    prefix.textContent = 'Database:';
+    dbForm.appendChild(prefix);
+    dbForm.appendChild(r3CreateSelect(select, { className: 'r3-db-select', label: 'Database', placeholder: 'Select database', skipEmpty: true }));
   }
 
   function r3BuildSidebar(foot, content, actions, tables, logins) {
@@ -1059,6 +1064,21 @@ function adminer_object()
     if (!menu || !foot || !content || menu.dataset.r3Ready === '1') return;
     menu.dataset.r3Ready = '1';
     var h1 = menu.querySelector('h1');
+    if (h1) {
+      var logoLink = h1.querySelector('#h1');
+      if (logoLink) {
+        logoLink.removeAttribute('href');
+        logoLink.removeAttribute('target');
+        logoLink.removeAttribute('rel');
+        logoLink.setAttribute('role', 'img');
+      }
+      var versionLink = h1.querySelector('#version');
+      if (versionLink) {
+        versionLink.removeAttribute('href');
+        versionLink.removeAttribute('target');
+        versionLink.removeAttribute('rel');
+      }
+    }
     var dbForm = null;
     var langForm = null;
     var actions = menu.querySelector('p.links');
@@ -1335,20 +1355,80 @@ function adminer_object()
   }
 
   function r3EnhanceDataGrid() {
+    var content = document.getElementById('content');
+    if (!content || content.dataset.r3DataWorkspace === '1') return;
+    var filterForm = null;
+    var resultForm = null;
+    var queryLine = null;
+    var children = Array.prototype.slice.call(content.children);
+    for (var i = 0; i < children.length; i++) {
+      var node = children[i];
+      if (node.tagName === 'FORM' && node.id === 'form') filterForm = node;
+      else if (node.tagName === 'P' && node.querySelector(':scope > code.sql')) queryLine = node;
+      else if (node.tagName === 'FORM' && (node.getAttribute('method') || '').toLowerCase() === 'post' &&
+        (node.querySelector('#table') || node.querySelector('.footer') || node.querySelector('.message'))) {
+        resultForm = node;
+      }
+    }
+    if (!filterForm || !resultForm) return;
+    content.dataset.r3DataWorkspace = '1';
+
+    var workspace = document.createElement('div');
+    workspace.className = 'r3-data-workspace';
+    content.insertBefore(workspace, filterForm);
+    filterForm.classList.add('r3-filter-form');
+    workspace.appendChild(filterForm);
+    if (queryLine) {
+      queryLine.classList.add('r3-query-line');
+      workspace.appendChild(queryLine);
+    }
+    resultForm.classList.add('r3-result-form');
+    workspace.appendChild(resultForm);
+
+    var paragraphs = resultForm.querySelectorAll('p');
+    for (var p = 0; p < paragraphs.length; p++) {
+      if (paragraphs[p].querySelector('a[href="#import"]')) {
+        paragraphs[p].parentNode.removeChild(paragraphs[p]);
+      }
+    }
+    var footer = resultForm.querySelector('.footer');
+    if (footer) {
+      var fieldsets = Array.prototype.slice.call(footer.querySelectorAll('fieldset'));
+      var kept = 0;
+      for (var f = 0; f < fieldsets.length; f++) {
+        if (fieldsets[f].querySelector('input[name="edit"], input[name="clone"], input[name="delete"]')) {
+          kept++;
+        } else {
+          fieldsets[f].parentNode.removeChild(fieldsets[f]);
+        }
+      }
+      if (kept) footer.classList.add('r3-result-footer');
+      else footer.parentNode.removeChild(footer);
+    }
+
     var table = document.getElementById('table');
-    if (!table || table.dataset.r3Grid === '1') return;
-    if (!table.querySelector('tbody td[id^="val["]')) return;
-    table.dataset.r3Grid = '1';
+    if (!table || !table.querySelector('tbody td[id^="val["]')) {
+      var message = resultForm.querySelector('.message');
+      if (message) {
+        message.classList.add('r3-data-empty');
+        if (/^No rows\.?$/i.test(message.textContent.trim())) message.textContent = 'No rows in this table.';
+      }
+      return;
+    }
+
     table.classList.add('r3-data-grid');
     var wrap = table.closest('.scrollable');
     if (wrap) wrap.classList.add('r3-data-grid-wrap');
-    var rows = table.querySelectorAll('tbody tr');
-    for (var i = 0; i < rows.length; i++) {
-      var edit = rows[i].querySelector('a.edit');
+    var rows = Array.prototype.slice.call(table.querySelectorAll('tbody tr'));
+    for (var r = 0; r < rows.length; r++) {
+      var row = rows[r];
+      var firstCell = row.querySelector('td:first-child');
+      if (firstCell) firstCell.dataset.r3Row = String(r + 1);
+      var edit = row.querySelector('a.edit');
       var href = edit ? edit.getAttribute('href') : '';
-      var cells = rows[i].children;
-      for (var j = 0; j < cells.length; j++) {
-        var cell = cells[j];
+      var cells = row.children;
+      for (var c = 0; c < cells.length; c++) {
+        var cell = cells[c];
         if (cell.tagName !== 'TD') continue;
         if (!cell.id || cell.id.indexOf('val[') !== 0) continue;
         cell.classList.add('r3-data-cell');
@@ -1378,6 +1458,80 @@ function adminer_object()
         r3SoftNavigate(new URL(href, location.href).href, { push: true, scroll: 0 });
       }
     });
+
+    var pageSize = 25;
+    var currentPage = 0;
+    var pagination = document.createElement('div');
+    pagination.className = 'r3-data-pagination';
+    var info = document.createElement('span');
+    info.className = 'r3-pagination-info';
+    var controls = document.createElement('div');
+    controls.className = 'r3-pagination-controls';
+    var sizeLabel = document.createElement('label');
+    sizeLabel.className = 'r3-page-size';
+    sizeLabel.appendChild(document.createTextNode('Rows per page'));
+    var sizeSelect = document.createElement('select');
+    sizeSelect.setAttribute('aria-label', 'Rows per page');
+    [25, 50, 100].forEach(function (size) {
+      var option = document.createElement('option');
+      option.value = String(size);
+      option.textContent = String(size);
+      sizeSelect.appendChild(option);
+    });
+    sizeLabel.appendChild(sizeSelect);
+    var prev = document.createElement('button');
+    prev.type = 'button';
+    prev.className = 'r3-page-button';
+    prev.textContent = 'Previous';
+    var pageStatus = document.createElement('span');
+    pageStatus.className = 'r3-page-status';
+    var next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'r3-page-button';
+    next.textContent = 'Next';
+    controls.appendChild(sizeLabel);
+    controls.appendChild(prev);
+    controls.appendChild(pageStatus);
+    controls.appendChild(next);
+    pagination.appendChild(info);
+    pagination.appendChild(controls);
+    workspace.appendChild(pagination);
+
+    function renderPage() {
+      var total = rows.length;
+      var pages = Math.max(1, Math.ceil(total / pageSize));
+      if (currentPage >= pages) currentPage = pages - 1;
+      if (currentPage < 0) currentPage = 0;
+      var start = currentPage * pageSize;
+      var end = Math.min(total, start + pageSize);
+      for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+        rows[rowIndex].hidden = rowIndex < start || rowIndex >= end;
+      }
+      info.textContent = total === 0 ? 'No rows' : 'Showing ' + (start + 1) + '\u2013' + end + ' of ' + total + ' rows';
+      pageStatus.textContent = 'Page ' + (currentPage + 1) + ' of ' + pages;
+      prev.disabled = currentPage === 0;
+      next.disabled = currentPage >= pages - 1;
+    }
+    sizeSelect.value = String(pageSize);
+    sizeSelect.addEventListener('change', function () {
+      pageSize = Number(sizeSelect.value) || 25;
+      currentPage = 0;
+      renderPage();
+    });
+    prev.addEventListener('click', function () {
+      if (currentPage > 0) {
+        currentPage--;
+        renderPage();
+      }
+    });
+    next.addEventListener('click', function () {
+      var pages = Math.max(1, Math.ceil(rows.length / pageSize));
+      if (currentPage < pages - 1) {
+        currentPage++;
+        renderPage();
+      }
+    });
+    renderPage();
   }
 
   function r3InitCreateTable() {

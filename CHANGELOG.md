@@ -3,6 +3,23 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.24 — 2026-12-25
+
+### Fixed
+
+- Adminer data pages now render as one cohesive explorer card instead of
+  separate filter/query/result cards: compact filter toolbar, SQL query bar,
+  grid, compact bulk-action footer and a pagination bar (rows per page
+  25/50/100, Previous/Next, row range/page status). Inline Import toggle was
+  removed from the data page (Import stays in the sidebar `…` menu); empty
+  result pages show a clean card empty state.
+- Removed the external adminer.org link from the Adminer logo; added a visible
+  `Database:` label beside the custom header database dropdown and removed the
+  empty database option from that menu.
+- Soft-navigation inline script re-execution now rewrites top-level
+  `const`/`let` declarations to `var`, preventing repeated-page
+  `SyntaxError: redeclaration of const offlineMessage / indexColumns` errors.
+
 ## v0.9.23 — 2026-12-25
 
 ### Changed

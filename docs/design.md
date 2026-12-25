@@ -998,8 +998,11 @@ aligned, and a left sidebar with a table search field containing refresh and a
 `…` actions menu (New table/New query/Import/Export) plus a bordered collapsible
 table list; table pages get a clean Data/Structure workspace toolbar and structure
 section tabs (Columns/Indexes/Foreign keys/Checks/Triggers) with counts/empty
-states; data pages get a clickable modern grid with row numbers/sticky headers;
-existing native selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are
+states; data pages become a single paginated explorer card (filters, query bar,
+clickable grid with row numbers/sticky headers, page size/prev/next pagination)
+with inline Import removed; header `Database:` label sits by the dropdown with
+no adminer.org logo link; existing native selects/change handlers and Adminer
+links remain authoritative. Inline SVG mask icons are
 self-hosted and no external assets/new DB access are added; the wrapper also
 adds the create-table default-engine/validation script and a small
 same-origin History/fetch soft-navigation layer for Adminer GET links (DOM

@@ -891,9 +891,16 @@ pages now get a structured workspace: a table title with a `Table data` /
 `Add row` actions, and on the structure page tabbed section panels for Columns,
 Indexes, Foreign keys, Checks and Triggers with counts, friendly empty states
 and renamed actions (Manage indexes, Add foreign key, Add check, Add trigger).
-Data pages are enhanced into a modern grid with row numbers, sticky column
-headers, alternating row shading and clickable cells that open the existing
-Adminer edit page. Database and language pickers are custom dropdowns backed by
+Data pages are a single paginated explorer card: compact filter toolbar, SQL
+query bar, full-width grid with row numbers, sticky column headers, zebra rows
+and clickable cells that open the existing Adminer edit page, page size
+selector (25/50/100), Previous/Next and row-range status; bulk footer actions
+are compacted and the inline Import control is removed (Import remains in the
+sidebar `…` menu). The Adminer logo no longer links to adminer.org; the header
+shows `Database:` beside the database dropdown and the empty database option is
+hidden. Soft-navigation body scripts rewrite top-level `const`/`let`
+declarations to `var` so repeated inline Adminer scripts do not throw
+redeclaration errors. Database and language pickers are custom dropdowns backed by
 Adminer's existing native selects and change handlers; existing Adminer
 links/forms and permission blocks remain unchanged. Navigation between Adminer GET pages is progressively enhanced with fetch +
 DOMParser + History API: same-origin Adminer links prefetch on hover/focus,

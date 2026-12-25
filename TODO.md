@@ -559,3 +559,15 @@ each item is a concrete change, not a framework.
       `r3panel update 0.9.23` on `botsaz-pizza` (job 23 completed, backup
       `/var/backups/r3panel/updates/20261225T084825Z-0.9.22-to-0.9.23`).
       Verified health, config/PIDs unchanged, ACME active and served markers.
+
+
+## Done — v0.9.24 Adminer data explorer card and script fixes
+
+- [x] Merged data page filter/query/grid/footer/pagination into a single card;
+      removed inline Import button; pagination with page sizes/prev/next/info;
+      clean empty state.
+- [x] Removed adminer.org logo link; added Database: label beside db dropdown;
+      hid empty database option.
+- [x] Rewrote top-level const/let to var when re-executing body scripts under
+      soft navigation to prevent redeclaration errors.
+- [x] Docs/parity/integration/version updated to 0.9.24.
