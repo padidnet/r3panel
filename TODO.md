@@ -663,3 +663,16 @@ each item is a concrete change, not a framework.
       Verified health, config/PIDs unchanged, ACME active, updater installed
       wrapper `196d7390…` / JS `a00169a1…` / CSS `b9ca3662…`, served hashes
       match and shared panel component markers are present.
+
+
+## Done — v0.9.30 Extract public generic adminer-r3panel-theme
+
+- [x] Created public `padidnet/adminer-r3panel-theme` (all commits by
+      padidadmin) with generic SolidJS theme source, local primitives, neutral
+      tokens/brand config, root built adminer.js/css and CI verification.
+- [x] r3panel pins theme commit `b33197db...` and SHA-256s in install.sh;
+      install/update download raw files server-side, verify SHA, install
+      root-owned; updater downloads/verifies before stopping services.
+- [x] r3panel wrapper passes r3panel brand + light/dark tokens via
+      `window.AdminerThemeConfig`; wrapper/updater docs/parity/integration
+      updated; embedded theme source/assets removed from r3panel.

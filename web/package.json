@@ -1,17 +1,15 @@
 {
   "name": "r3panel-web",
   "private": true,
-  "version": "0.9.29",
+  "version": "0.9.30",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run build:panel && npm run build:adminer",
+    "build": "vite build",
     "typecheck": "tsc --noEmit",
     "parity": "node scripts/parity.mjs",
     "check": "npm run parity && npm run typecheck && npm run build",
-    "update:api": "cargo run --manifest-path ../Cargo.toml --quiet --bin r3panel -- openapi > openapi.json && openapi-typescript openapi.json -o src/lib/api-types.d.ts",
-    "build:panel": "vite build",
-    "build:adminer": "vite build --config adminer.vite.config.ts"
+    "update:api": "cargo run --manifest-path ../Cargo.toml --quiet --bin r3panel -- openapi > openapi.json && openapi-typescript openapi.json -o src/lib/api-types.d.ts"
   },
   "dependencies": {
     "@solidjs/router": "^0.15.4",

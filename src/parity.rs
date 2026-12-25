@@ -1220,11 +1220,14 @@ fn web_build_is_wired_into_the_static_installer() {
         "root /var/lib/r3panel-acme-www;",
         "r3panel-acme-deploy",
         "$SCRIPT_DIR/adminer-wrapper.php",
-        "$SCRIPT_DIR/adminer.js",
-        "$SCRIPT_DIR/adminer.css",
         "/usr/share/r3panel/index.php",
         "/usr/share/r3panel/adminer.js",
         "/usr/share/r3panel/adminer.css",
+        "ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme",
+        "ADMINER_THEME_COMMIT=",
+        "ADMINER_THEME_JS_SHA=",
+        "ADMINER_THEME_CSS_SHA=",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
     ] {
         assert!(
             install.contains(needle),
@@ -1235,110 +1238,80 @@ fn web_build_is_wired_into_the_static_installer() {
 
 #[test]
 fn adminer_theme_is_self_hosted_and_wired() {
-    let css = include_str!("../scripts/adminer.css");
-    let js = include_str!("../scripts/adminer.js");
-    assert!(css.contains("r3panel-theme-adminer"));
-    assert!(
-        css.contains("@media (prefers-color-scheme: dark)"),
-        "Adminer theme must follow the OS light/dark palette"
-    );
-    assert!(
-        !css.contains("@import"),
-        "Adminer theme must not import stylesheets"
-    );
-    assert!(
-        !css.contains("url(http") && !css.contains("url(//"),
-        "Adminer theme must not load remote assets"
-    );
-    for selector in [
-        "input[name=\"db[]\"]",
-        "a[href*=\"privileges=\"]",
-        ".scrollable thead",
-        "thead th a",
-        "filter: none",
-        ".r3-create-hint",
-        ".r3-create-error",
-        "r3-icon-table",
-        "mask-image: var(--r3-icon",
-        "#r3-adminer-root",
-        ".r3-adminer-header",
-        ".r3-sidebar",
-        ".r3-dropdown-menu",
-        ".r3-new-menu",
-        ".r3-new-ellipsis",
-        ".user-menu-panel",
-        ".r3-table-link",
-        ".r3-table-edit",
-        ".header-brand",
-        ".user-menu-trigger",
-        ".btn",
-        ".badge",
-        ".tab-bar",
-        ".tab-badge",
-        "html.r3-navigating body::before",
-        "#table.r3-data-grid",
-        "td.r3-data-cell",
-        ".r3-section-tabs-host",
-        ".r3-structure-grid",
-        ".r3-data-workspace",
-        ".r3-data-pagination",
-        ".r3-page-numbers",
-        ".r3-add-row-button",
-        ".r3-breadcrumb-add-row",
-        ".r3-db-label",
-        "--r3-surface: var(--surface)",
-    ] {
-        assert!(
-            css.contains(selector),
-            "Adminer theme marker missing: {selector}"
-        );
-    }
-    for marker in [
-        "r3-adminer-header",
-        "r3-sidebar",
-        "r3-dropdown-menu",
-        "r3-new-ellipsis",
-        "user-menu-panel",
-        "r3-data-workspace",
-        "r3-breadcrumb-add-row",
-        "r3-table-edit",
-        "user-menu-trigger",
-        "brand-mark",
-        "btn-content",
-        "tab-bar",
-        "tab-badge",
-        "r3-create-hint",
-        "r3-create-error",
-        "r3-pagination-info",
-        "r3-section-tabs-host",
-        "r3-data-pagination",
-        "data-r3-edit-href",
-        "softNavigate",
-    ] {
-        assert!(
-            js.contains(marker),
-            "Adminer shell bundle marker missing: {marker}"
-        );
-    }
+    let install = include_str!("../scripts/install.sh");
+    let update = include_str!("../scripts/update.sh");
+    let wrapper = include_str!("../scripts/adminer-wrapper.php");
     let release = include_str!("../.github/workflows/release.yml");
-    for marker in [
-        "scripts/adminer.css",
-        "scripts/adminer.js",
-        "scripts/adminer-wrapper.php",
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        !root.join("scripts/adminer.js").exists()
+            && !root.join("scripts/adminer.css").exists()
+            && !root.join("web/src/adminer").exists()
+            && !root.join("web/adminer.vite.config.ts").exists(),
+        "r3panel must consume the isolated external theme, not embed its source/build"
+    );
+    for needle in [
+        "ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme",
+        "ADMINER_THEME_COMMIT=b33197db6755e9566e00d9d00a2ab6ced7f494c7",
+        "ADMINER_THEME_JS_SHA=a849394dc88a80e9b7213d06e4e7b203c1800d7e92787f8d3d6986618704dbe6",
+        "ADMINER_THEME_CSS_SHA=5ddf0f8a97df1ccef2d9f1a864dae868471a37fbd31ad5c2aba16ee80fccb3bb",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
+        "download \"$ADMINER_THEME_BASE_URL/adminer.js\"",
+        "download \"$ADMINER_THEME_BASE_URL/adminer.css\"",
+        "verify_sha \"$ADMINER_THEME_JS_SHA\"",
+        "verify_sha \"$ADMINER_THEME_CSS_SHA\"",
     ] {
         assert!(
-            release.contains(marker),
-            "release packages must include {marker}"
+            install.contains(needle),
+            "Adminer theme installer pin/download marker missing: {needle}"
         );
     }
+    for needle in [
+        "prepare_adminer_theme",
+        "prepare_adminer_theme",
+        "ADMINER_THEME_REPO=$(sed -n 's/^ADMINER_THEME_REPO=//p'",
+        "ADMINER_THEME_COMMIT=$(sed -n 's/^ADMINER_THEME_COMMIT=//p'",
+        "ADMINER_THEME_JS_SHA=$(sed -n 's/^ADMINER_THEME_JS_SHA=//p'",
+        "ADMINER_THEME_CSS_SHA=$(sed -n 's/^ADMINER_THEME_CSS_SHA=//p'",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
+        "Adminer theme JS SHA-256 mismatch",
+        "Adminer theme CSS SHA-256 mismatch",
+    ] {
+        assert!(
+            update.contains(needle),
+            "Adminer theme updater pin/download/verify marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "r3panel_adminer_theme_config",
+        "'title' => 'r3panel'",
+        "'subtitle' => 'Adminer'",
+        "'tokens' => [",
+        "'darkTokens' => [",
+        "'bg' => '#f1f4f3'",
+        "'surface' => '#ffffff'",
+        "'primary' => '#617270'",
+        "'bg' => '#121817'",
+        "'primary' => '#7e9b95'",
+        "window.AdminerThemeConfig",
+        "adminer.js?v=",
+        "application/javascript",
+        "script_src",
+    ] {
+        assert!(
+            wrapper.contains(needle),
+            "r3panel Adminer theme integration marker missing: {needle}"
+        );
+    }
+    assert!(release.contains("scripts/adminer-wrapper.php"));
+    assert!(!release.contains("scripts/adminer.js"));
+    assert!(!release.contains("scripts/adminer.css"));
 }
 
 #[test]
 fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
     let wrapper = include_str!("../scripts/adminer-wrapper.php");
     let install = include_str!("../scripts/install.sh");
-    let update = include_str!("../scripts/update.sh");
-    let js = include_str!("../scripts/adminer.js");
     for needle in [
         "r3panel: this Adminer action is disabled",
         "['privileges', 'processlist', 'variables', 'status', 'user']",
@@ -1360,29 +1333,15 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         );
     }
     assert!(
-        !wrapper.contains("r3EnhanceDataGrid") && !wrapper.contains("softNavigate"),
-        "Adminer wrapper must stay thin; theme JS belongs in adminer.js"
+        !wrapper.contains("prepareModel")
+            && !wrapper.contains("softNavigate")
+            && !wrapper.contains("at-adminer"),
+        "Adminer wrapper must stay thin; theme JS belongs in the external bundle"
     );
     assert!(
-        wrapper.len() < 8 * 1024,
-        "Adminer wrapper unexpectedly contains embedded enhancement JavaScript"
+        wrapper.len() < 16 * 1024,
+        "Adminer wrapper unexpectedly contains embedded theme JavaScript"
     );
-    for needle in [
-        "InnoDB (MySQL default)",
-        "Add at least one column name before saving the table.",
-        "r3-create-hint",
-        "r3-create-error",
-        "r3-data-workspace",
-        "r3-pagination-info",
-        "r3-breadcrumb-add-row",
-        "r3-table-edit",
-        "data-r3-edit-href",
-    ] {
-        assert!(
-            js.contains(needle),
-            "Adminer shell bundle marker missing: {needle}"
-        );
-    }
     for needle in [
         "adminer-wrapper.php",
         "adminer.js",
@@ -1394,20 +1353,6 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         assert!(
             install.contains(needle),
             "Adminer installer marker missing: {needle}"
-        );
-    }
-    for needle in [
-        "ADMINER_WRAPPER_PATH=$WEB_ROOT/index.php",
-        "ADMINER_JS_PATH=$WEB_ROOT/adminer.js",
-        "ADMINER_CSS_PATH=$WEB_ROOT/adminer.css",
-        "scripts/adminer-wrapper.php",
-        "scripts/adminer.js",
-        "scripts/adminer.css",
-        "restore_adminer_assets",
-    ] {
-        assert!(
-            update.contains(needle),
-            "Adminer updater marker missing: {needle}"
         );
     }
 }
@@ -1514,8 +1459,6 @@ fn release_workflow_signs_release_checksums_with_pinned_key() {
         "scripts/update.sh",
         "scripts/acme-deploy.sh",
         "scripts/adminer-wrapper.php",
-        "scripts/adminer.js",
-        "scripts/adminer.css",
         "scripts/release-key.pub.pem",
         "SHA256SUMS.sig",
         "secrets.R3PANEL_RELEASE_SIGNING_KEY",

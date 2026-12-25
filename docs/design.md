@@ -984,37 +984,29 @@ The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
 third-party code, so it is not tracked in this repository. `scripts/install.sh`
 installs the thin root-owned `scripts/adminer-wrapper.php` and downloads the
 pinned upstream release URL, verifies its SHA-256, and installs it root-owned
-`/usr/share/r3panel/adminer.php`. The theme is a typed SolidJS shell built by
-`web/adminer.vite.config.ts` from `web/src/adminer/` into root-owned
-`scripts/adminer.js` + `scripts/adminer.css` (using the shared
-`web/src/tokens.css` design tokens, unminified for auditability), installed
-beside `adminer.php`. `adminer.css` is auto-detected by stock Adminer and
-served by the panel-auth-gated static adminer CSS location; the thin wrapper
-emits the nonce-protected external `adminer.js` tag without embedding theme
-code and streams that root-owned bundle through the existing auth-gated Adminer
-PHP route, so routine updates do not need to touch nginx config. The Solid shell mounts panel-owned header/sidebar/
-breadcrumb/content chrome and portals native Adminer forms, tables, structure
-panels and hidden controls into stable slots, keeping stock Adminer
-authentication, CSRF, POSTs and inline scripts untouched. It reuses the panel's
-presentational Solid components and styles (`Logo`, `Avatar`, `Button`,
-`Badge`, `TabBar`, branding, shared tokens and CSS primitives) while leaving
-router/session-bound panel components out of the Adminer bundle. It owns custom
-database/language dropdowns, table search/actions/pencil edit-table buttons,
-structure section tabs, the Excel-like data explorer (native table grid,
-Solid pagination, clickable cells, no duplicate toolbar/search/filter form),
-and soft GET navigation (fetch/DOMParser/History, nonce-bound body-script
-re-execution, prefetch); the typed adapter in `web/src/adminer/adapter.ts`
-keeps native nodes alive and removes only redundant chrome. Create-table
-defaults/validation run from the bundle. Existing native Adminer links/forms
-and permission blocks stay authoritative, and the wrapper's existing
-`InnoDB`/`limit=100` defaults plus `403` permission blocks remain server-side.
-Routine signed updates now atomically replace the wrapper, `adminer.js` and
-`adminer.css` with backup/rollback alongside the binaries and WebUI. Rejected:
-vendoring a large minified upstream file in the audit surface (first tried in
-rc.46), running Adminer via a second web runtime such as FrankenPHP (duplicates
-TLS/PHP and breaks per-user uid/unix_socket authentication), downloading
-third-party Adminer themes, and reimplementing Adminer's database backend/forms
-as a separate app.
+`/usr/share/r3panel/adminer.php`. The visual theme is isolated in the public
+generic SolidJS repo `padidnet/adminer-r3panel-theme`, which builds and commits
+`adminer.js` + `adminer.css` at its root on every commit (CI verifies they match
+source; neutral defaults/branding and CSS token overrides via
+`window.AdminerThemeConfig`). r3panel pins an immutable theme commit SHA plus
+both SHA-256 hashes in `scripts/install.sh`; install and the signed updater
+download those raw files server-side, verify them, and install them root-owned
+beside `adminer.php`. `adminer.css` is auto-detected by stock Adminer and served
+through the auth-gated static CSS route; the wrapper streams `adminer.js`
+through the existing auth-gated Adminer PHP route (no nginx config change
+needed), emits the nonce-protected script tag, and supplies r3panel brand/token
+config. The wrapper keeps r3panel-specific auth handoff, `InnoDB`/`limit=100`
+defaults and `403` permission blocks, with no embedded theme code. The generic
+Solid shell portals native Adminer forms/tables into stable chrome slots,
+leaving auth/CSRF/forms/inline scripts authoritative, and provides dropdowns,
+table explorer/pagination, structure tabs, create-table validation and soft GET
+navigation. Routine signed updates read the pinned theme commit/hashes from the
+package, pre-download/verify the theme before service stop, and atomically
+replace wrapper/JS/CSS with backup/rollback. Rejected: embedding theme source or
+build artifacts in r3panel, fetching moving `main` raw files at install time
+(no reproducibility/audit), vendoring a large minified upstream file, running
+Adminer via a second web runtime, downloading third-party themes, and
+reimplementing Adminer's database backend/forms as a separate app.
 
 Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),

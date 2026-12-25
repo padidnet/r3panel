@@ -3,6 +3,27 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.30 — 2026-12-25
+
+### Changed
+
+- Moved the Adminer theme out of r3panel into the isolated public SolidJS
+  repository `padidnet/adminer-r3panel-theme`, with neutral branding/token
+  defaults, local UI primitives, generic soft-navigation/adapter logic and CI
+  that rebuilds and verifies root `adminer.js` + `adminer.css` on every commit.
+  r3panel no longer embeds theme source, build config or generated theme files.
+- r3panel now pins the theme to an immutable commit SHA plus SHA-256 hashes of
+  `adminer.js`/`adminer.css` in `scripts/install.sh`; install downloads and
+  verifies both files server-side, then installs them root-owned. The signed
+  updater reads the pins from the staged package, downloads/verifies the theme
+  before stopping services, and installs wrapper/JS/CSS atomically with backup
+  and rollback.
+- The r3panel wrapper supplies r3panel branding (title/subtitle/default logo)
+  and panel palette light/dark tokens through `window.AdminerThemeConfig`;
+  the theme stays generic and can be used with its neutral defaults elsewhere.
+- Removed the r3panel theme Vite build/target, root theme assets and the panel
+  TabBar badge extension.
+
 ## v0.9.29 — 2026-12-25
 
 ### Changed

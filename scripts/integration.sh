@@ -12,12 +12,13 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 if [ ! -f "$REPO/web/dist/index.html" ] || \
-    [ ! -f "$REPO/scripts/adminer.js" ] || \
-    [ ! -f "$REPO/scripts/adminer.css" ] || \
     [ ! -f "$REPO/scripts/adminer-wrapper.php" ]; then
-    echo "integration.sh requires built WebUI/Adminer assets; run: (cd web && npm ci && npm run check)" >&2
+    echo "integration.sh requires built WebUI assets; run: (cd web && npm ci && npm run check)" >&2
     exit 1
 fi
+THEME_JS_SHA=$(sed -n 's/^ADMINER_THEME_JS_SHA=//p' "$REPO/scripts/install.sh" | head -n 1)
+THEME_CSS_SHA=$(sed -n 's/^ADMINER_THEME_CSS_SHA=//p' "$REPO/scripts/install.sh" | head -n 1)
+test -n "$THEME_JS_SHA" && test -n "$THEME_CSS_SHA"
 CONFIG=/etc/r3panel/r3panel.conf
 PANEL_HOST=panel.test
 SITE_HOST=shop.test
@@ -72,10 +73,10 @@ test -x /usr/bin/dufs
 test -f /usr/share/r3panel/index.php
 test -f /usr/share/r3panel/adminer.php
 test -f /usr/share/r3panel/adminer.css
-cmp -s "$REPO/scripts/adminer.css" /usr/share/r3panel/adminer.css
+test "$(sha256sum /usr/share/r3panel/adminer.css | awk '{print $1}')" = "$THEME_CSS_SHA"
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.css)" = "root:root 644"
 test -f /usr/share/r3panel/adminer.js
-cmp -s "$REPO/scripts/adminer.js" /usr/share/r3panel/adminer.js
+test "$(sha256sum /usr/share/r3panel/adminer.js | awk '{print $1}')" = "$THEME_JS_SHA"
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.js)" = "root:root 644"
 cmp -s "$REPO/scripts/adminer-wrapper.php" /usr/share/r3panel/index.php
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/index.php)" = "root:root 644"
@@ -348,30 +349,32 @@ grep -q "r3panel_adminer_autologin" /tmp/adminer.html
 grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
+grep -q "AdminerThemeConfig" /tmp/adminer.html
+grep -q '"title":"r3panel"' /tmp/adminer.html
 grep -q "adminer.js?v=" /tmp/adminer.html
 grep -q "href='adminer.css?v=" /tmp/adminer.html
 grep -q "file=dark.css" /tmp/adminer.html
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
-cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
+test "$(sha256sum /tmp/adminer-theme.css | awk '{print $1}')" = "$THEME_CSS_SHA"
 curl -sS -D /tmp/adminer-js.headers -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.js" -o /tmp/adminer-theme.js -w 'adminer theme js %{http_code}\n'
-cmp -s "$REPO/scripts/adminer.js" /tmp/adminer-theme.js
+test "$(sha256sum /tmp/adminer-theme.js | awk '{print $1}')" = "$THEME_JS_SHA"
 grep -qi '^content-type: application/javascript' /tmp/adminer-js.headers
 grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
 grep -Fq 'input[name="db[]"]' /tmp/adminer-theme.css
 grep -Fq 'a[href*="privileges="]' /tmp/adminer-theme.css
 grep -Fq '.scrollable thead' /tmp/adminer-theme.css
 grep -Fq 'filter: none' /tmp/adminer-theme.css
-grep -Fq '.r3-create-hint' /tmp/adminer-theme.css
-grep -Fq '.r3-create-error' /tmp/adminer-theme.css
-grep -Fq '#r3-adminer-root' /tmp/adminer-theme.css
-grep -Fq -- '--r3-surface: var(--surface)' /tmp/adminer-theme.css
+grep -Fq '.at-create-hint' /tmp/adminer-theme.css
+grep -Fq '.at-create-error' /tmp/adminer-theme.css
+grep -Fq '#at-adminer-root' /tmp/adminer-theme.css
+grep -Fq -- '--at-surface: var(--surface)' /tmp/adminer-theme.css
 ! grep -Fq 'input[type="submit"][name="drop"]' /tmp/adminer-theme.css
 ! grep -Fq 'Databases are managed from the r3panel panel' /tmp/adminer-theme.css
-for marker in r3-adminer-header r3-sidebar r3-dropdown-menu r3-new-ellipsis \
-    user-menu-trigger r3-data-workspace r3-breadcrumb-add-row r3-table-edit \
-    r3-create-hint r3-create-error r3-pagination-info tab-bar r3-section-tabs; do
+for marker in at-adminer-header at-sidebar at-dropdown-menu at-new-ellipsis \
+    user-menu-trigger at-data-workspace at-breadcrumb-add-row at-table-edit \
+    at-create-hint at-create-error at-pagination-info tab-bar at-section-tabs; do
     grep -Fq "$marker" /tmp/adminer-theme.js
 done
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
@@ -418,7 +421,7 @@ done
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&db=shop_shopdb&create=" \
     -o /tmp/adminer-create.html
-grep -q 'r3-create-hint' /tmp/adminer-theme.js
+grep -q 'at-create-hint' /tmp/adminer-theme.js
 grep -q 'InnoDB (MySQL default)' /tmp/adminer-theme.js
 grep -q 'Add at least one column name before saving the table.' /tmp/adminer-theme.js
 
@@ -833,8 +836,7 @@ FAKEHELPER
     cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
     cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
         "$REPO/scripts/uninstall.sh" "$REPO/scripts/acme-deploy.sh" \
-        "$REPO/scripts/adminer-wrapper.php" "$REPO/scripts/adminer.js" \
-        "$REPO/scripts/adminer.css" "$REPO/scripts/release-key.pub.pem" \
+        "$REPO/scripts/adminer-wrapper.php" "$REPO/scripts/release-key.pub.pem" \
         "$build_dir/$UPDATE_TOP/scripts/"
     (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
     (cd "$build_dir" && sha256sum "$UPDATE_PKG_NAME" > SHA256SUMS)
@@ -971,8 +973,8 @@ test -f "$UPDATE_SUCCESS_BACKUP/state/state.db"
 grep -q '^file|/usr/local/sbin/r3panel-update$' /etc/r3panel/install-manifest
 grep -q '^data_dir|/var/backups/r3panel$' /etc/r3panel/install-manifest
 cmp -s "$REPO/scripts/adminer-wrapper.php" /usr/share/r3panel/index.php
-cmp -s "$REPO/scripts/adminer.js" /usr/share/r3panel/adminer.js
-cmp -s "$REPO/scripts/adminer.css" /usr/share/r3panel/adminer.css
+test "$(sha256sum /usr/share/r3panel/adminer.js | awk '{print $1}')" = "$THEME_JS_SHA"
+test "$(sha256sum /usr/share/r3panel/adminer.css | awk '{print $1}')" = "$THEME_CSS_SHA"
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.js)" = "root:root 644"
 grep -q '^file|/usr/share/r3panel/adminer.js$' /etc/r3panel/install-manifest
 grep -q '^file|/usr/share/r3panel/adminer.css$' /etc/r3panel/install-manifest

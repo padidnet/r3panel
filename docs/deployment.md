@@ -32,9 +32,10 @@ The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
 `/usr/share/r3panel/adminer.js`, `/usr/share/r3panel/adminer.css`);
 the static WebUI is installed from `--web-dir`, a local `web/dist` build, or the
 packaged `web/` directory to `/usr/share/r3panel/web`. The upstream Adminer and
-Dufs files are not vendored in this repository; the WebUI and the Adminer theme
-(`scripts/adminer.js` + `scripts/adminer.css`) are built from `web/` source in
-CI and committed as generated static assets.
+Dufs files are not vendored in this repository. The Adminer theme is an
+isolated public SolidJS project, `padidnet/adminer-r3panel-theme`; its built
+`adminer.js` + `adminer.css` are downloaded server-side from an immutable commit
+raw URL and verified by pinned SHA-256 before root-owned installation.
 
 Options:
 
@@ -872,44 +873,41 @@ user sees all databases granted to their account; open
 `https://panel.example.com/adminer/<username>/` or add `?db=<name>` to select one.
 Never include the Adminer route in a hosted site block.
 
-The installer places the self-hosted `r3panel-theme-adminer` stylesheet and
-SolidJS shell bundle at root-owned `0644` `/usr/share/r3panel/adminer.css`
-and `/usr/share/r3panel/adminer.js`, built from `web/src/adminer/` plus the
-shared `web/src/tokens.css` palette by `npm run build` in `web/`
-(`adminer.vite.config.ts`, unminified for auditability). Adminer auto-detects
-`adminer.css` beside stock `adminer.php`; nginx serves the stylesheet through
-the auth-gated `/adminer/<username>/adminer.css` location, and the thin wrapper
+The Adminer theme lives in the isolated public repository
+`padidnet/adminer-r3panel-theme` as a generic SolidJS shell (`adminer.js` +
+`adminer.css` built by its CI and committed at the repo root on every commit,
+unminified for auditability). It has neutral branding/tokens by default and
+accepts `window.AdminerThemeConfig` (brand title/subtitle/logo plus light/dark
+CSS token overrides). r3panel pins an exact theme commit and both artifact
+SHA-256 hashes in `scripts/install.sh`; install downloads the raw files
+server-side, verifies the hashes, and installs them root-owned `0644` at
+`/usr/share/r3panel/adminer.js` and `/usr/share/r3panel/adminer.css`.
+`adminer.css` is auto-detected by stock Adminer and served through the
+auth-gated `/adminer/<username>/adminer.css` location; the thin root-owned
+`scripts/adminer-wrapper.php` installed as `/usr/share/r3panel/index.php`
 streams `adminer.js` with a JavaScript content type through the auth-gated
-Adminer PHP route (so routine updates do not require an nginx config change).
-The root-owned PHP wrapper is the standalone
-`scripts/adminer-wrapper.php` installed as `/usr/share/r3panel/index.php`; it
-stays thin and owns only authentication hand-off, `InnoDB` defaults, the
-`limit=100` explorer fetch default, server-side `403` blocks, and emitting the
-nonce-protected external `<script src='adminer.js?...' defer>` tag. It contains
-no embedded theme JavaScript.
+Adminer PHP route (so routine updates need no nginx config change), emits the
+nonce-protected external script tag, and supplies r3panel's brand/design tokens
+through `window.AdminerThemeConfig`. The wrapper also keeps authentication
+hand-off, `InnoDB` defaults, the `limit=100` explorer fetch default and the
+server-side `403` blocks, with no embedded theme JavaScript.
 
-The SolidJS shell mounts its own header/sidebar/breadcrumb/content layout and
-portals the native Adminer forms, tables, panels and hidden form controls into
-stable slots, leaving Adminer's authentication, CSRF, POSTs and inline scripts
-authoritative. It reuses the panel's presentational Solid components and styles
-(`Logo`, `Avatar`, `Button`, `Badge`, `TabBar`, branding + shared tokens/CSS
-primitives) rather than duplicating those primitives; router/session-bound
-panel components (AppHeader/AppShell/RoleLayout/pages) are intentionally not
-imported. It provides custom database/language dropdowns, sidebar table
-search/actions/pencil edit-table button, structure section tabs, the
-Excel-like data grid and pagination, and soft navigation (fetch + DOMParser +
-History API with nonce-bound body-script re-execution and prefetch); native
-forms/downloads/external/hash links retain normal browser behavior. The
-adapter removes redundant table titles/toolbars, Adminer's data filter form,
-SQL query line and inline Import, and places the `Add row` button beside the
-existing breadcrumb search field. Login pages use a dedicated centered shell.
-The wrapper theme hides panel-managed/unavailable controls and enforces `403`
-server-side for database creation/deletion and unavailable server/user actions;
-table-context actions remain allowed and MariaDB grants remain the boundary.
-Routes/forms not covered by a slot are left as native Adminer content, styled
-through the shared tokens. Routine `r3panel update` installs the root-owned
-wrapper, `adminer.js` and `adminer.css` atomically (backed up and restored on
-rollback), so theme changes no longer require manual copying.
+The Solid shell mounts header/sidebar/breadcrumb/content chrome and portals
+native Adminer forms, tables, structure panels and hidden controls into stable
+slots, keeping stock Adminer authentication, CSRF, POSTs and inline scripts
+authoritative. The generic theme bundles its own small Solid UI primitives and
+supports custom database/language dropdowns, sidebar table search/actions/pencil
+edit-table button, structure tabs, the Excel-like data grid with pagination,
+create-table defaults/validation and soft GET navigation (fetch + DOMParser +
+History API with nonce-bound body-script re-execution/prefetch). The r3panel
+wrapper removes redundant table titles/toolbars, the filter form/query line/inline
+Import and places Add row beside the existing breadcrumb search field; login
+pages use the generic login shell. Native links/forms and permission blocks
+remain authoritative; r3panel theme/config/hash changes ship through a signed
+r3panel release. Routine `r3panel update` reads the pinned theme commit/hashes
+from the staged package's `install.sh`, downloads and SHA-256-verifies the theme
+before stopping services, then atomically installs the root-owned wrapper,
+`adminer.js` and `adminer.css` with backup/rollback.
 
 ## 11. SFTP
 
