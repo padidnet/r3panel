@@ -639,3 +639,11 @@ each item is a concrete change, not a framework.
       wrapper assets; update backs up/restores atomically.
 - [x] Redesigned shell layout with shared tokens; native content portaled into
       slots; deleted accumulated theme override scripts/styles.
+- [x] CI run `51774800488` passed on main `2f4185d` (including full real
+      integration/update tests); release workflow `51775205648` published
+      signed **v0.9.28**. Installed root-owned wrapper `0644`
+      (`196d7390…`), `adminer.js` `0644` (`0f07237d…`), `adminer.css` `0644`
+      (`c1241b7a…`) then ran `r3panel update 0.9.28` on `botsaz-pizza` (job 28
+      completed, backup `/var/backups/r3panel/updates/20261225T110942Z-0.9.27-to-0.9.28`).
+      Verified health, config/PIDs unchanged, ACME active, served JS/CSS match
+      installed hashes, nonce script tag present, unauth asset requests 401.
