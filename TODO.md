@@ -537,3 +537,9 @@ each item is a concrete change, not a framework.
 - [x] Added clickable modern data grid (row numbers, sticky headers, zebra
       rows, hover, cell click/Enter opens Adminer edit page).
 - [x] Docs/parity/integration updated; version 0.9.22.
+- [x] CI run `51754479077` passed on main `bab7e1f`; release workflow
+      `51754902837` published signed **v0.9.22**. Installed root-owned wrapper
+      `0644` (`f4057fe9…`) and `adminer.css` `0644` (`05bde668…`) then ran
+      `r3panel update 0.9.22` on `botsaz-pizza` (job 22 completed, backup
+      `/var/backups/r3panel/updates/20261225T082752Z-0.9.21-to-0.9.22`).
+      Verified health, config/PIDs unchanged, ACME active and served markers.
