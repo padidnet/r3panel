@@ -1000,11 +1000,12 @@ table list whose table rows expose the table-name data link and a pencil
 edit-table button (replacing the structure button); table pages drop the
 redundant page title and Data/Structure toolbar, with structure pages showing
 section tabs (Columns/Indexes/Foreign keys/Checks/Triggers) with counts/empty
-states directly; data pages become a single Excel-like explorer card (compact
-toolbar with all-column search field, adjacent Add row button, Apply and
-collapsible Filters panel with active badge; SQL query line and inline Import
-removed; clickable grid with row numbers/sticky headers/grid lines; pagination
-directly under the grid with per-page selector and numbered page buttons); the
+states directly; data pages become a single Excel-like explorer card (no
+duplicate toolbar/second search field — the existing breadcrumb search field
+is the only search bar and the Add row button sits beside it; Adminer filter
+form, SQL query line and inline Import removed; clickable grid with row
+numbers/sticky headers/grid lines; pagination directly under the grid with
+per-page selector and numbered page buttons); the
 wrapper defaults table queries to 100 rows for explorer pagination; header
 `Database:` label sits by the dropdown with no adminer.org logo link; existing
 native selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are

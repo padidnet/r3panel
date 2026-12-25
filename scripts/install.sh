@@ -1214,7 +1214,18 @@ function adminer_object()
     });
     if (!selectLink && !structureLink) return;
     content.dataset.r3TablePage = '1';
-    content.r3AddRowHref = addRowLink ? (addRowLink.getAttribute('href') || '') : '';
+    if (addRowLink) {
+      var addRowHref = addRowLink.getAttribute('href') || '';
+      var breadcrumb = document.getElementById('breadcrumb');
+      if (addRowHref && breadcrumb) {
+        var addRowButton = document.createElement('a');
+        addRowButton.className = 'r3-add-row-button r3-breadcrumb-add-row';
+        addRowButton.href = addRowHref;
+        addRowButton.textContent = 'Add row';
+        addRowButton.title = 'Insert a new row';
+        breadcrumb.appendChild(addRowButton);
+      }
+    }
 
     var h2 = content.querySelector(':scope > h2');
     if (h2 && h2.parentNode) h2.parentNode.removeChild(h2);
@@ -1322,158 +1333,6 @@ function adminer_object()
     selectSection(activeKey);
   }
 
-  function r3EnhanceFilterForm(form, addRowHref) {
-    if (!form || form.dataset.r3Filter === '1') return;
-    form.dataset.r3Filter = '1';
-    var fieldsets = Array.prototype.slice.call(form.querySelectorAll(':scope > fieldset'));
-    var submit = form.querySelector('input[type="submit"]');
-    if (submit) {
-      submit.value = 'Apply';
-      submit.classList.add('r3-apply-button');
-    }
-    var limitInput = form.querySelector('input[name="limit"]');
-    var limitFieldset = limitInput ? limitInput.closest('fieldset') : null;
-    var submitFieldset = submit ? submit.closest('fieldset') : null;
-    var params = new URLSearchParams(location.search);
-    var active = 0;
-    params.forEach(function (value, key) {
-      if (/^where\[.*\]\[val\]$/.test(key) && value.trim() !== '') active++;
-      else if (/^order\[/.test(key) && value.trim() !== '') active++;
-      else if (/^columns\[/.test(key) && value.trim() !== '') active++;
-    });
-    if (params.get('text_length') && params.get('text_length') !== '100') active++;
-
-    var advanced = [];
-    fieldsets.forEach(function (fs) {
-      if (submit && fs.contains(submit)) return;
-      if (limitFieldset && fs === limitFieldset) return;
-      advanced.push(fs);
-    });
-
-    var toolbar = document.createElement('div');
-    toolbar.className = 'r3-data-toolbar';
-    var searchWrap = document.createElement('label');
-    searchWrap.className = 'r3-data-search';
-    var searchIcon = document.createElement('span');
-    searchIcon.className = 'r3-data-search-icon';
-    searchIcon.setAttribute('aria-hidden', 'true');
-    var searchInput = document.createElement('input');
-    searchInput.type = 'search';
-    searchInput.className = 'r3-data-search-input';
-    searchInput.placeholder = 'Search all columns';
-    searchInput.setAttribute('aria-label', 'Search all columns');
-    searchInput.autocomplete = 'off';
-    searchWrap.appendChild(searchIcon);
-    searchWrap.appendChild(searchInput);
-    toolbar.appendChild(searchWrap);
-
-    if (addRowHref) {
-      var addRow = document.createElement('a');
-      addRow.className = 'r3-add-row-button';
-      addRow.href = addRowHref;
-      addRow.textContent = 'Add row';
-      addRow.title = 'Insert a new row';
-      toolbar.appendChild(addRow);
-    }
-
-    var spacer = document.createElement('span');
-    spacer.className = 'r3-data-toolbar-spacer';
-    toolbar.appendChild(spacer);
-
-    var toggleButton = null;
-    if (advanced.length) {
-      toggleButton = document.createElement('button');
-      toggleButton.type = 'button';
-      toggleButton.className = 'r3-filter-toggle';
-      toggleButton.setAttribute('aria-expanded', 'false');
-      toggleButton.innerHTML = '<span class="r3-filter-toggle-icon" aria-hidden="true"></span><span>Filters</span>';
-      if (active > 0) {
-        toggleButton.classList.add('active');
-        var badge = document.createElement('span');
-        badge.className = 'r3-filter-badge';
-        badge.textContent = String(active);
-        toggleButton.appendChild(badge);
-      }
-      toolbar.appendChild(toggleButton);
-    }
-    if (submit) toolbar.appendChild(submit);
-    form.appendChild(toolbar);
-    if (submitFieldset && submitFieldset.parentNode) submitFieldset.parentNode.removeChild(submitFieldset);
-
-    if (limitInput) {
-      limitInput.type = 'hidden';
-      if (limitFieldset && limitFieldset.parentNode) limitFieldset.parentNode.removeChild(limitFieldset);
-      form.appendChild(limitInput);
-    }
-
-    var panel = null;
-    if (advanced.length) {
-      panel = document.createElement('div');
-      panel.className = 'r3-filter-panel';
-      panel.hidden = active === 0;
-      advanced.forEach(function (fs) {
-        var link = fs.querySelector('legend a.toggle');
-        if (link && link.textContent.trim() === 'Select') link.textContent = 'Columns';
-        panel.appendChild(fs);
-      });
-      form.appendChild(panel);
-    }
-
-    var nativeSearch = form.querySelector('input[name="where[0][val]"]');
-    var nativeCol = form.querySelector('select[name="where[0][col]"]');
-    var nativeOp = form.querySelector('select[name="where[0][op]"]');
-    if (nativeSearch) searchInput.value = nativeSearch.value || '';
-    function applyAllColumnSearch() {
-      if (!nativeSearch) return;
-      nativeSearch.value = searchInput.value;
-      if (nativeCol) nativeCol.value = '';
-      if (nativeOp) {
-        for (var i = 0; i < nativeOp.options.length; i++) {
-          if (nativeOp.options[i].value === 'LIKE %%') {
-            nativeOp.value = 'LIKE %%';
-            break;
-          }
-        }
-      }
-    }
-    if (nativeOp && (!nativeSearch || !nativeSearch.value)) {
-      if (nativeCol) nativeCol.value = '';
-      for (var j = 0; j < nativeOp.options.length; j++) {
-        if (nativeOp.options[j].value === 'LIKE %%') {
-          nativeOp.value = 'LIKE %%';
-          break;
-        }
-      }
-    }
-    if (nativeSearch) {
-      searchInput.addEventListener('input', function () {
-        if (searchInput.value.trim() === '') nativeSearch.value = '';
-        else applyAllColumnSearch();
-      });
-      nativeSearch.addEventListener('input', function () {
-        searchInput.value = nativeSearch.value || '';
-      });
-    }
-    if (toggleButton && panel) {
-      toggleButton.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-      toggleButton.addEventListener('click', function () {
-        var open = panel.hidden;
-        panel.hidden = !open;
-        toggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
-      });
-    }
-    form.addEventListener('submit', function (event) {
-      if (searchInput.value.trim() !== '') applyAllColumnSearch();
-      if ((form.getAttribute('method') || '').toLowerCase() === 'post') return;
-      event.preventDefault();
-      var query = new URLSearchParams(new FormData(form)).toString();
-      var target = new URL(location.href);
-      target.search = query;
-      target.hash = '';
-      r3SoftNavigate(target.href, { push: true, scroll: 0 });
-    });
-  }
-
   function r3EnhanceDataGrid() {
     var content = document.getElementById('content');
     if (!content || content.dataset.r3DataWorkspace === '1') return;
@@ -1496,9 +1355,7 @@ function adminer_object()
     var workspace = document.createElement('div');
     workspace.className = 'r3-data-workspace';
     content.insertBefore(workspace, filterForm);
-    filterForm.classList.add('r3-filter-form');
-    r3EnhanceFilterForm(filterForm, content.r3AddRowHref || '');
-    workspace.appendChild(filterForm);
+    if (filterForm.parentNode) filterForm.parentNode.removeChild(filterForm);
     if (queryLine && queryLine.parentNode) queryLine.parentNode.removeChild(queryLine);
     resultForm.classList.add('r3-result-form');
     workspace.appendChild(resultForm);

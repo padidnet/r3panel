@@ -3,6 +3,17 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.27 — 2026-12-25
+
+### Changed
+
+- Removed the extra Adminer data-page toolbar and its duplicate all-column
+  search field; the existing breadcrumb search field remains the only search
+  bar, and the `Add row` button now sits directly beside it.
+- Removed Adminer's filter form and query line from data pages so the card
+  contains only the Excel-like grid, pagination and compact bulk footer;
+  advanced query/filtering stays available from the sidebar SQL/query action.
+
 ## v0.9.26 — 2026-12-25
 
 ### Changed

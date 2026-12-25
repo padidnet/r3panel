@@ -611,3 +611,11 @@ each item is a concrete change, not a framework.
       `/var/backups/r3panel/updates/20261225T102108Z-0.9.25-to-0.9.26`).
       Verified health, config/PIDs unchanged, ACME active, served CSS markers
       and default table query limit 100.
+
+
+## Done — v0.9.27 Remove extra Adminer data toolbar/search bar
+
+- [x] Removed r3-data-toolbar, duplicate all-column search field and filter
+      form/query line from Adminer data pages; grid + pagination card only.
+- [x] Placed Add row button beside the existing breadcrumb search field.
+- [x] Docs/parity/integration/version updated to 0.9.27.

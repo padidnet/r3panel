@@ -891,13 +891,13 @@ the redundant page title/toolbar or Data/Structure tabs: structure pages start
 directly with tabbed section panels for Columns, Indexes, Foreign keys, Checks
 and Triggers (with counts, friendly empty states and renamed actions), while
 data pages are a single Excel-like explorer card. Each table loads up to 100
-rows by default; the data card has a compact toolbar with an all-column search
-field, an adjacent `Add row` button, an Apply button and a Filters toggle with
-active-filter badge for advanced Columns/Search/Sort controls; the SQL query
-line and inline Import are removed (Import stays in the sidebar `…` menu). The
-full-width grid has row numbers, sticky column headers, vertical/horizontal
-grid lines, zebra rows and clickable cells that open the existing Adminer edit
-page; pagination sits directly under the grid with rows-per-page selector
+rows by default; the existing breadcrumb search field remains the only search
+bar and the `Add row` button sits directly beside it (no second toolbar or
+search field). The data card removes Adminer's filter form, the SQL query line
+and inline Import (Import stays in the sidebar `…` menu), leaving the grid and
+pagination. The full-width grid has row numbers, sticky column headers,
+vertical/horizontal grid lines, zebra rows and clickable cells that open the
+existing Adminer edit page; pagination sits directly under the grid with rows-per-page selector
 (25/50/100), numbered page buttons with ellipses and Previous/Next arrows,
 plus a compact bulk-action footer. The Adminer logo no longer links to adminer.org; the header
 shows `Database:` beside the database dropdown and the empty database option is
