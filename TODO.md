@@ -484,3 +484,11 @@ each item is a concrete change, not a framework.
 - [x] Added mobile off-canvas sidebar/backdrop and desktop collapse state.
 - [x] Kept wrapper JS same-origin/nonce-bound/DOM-only, no new network or DB
       access; updated docs/parity/integration and version 0.9.19.
+- [x] CI run `51741171091` passed on main `02ff5b4`; release workflow
+      `51741470739` published signed **v0.9.19**. Installed root-owned wrapper
+      `0644` (`b9e052fe…`) and `adminer.css` `0644` (`02d0e8ed…`) then ran
+      `r3panel update 0.9.19` on `botsaz-pizza` (job 19 completed, backup
+      `/var/backups/r3panel/updates/20261225T064532Z-0.9.18-to-0.9.19`).
+      Verified health, config hash/PIDs unchanged, ACME active, and live
+      served Adminer page/CSS markers for sidebar, custom dropdowns and user
+      menu.
