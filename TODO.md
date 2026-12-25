@@ -526,3 +526,14 @@ each item is a concrete change, not a framework.
       `r3panel update 0.9.21` on `botsaz-pizza` (job 21 completed, backup
       `/var/backups/r3panel/updates/20261225T080210Z-0.9.20-to-0.9.21`).
       Verified health, config/PIDs unchanged, ACME active.
+
+
+## Done — v0.9.22 Adminer alignment, ellipsis actions and clickable grid
+
+- [x] Aligned header database selector/logo/toggle/user capsule to 34px center.
+- [x] Replaced search-bar + with `…` menu containing New table/New query/
+      Import/Export; removed breadcrumb import/export buttons.
+- [x] Right-aligned breadcrumb jump search with icon.
+- [x] Added clickable modern data grid (row numbers, sticky headers, zebra
+      rows, hover, cell click/Enter opens Adminer edit page).
+- [x] Docs/parity/integration updated; version 0.9.22.

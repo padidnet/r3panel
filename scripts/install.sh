@@ -611,6 +611,7 @@ function adminer_object()
     r3ExecuteBodyScripts();
     r3EnhanceUi();
     r3InitCreateTable();
+    r3EnhanceDataGrid();
     r3RecordLoadedScripts();
     if (r3BootTimer) {
       window.clearTimeout(r3BootTimer);
@@ -866,10 +867,6 @@ function adminer_object()
 
     var actionLinks = actions ? Array.prototype.slice.call(actions.querySelectorAll('a')) : [];
     var newLinks = [];
-    var breadcrumb = document.getElementById('breadcrumb');
-    var breadcrumbActions = document.createElement('span');
-    breadcrumbActions.className = 'r3-breadcrumb-actions';
-    breadcrumbActions.hidden = true;
     actionLinks.forEach(function (link) {
       var href = link.getAttribute('href') || '';
       var label = link.textContent.trim();
@@ -878,16 +875,9 @@ function adminer_object()
       else if (href.indexOf('import=') !== -1) label = 'Import';
       else if (href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1) label = 'Export';
       link.textContent = label;
-      if (breadcrumb && (href.indexOf('import=') !== -1 || href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1)) {
-        link.classList.add('r3-action-link', 'r3-breadcrumb-action');
-        breadcrumbActions.appendChild(link);
-        breadcrumbActions.hidden = false;
-      } else {
-        link.classList.add('r3-action-link');
-        newLinks.push(link);
-      }
+      link.classList.add('r3-action-link');
+      newLinks.push(link);
     });
-    if (breadcrumb && !breadcrumbActions.hidden) breadcrumb.appendChild(breadcrumbActions);
 
     if (newLinks.length) {
       var newMenu = document.createElement('div');
@@ -897,9 +887,9 @@ function adminer_object()
       newButton.className = 'r3-new-button';
       newButton.setAttribute('aria-haspopup', 'menu');
       newButton.setAttribute('aria-expanded', 'false');
-      newButton.setAttribute('aria-label', 'New');
-      newButton.title = 'New';
-      newButton.innerHTML = '<span class="r3-new-plus" aria-hidden="true"></span>';
+      newButton.setAttribute('aria-label', 'More actions');
+      newButton.title = 'Actions';
+      newButton.innerHTML = '<span class="r3-new-ellipsis" aria-hidden="true">…</span>';
       var newList = document.createElement('div');
       newList.className = 'r3-new-menu-list';
       newList.setAttribute('role', 'menu');
@@ -1150,6 +1140,52 @@ function adminer_object()
     if (actions && actions.parentNode) actions.parentNode.removeChild(actions);
   }
 
+  function r3EnhanceDataGrid() {
+    var table = document.getElementById('table');
+    if (!table || table.dataset.r3Grid === '1') return;
+    if (!table.querySelector('tbody td[id^="val["]')) return;
+    table.dataset.r3Grid = '1';
+    table.classList.add('r3-data-grid');
+    var wrap = table.closest('.scrollable');
+    if (wrap) wrap.classList.add('r3-data-grid-wrap');
+    var rows = table.querySelectorAll('tbody tr');
+    for (var i = 0; i < rows.length; i++) {
+      var edit = rows[i].querySelector('a.edit');
+      var href = edit ? edit.getAttribute('href') : '';
+      var cells = rows[i].children;
+      for (var j = 0; j < cells.length; j++) {
+        var cell = cells[j];
+        if (cell.tagName !== 'TD') continue;
+        if (!cell.id || cell.id.indexOf('val[') !== 0) continue;
+        cell.classList.add('r3-data-cell');
+        cell.title = 'Click to edit row';
+        if (href) {
+          cell.setAttribute('data-r3-edit-href', href);
+          cell.tabIndex = 0;
+        }
+      }
+    }
+    table.addEventListener('click', function (event) {
+      var cell = event.target && event.target.closest ? event.target.closest('td.r3-data-cell') : null;
+      if (!cell) return;
+      if (event.target.closest('a, button, input, select, textarea, label')) return;
+      if (window.getSelection && String(window.getSelection()).length) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      var href = cell.getAttribute('data-r3-edit-href');
+      if (href) r3SoftNavigate(new URL(href, location.href).href, { push: true, scroll: 0 });
+    });
+    table.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter') return;
+      var cell = event.target && event.target.closest ? event.target.closest('td.r3-data-cell') : null;
+      if (!cell) return;
+      var href = cell.getAttribute('data-r3-edit-href');
+      if (href) {
+        event.preventDefault();
+        r3SoftNavigate(new URL(href, location.href).href, { push: true, scroll: 0 });
+      }
+    });
+  }
+
   function r3InitCreateTable() {
     var params = new URLSearchParams(location.search);
     if (params.get('create') !== '' || params.has('table')) return;
@@ -1200,6 +1236,7 @@ function adminer_object()
   function r3Init() {
     r3EnhanceUi();
     r3InitCreateTable();
+    r3EnhanceDataGrid();
     r3RecordLoadedScripts();
     if (r3BootTimer) {
       window.clearTimeout(r3BootTimer);

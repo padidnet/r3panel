@@ -993,10 +993,12 @@ native Files page replacing third-party Dufs themes. It restyles the stock DOM
 through a small root-owned same-origin nonce-protected enhancement script and
 CSS into a sidebar + table-view shell: slim header (logo/sidebar toggle, user
 dropdown with custom language dropdown and donation link, no Adminer logout),
-header database dropdown beside the logo, Import/Export actions at the end of
-the breadcrumb, and a left sidebar with a table search field containing
-refresh/`+ New` controls and a bordered collapsible table list; existing native
-selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are
+header database dropdown aligned beside the logo, breadcrumb search right
+aligned, and a left sidebar with a table search field containing refresh and a
+`…` actions menu (New table/New query/Import/Export) plus a bordered collapsible
+table list; data pages get a clickable modern grid with row numbers/sticky
+headers; existing native selects/change handlers and Adminer links remain
+authoritative. Inline SVG mask icons are
 self-hosted and no external assets/new DB access are added; the wrapper also
 adds the create-table default-engine/validation script and a small
 same-origin History/fetch soft-navigation layer for Adminer GET links (DOM

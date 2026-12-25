@@ -879,14 +879,17 @@ It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
 loads its bundled dark stylesheet first, then this root-owned override) and uses
 a small same-origin, nonce-protected wrapper enhancement (no external requests,
 no eval, no new DB access) to reorganize Adminer into a sidebar + table-view
-layout: a slim header with logo/sidebar toggle, custom database dropdown beside
-the logo, and user dropdown (custom language dropdown plus Adminer donation
-link; no Adminer logout button); Import/Export buttons at the end of the page
-breadcrumb; a left sidebar with table search containing refresh and `+ New`
-(New table/New query) buttons inside the search field and a bordered,
-shaded collapsible table list with structure actions; and a centered main
-table/content view. Database and language pickers are custom dropdowns backed
-by Adminer's existing native selects and change handlers; existing Adminer
+layout: a slim header with logo/sidebar toggle, custom database dropdown
+aligned beside the logo, and user dropdown (custom language dropdown plus
+Adminer donation link; no Adminer logout button); a left sidebar with table
+search containing refresh and a `…` actions menu (New table, New query, Import,
+Export) inside the search field and a bordered, shaded collapsible table list
+with structure actions; and a centered main table/content view. The breadcrumb
+path sits left with the jump/search field right-aligned and icon-labelled. Data
+table pages are enhanced into a modern grid with row numbers, sticky column
+headers, alternating row shading and clickable cells that open the existing
+Adminer edit page. Database and language pickers are custom dropdowns backed by
+Adminer's existing native selects and change handlers; existing Adminer
 links/forms and permission blocks remain unchanged. Navigation between Adminer GET pages is progressively enhanced with fetch +
 DOMParser + History API: same-origin Adminer links prefetch on hover/focus,
 swap the body DOM synchronously, execute Adminer's inline page scripts with the

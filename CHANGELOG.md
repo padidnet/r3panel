@@ -3,7 +3,21 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
-## v0.9.21 — 2026-12-24
+## v0.9.22 — 2026-12-25
+
+### Changed
+
+- Normalized Adminer header control heights/alignment (logo, sidebar toggle,
+  custom database selector and user capsule all 34px centered).
+- Replaced the search-bar `+` button with a `…` actions menu containing New
+  table, New query, Import and Export; removed Import/Export from the
+  breadcrumb.
+- Right-aligned the jump/search field in the breadcrumb with a search icon.
+- Added a modern data grid for table result pages: sticky header row, row
+  numbers, zebra rows, aligned numeric columns, hover highlight and clickable
+  cells that open the existing Adminer edit page (Enter key supported).
+
+## v0.9.21 — 2026-12-25
 
 ### Fixed
 
@@ -19,7 +33,7 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   guard (with timeout fallback) and added a slim top loading progress bar
   during soft navigation.
 
-## v0.9.20 — 2026-12-24
+## v0.9.20 — 2026-12-25
 
 ### Changed
 
