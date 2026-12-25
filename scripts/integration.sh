@@ -374,6 +374,7 @@ grep -q "r3-new-ellipsis" /tmp/adminer-db.html
 grep -q "r3EnhanceDataGrid" /tmp/adminer-db.html
 grep -q "r3EnhanceTablePage" /tmp/adminer-db.html
 grep -q "r3-data-workspace" /tmp/adminer-db.html
+grep -q "r3-filter-toolbar" /tmp/adminer-db.html
 grep -q "r3-user-dropdown" /tmp/adminer-db.html
 grep -q "r3SoftNavigate" /tmp/adminer-db.html
 for query in "database=" "privileges=" "processlist=" "variables=" "status=" "user="; do

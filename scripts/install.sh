@@ -475,6 +475,7 @@ function adminer_object()
   var r3NavSeq = 0;
   var r3Prefetch = {};
   var r3LoadedScripts = {};
+  var r3BaseGlobalsReady = false;
   var r3BootTimer = 0;
   var r3BootRoot = document.documentElement;
   r3BootRoot.classList.add('r3-booting');
@@ -582,7 +583,22 @@ function adminer_object()
           try { inline.setAttribute(inlineAttr.name, inlineAttr.value); } catch (error) {}
         }
         inline.nonce = r3PageNonce;
-        inline.textContent = old.textContent.replace(/^((?:const|let)\s+)([A-Za-z_$][\w$]*\s*=)/gm, 'var $2');
+        var source = old.textContent;
+        if (source.indexOf('const offlineMessage') !== -1 && r3BaseGlobalsReady) {
+          old.parentNode.removeChild(old);
+          continue;
+        }
+        if (source.indexOf('indexColumns') !== -1 && /^const indexColumns\s*=/m.test(source)) {
+          var parsed = source.match(/^const indexColumns\s*=\s*([\s\S]*);\s*selectFieldChange\.call\(([\s\S]*)\);\s*$/m);
+          if (parsed) {
+            source = '(function(){var v=' + parsed[1] + ';try{if(typeof indexColumns!=="undefined"&&indexColumns&&typeof indexColumns==="object"){for(var k in indexColumns)delete indexColumns[k];for(var n in v)indexColumns[n]=v[n];}else{window.indexColumns=v;}}catch(e){window.indexColumns=v;}selectFieldChange.call(' + parsed[2] + ');})();';
+          } else {
+            source = '(function(){\n' + source + '\n})();';
+          }
+        } else if (/^(?:const|let)\s+/m.test(source)) {
+          source = '(function(){\n' + source.replace(/^((?:const|let)\s+)(?=[A-Za-z_$])/gm, 'var ') + '\n})();';
+        }
+        inline.textContent = source;
         old.parentNode.replaceChild(inline, old);
       }
     }
@@ -1354,6 +1370,82 @@ function adminer_object()
     selectSection(activeKey);
   }
 
+  function r3EnhanceFilterForm(form) {
+    if (!form || form.dataset.r3Filter === '1') return;
+    form.dataset.r3Filter = '1';
+    var fieldsets = Array.prototype.slice.call(form.querySelectorAll(':scope > fieldset'));
+    var submit = form.querySelector('input[type="submit"]');
+    if (submit) {
+      submit.value = 'Apply';
+      submit.classList.add('r3-apply-button');
+    }
+    var limitInput = form.querySelector('input[name="limit"]');
+    var active = 0;
+    new URLSearchParams(location.search).forEach(function (value, key) {
+      if (/^(where|order|columns|text_length)/.test(key) && value !== '' && value !== '=' && value !== '1') active++;
+    });
+    var advanced = [];
+    fieldsets.forEach(function (fs) {
+      if (submit && fs.contains(submit)) return;
+      if (limitInput && fs.contains(limitInput)) return;
+      advanced.push(fs);
+    });
+    var toolbar = document.createElement('div');
+    toolbar.className = 'r3-filter-toolbar';
+    if (advanced.length) {
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'r3-filter-toggle';
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.innerHTML = '<span class="r3-filter-toggle-icon" aria-hidden="true"></span><span>Filters</span>';
+      if (active > 0) {
+        toggle.classList.add('active');
+        var badge = document.createElement('span');
+        badge.className = 'r3-filter-badge';
+        badge.textContent = String(active);
+        toggle.appendChild(badge);
+      }
+      toolbar.appendChild(toggle);
+    }
+    var spacer = document.createElement('span');
+    spacer.className = 'r3-filter-spacer';
+    toolbar.appendChild(spacer);
+    if (limitInput) {
+      var limitLabel = document.createElement('label');
+      limitLabel.className = 'r3-filter-limit';
+      limitLabel.appendChild(document.createTextNode('Rows'));
+      limitLabel.appendChild(limitInput);
+      toolbar.appendChild(limitLabel);
+    }
+    if (submit) toolbar.appendChild(submit);
+    form.appendChild(toolbar);
+    if (limitInput) {
+      var oldLimit = limitInput.closest('fieldset');
+      if (oldLimit && oldLimit.parentNode) oldLimit.parentNode.removeChild(oldLimit);
+    }
+    if (submit) {
+      var oldAction = submit.closest('fieldset');
+      if (oldAction && oldAction.parentNode) oldAction.parentNode.removeChild(oldAction);
+    }
+    if (!advanced.length) return;
+    var panel = document.createElement('div');
+    panel.className = 'r3-filter-panel';
+    panel.hidden = active === 0;
+    advanced.forEach(function (fs) {
+      var link = fs.querySelector('legend a.toggle');
+      if (link && link.textContent.trim() === 'Select') link.textContent = 'Columns';
+      panel.appendChild(fs);
+    });
+    form.appendChild(panel);
+    var toggleButton = toolbar.querySelector('.r3-filter-toggle');
+    toggleButton.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+    toggleButton.addEventListener('click', function () {
+      var open = panel.hidden;
+      panel.hidden = !open;
+      toggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  }
+
   function r3EnhanceDataGrid() {
     var content = document.getElementById('content');
     if (!content || content.dataset.r3DataWorkspace === '1') return;
@@ -1377,6 +1469,7 @@ function adminer_object()
     workspace.className = 'r3-data-workspace';
     content.insertBefore(workspace, filterForm);
     filterForm.classList.add('r3-filter-form');
+    r3EnhanceFilterForm(filterForm);
     workspace.appendChild(filterForm);
     if (queryLine) {
       queryLine.classList.add('r3-query-line');
@@ -1582,6 +1675,7 @@ function adminer_object()
   }
 
   function r3Init() {
+    r3BaseGlobalsReady = true;
     r3EnhanceUi();
     r3InitCreateTable();
     r3EnhanceTablePage();

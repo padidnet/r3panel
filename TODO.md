@@ -577,3 +577,12 @@ each item is a concrete change, not a framework.
       `r3panel update 0.9.24` on `botsaz-pizza` (job 24 completed, backup
       `/var/backups/r3panel/updates/20261225T091207Z-0.9.23-to-0.9.24`).
       Verified health, config/PIDs unchanged, ACME active and served markers.
+
+
+## Done — v0.9.25 Adminer modern filter toolbar and global script fix
+
+- [x] Reworked data-page filter form into Filter toggle + collapsible advanced
+      panel + Rows/Apply toolbar with active-filter badge.
+- [x] Fixed repeated inline script globals on soft navigation (skip one-time
+      bootstrap consts, mutate indexColumns in place, scope other const/let).
+- [x] Docs/parity/integration/version updated to 0.9.25.

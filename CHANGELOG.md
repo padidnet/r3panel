@@ -3,6 +3,19 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.25 — 2026-12-25
+
+### Changed
+
+- Replaced the Adminer data-page filter fieldset row with a modern filter
+  toolbar: `Filters` toggle (badge for active filters), collapsible advanced
+  panel for Columns/Search/Sort controls, compact Rows limit and Apply button.
+- Soft-navigation script re-execution no longer tries to redeclare persistent
+  Adminer globals: one-time bootstrap constants are skipped, `indexColumns` is
+  updated in place, and other top-level `const`/`let` scripts run in isolated
+  function scopes. This resolves the repeated `offlineMessage` / `indexColumns`
+  redeclaration console errors after soft navigation.
+
 ## v0.9.24 — 2026-12-25
 
 ### Fixed

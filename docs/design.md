@@ -998,7 +998,8 @@ aligned, and a left sidebar with a table search field containing refresh and a
 `…` actions menu (New table/New query/Import/Export) plus a bordered collapsible
 table list; table pages get a clean Data/Structure workspace toolbar and structure
 section tabs (Columns/Indexes/Foreign keys/Checks/Triggers) with counts/empty
-states; data pages become a single paginated explorer card (filters, query bar,
+states; data pages become a single paginated explorer card (modern Filters toggle
+with collapsible advanced panel/active badge, Rows limit/Apply, query bar,
 clickable grid with row numbers/sticky headers, page size/prev/next pagination)
 with inline Import removed; header `Database:` label sits by the dropdown with
 no adminer.org logo link; existing native selects/change handlers and Adminer
