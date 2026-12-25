@@ -91,109 +91,6 @@ if (empty($_COOKIE['adminer_engine'])) {
     $_COOKIE['adminer_engine'] = 'InnoDB';
 }
 
-function r3panel_adminer_theme_config(): array
-{
-    return [
-        'brand' => [
-            'title' => 'r3panel',
-            'subtitle' => 'Adminer',
-            'logo' => 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MDIuNCA1MDIuNCI+PHBvbHlnb24gZmlsbD0iIzcwN0Y3RCIgcG9pbnRzPSIxMjUuNiw0NjcuMiAwLDI1MS4yIDEyNS42LDM1LjIgMzc2LjgsMzUuMiA1MDIuNCwyNTEuMiAzNzYuOCw0NjcuMiIvPjxwb2x5Z29uIGZpbGw9IiM2MTcyNzAiIHBvaW50cz0iMTI1LjYsNDY3LjIgMCwyNTEuMiAyMTkuMiwxODAuOCAzNzYuOCwzNS4yIDUwMi40LDI1MS4yIDM1MC40LDQyNy4yIi8+PC9zdmc+',
-        ],
-        'tokens' => [
-            'backdrop' => 'rgba(24, 34, 32, 0.48)',
-            'badge-bg' => '#edf2f1',
-            'badge-text' => '#3f4d4b',
-            'bg' => '#f1f4f3',
-            'border' => '#d4dedc',
-            'border-strong' => '#b5c4c1',
-            'brand-mark-bg' => '#f4f8f7',
-            'brand-mark-ring' => 'rgba(97, 114, 112, 0.16)',
-            'code-bg' => '#24302e',
-            'code-text' => '#e4ecea',
-            'danger' => '#b42318',
-            'danger-border' => '#f4b9b2',
-            'danger-hover' => '#921d14',
-            'danger-soft' => '#fef0ee',
-            'field-label' => '#303846',
-            'focus-ring' => 'rgba(97, 114, 112, 0.35)',
-            'font' => '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-            'good' => '#166534',
-            'good-soft' => '#eaf7ee',
-            'info' => '#3f6b66',
-            'info-soft' => '#e6f0ee',
-            'input-bg' => '#ffffff',
-            'login-bg' => 'linear-gradient(145deg, #e8efee 0%, #f8faf9 55%, #e2ebe9 100%)',
-            'logo-dark' => '#617270',
-            'logo-light' => '#707f7d',
-            'mono' => 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-            'notice-bg' => '#f2f7f6',
-            'notice-border' => '#c7d6d3',
-            'notice-text' => '#2d4340',
-            'on-danger' => '#ffffff',
-            'primary' => '#617270',
-            'primary-contrast' => '#ffffff',
-            'primary-hover' => '#4e5f5d',
-            'primary-soft' => '#e6eeed',
-            'radius' => '10px',
-            'shadow' => '0 10px 30px rgba(30, 41, 39, 0.09)',
-            'sidebar' => '#303b39',
-            'sidebar-muted' => '#aebbb8',
-            'surface' => '#ffffff',
-            'surface-muted' => '#f7f9f9',
-            'text' => '#1e2927',
-            'text-muted' => '#596866',
-            'warn' => '#92400e',
-            'warn-soft' => '#fff5e0',
-        ],
-        'darkTokens' => [
-            'backdrop' => 'rgba(0, 0, 0, 0.65)',
-            'badge-bg' => '#2b3533',
-            'badge-text' => '#d7e0de',
-            'bg' => '#121817',
-            'border' => '#34423f',
-            'border-strong' => '#4b5d59',
-            'brand-mark-bg' => '#263230',
-            'brand-mark-ring' => 'rgba(143, 165, 162, 0.2)',
-            'code-bg' => '#0d1211',
-            'code-text' => '#dce7e5',
-            'danger' => '#f97066',
-            'danger-border' => '#6b2c27',
-            'danger-hover' => '#ff8a80',
-            'danger-soft' => '#3b1d1a',
-            'field-label' => '#cfdad7',
-            'focus-ring' => 'rgba(126, 155, 149, 0.4)',
-            'font' => '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-            'good' => '#6ee7a0',
-            'good-soft' => '#173323',
-            'info' => '#8fbdb6',
-            'info-soft' => '#1b3230',
-            'input-bg' => '#1b2321',
-            'login-bg' => 'linear-gradient(145deg, #101615 0%, #17201e 55%, #0f1514 100%)',
-            'logo-dark' => '#708884',
-            'logo-light' => '#8fa5a2',
-            'mono' => 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-            'notice-bg' => '#1c2f2c',
-            'notice-border' => '#35514c',
-            'notice-text' => '#cfe1dd',
-            'on-danger' => '#1a0b0a',
-            'primary' => '#7e9b95',
-            'primary-contrast' => '#0e1413',
-            'primary-hover' => '#9cb8b2',
-            'primary-soft' => '#243432',
-            'radius' => '10px',
-            'shadow' => '0 10px 30px rgba(0, 0, 0, 0.35)',
-            'sidebar' => '#0f1514',
-            'sidebar-muted' => '#94a5a2',
-            'surface' => '#1b2321',
-            'surface-muted' => '#232d2b',
-            'text' => '#e7efed',
-            'text-muted' => '#a5b5b2',
-            'warn' => '#f5b971',
-            'warn-soft' => '#3a2a14',
-        ],
-    ];
-}
-
 function adminer_object()
 {
     $user = $GLOBALS['r3panel_user'];
@@ -227,12 +124,6 @@ function adminer_object()
 
         public function head($dark = null)
         {
-            echo \Adminer\script(
-                'window.AdminerThemeConfig=' . json_encode(
-                    r3panel_adminer_theme_config(),
-                    JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
-                ) . ';'
-            );
             $script = __DIR__ . '/adminer.js';
             $version = is_file($script) ? (string) filemtime($script) : '1';
             echo \Adminer\script_src('adminer.js?v=' . rawurlencode($version), true);

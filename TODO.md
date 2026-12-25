@@ -690,3 +690,14 @@ each item is a concrete change, not a framework.
       Verified health, config/PIDs unchanged, ACME active, wrapper/JST/CSS
       hashes match pinned values, config script + nonce tag served, generic
       theme markers present, unauth asset 401.
+
+
+## Done — v0.9.31 Darker generic theme on latest main, no branding patch
+
+- [x] Recreate public `padidnet/adminer-r3panel-theme` with generic darker
+      dark-slate defaults, CI validation of JS syntax/CSS parse/markers and
+      automatic rebuild/publish of root adminer.js/css on main.
+- [x] r3panel installer/updater download latest validated main raw theme files
+      from GitHub (no commit/SHA pin), marker-check, install root-owned.
+- [x] Removed r3panel wrapper branding/token patch; wrapper back to thin
+      nonce script-tag emitter with existing guards/defaults.

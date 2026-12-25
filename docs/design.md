@@ -984,29 +984,28 @@ The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
 third-party code, so it is not tracked in this repository. `scripts/install.sh`
 installs the thin root-owned `scripts/adminer-wrapper.php` and downloads the
 pinned upstream release URL, verifies its SHA-256, and installs it root-owned
-`/usr/share/r3panel/adminer.php`. The visual theme is isolated in the public
-generic SolidJS repo `padidnet/adminer-r3panel-theme`, which builds and commits
-`adminer.js` + `adminer.css` at its root on every commit (CI verifies they match
-source; neutral defaults/branding and CSS token overrides via
-`window.AdminerThemeConfig`). r3panel pins an immutable theme commit SHA plus
-both SHA-256 hashes in `scripts/install.sh`; install and the signed updater
-download those raw files server-side, verify them, and install them root-owned
-beside `adminer.php`. `adminer.css` is auto-detected by stock Adminer and served
-through the auth-gated static CSS route; the wrapper streams `adminer.js`
-through the existing auth-gated Adminer PHP route (no nginx config change
-needed), emits the nonce-protected script tag, and supplies r3panel brand/token
-config. The wrapper keeps r3panel-specific auth handoff, `InnoDB`/`limit=100`
-defaults and `403` permission blocks, with no embedded theme code. The generic
+`/usr/share/r3panel/adminer.php`. The visual theme lives in the isolated public
+SolidJS repo `padidnet/adminer-r3panel-theme`: a generic darker dark-slate theme
+with neutral defaults and its own UI primitives. Its CI typechecks/builds,
+syntax-checks JS, validates CSS and auto-publishes rebuilt `adminer.js` +
+`adminer.css` at the repo root on `main`. r3panel follows the latest validated
+`main` artifacts (no commit/SHA pin; own-project tradeoff accepted): install and
+the signed updater download raw `main` files server-side, sanity-check expected
+theme markers, and install them root-owned beside `adminer.php`. `adminer.css`
+is auto-detected by stock Adminer and served through the auth-gated static CSS
+route; the wrapper streams `adminer.js` through the existing auth-gated Adminer
+PHP route (no nginx config change), emits the nonce-protected script tag, and
+keeps r3panel-specific auth handoff, `InnoDB`/`limit=100` defaults and `403`
+permission blocks, with no embedded theme code or branding patch. The generic
 Solid shell portals native Adminer forms/tables into stable chrome slots,
 leaving auth/CSRF/forms/inline scripts authoritative, and provides dropdowns,
 table explorer/pagination, structure tabs, create-table validation and soft GET
-navigation. Routine signed updates read the pinned theme commit/hashes from the
-package, pre-download/verify the theme before service stop, and atomically
-replace wrapper/JS/CSS with backup/rollback. Rejected: embedding theme source or
-build artifacts in r3panel, fetching moving `main` raw files at install time
-(no reproducibility/audit), vendoring a large minified upstream file, running
-Adminer via a second web runtime, downloading third-party themes, and
-reimplementing Adminer's database backend/forms as a separate app.
+navigation. Routine signed updates download/validate the latest theme before
+service stop and atomically replace wrapper/JS/CSS with backup/rollback.
+Rejected: embedding theme source/build artifacts in r3panel, fetching theme
+files without CI validation/rebuild on `main`, vendoring a large minified
+upstream file, running Adminer via a second web runtime, downloading third-party
+themes, and reimplementing Adminer's database backend/forms as a separate app.
 
 Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),

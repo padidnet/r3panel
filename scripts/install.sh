@@ -345,17 +345,17 @@ record file /usr/share/r3panel/adminer.php
 install -m 0644 -o root -g root "$SCRIPT_DIR/adminer-wrapper.php" /usr/share/r3panel/index.php
 record file /usr/share/r3panel/index.php
 
-# Theme assets are pinned to an immutable commit in the public theme repo and
-# verified by SHA-256 before installation. No GitHub release is required.
+# The isolated public theme repo rebuilds and validates its root adminer.js /
+# adminer.css on main (no GitHub releases); r3panel tracks the latest main.
 ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme
-ADMINER_THEME_COMMIT=b33197db6755e9566e00d9d00a2ab6ced7f494c7
-ADMINER_THEME_JS_SHA=a849394dc88a80e9b7213d06e4e7b203c1800d7e92787f8d3d6986618704dbe6
-ADMINER_THEME_CSS_SHA=5ddf0f8a97df1ccef2d9f1a864dae868471a37fbd31ad5c2aba16ee80fccb3bb
-ADMINER_THEME_BASE_URL="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}"
+ADMINER_THEME_BRANCH=main
+ADMINER_THEME_BASE_URL="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}"
 download "$ADMINER_THEME_BASE_URL/adminer.js" "$DL_TMP/adminer-theme.js"
-verify_sha "$ADMINER_THEME_JS_SHA" "$DL_TMP/adminer-theme.js"
+[ -s "$DL_TMP/adminer-theme.js" ] || fail "downloaded Adminer theme JS is empty"
 download "$ADMINER_THEME_BASE_URL/adminer.css" "$DL_TMP/adminer-theme.css"
-verify_sha "$ADMINER_THEME_CSS_SHA" "$DL_TMP/adminer-theme.css"
+[ -s "$DL_TMP/adminer-theme.css" ] || fail "downloaded Adminer theme CSS is empty"
+grep -q 'at-adminer-header' "$DL_TMP/adminer-theme.js" || fail "downloaded Adminer theme JS is invalid"
+grep -q 'at-adminer-root' "$DL_TMP/adminer-theme.css" || fail "downloaded Adminer theme CSS is invalid"
 install -m 0644 -o root -g root "$DL_TMP/adminer-theme.js" /usr/share/r3panel/adminer.js
 record file /usr/share/r3panel/adminer.js
 install -m 0644 -o root -g root "$DL_TMP/adminer-theme.css" /usr/share/r3panel/adminer.css

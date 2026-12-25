@@ -1224,10 +1224,8 @@ fn web_build_is_wired_into_the_static_installer() {
         "/usr/share/r3panel/adminer.js",
         "/usr/share/r3panel/adminer.css",
         "ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme",
-        "ADMINER_THEME_COMMIT=",
-        "ADMINER_THEME_JS_SHA=",
-        "ADMINER_THEME_CSS_SHA=",
-        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
+        "ADMINER_THEME_BRANCH=main",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}",
     ] {
         assert!(
             install.contains(needle),
@@ -1252,56 +1250,56 @@ fn adminer_theme_is_self_hosted_and_wired() {
     );
     for needle in [
         "ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme",
-        "ADMINER_THEME_COMMIT=b33197db6755e9566e00d9d00a2ab6ced7f494c7",
-        "ADMINER_THEME_JS_SHA=a849394dc88a80e9b7213d06e4e7b203c1800d7e92787f8d3d6986618704dbe6",
-        "ADMINER_THEME_CSS_SHA=5ddf0f8a97df1ccef2d9f1a864dae868471a37fbd31ad5c2aba16ee80fccb3bb",
-        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
+        "ADMINER_THEME_BRANCH=main",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}",
         "download \"$ADMINER_THEME_BASE_URL/adminer.js\"",
         "download \"$ADMINER_THEME_BASE_URL/adminer.css\"",
-        "verify_sha \"$ADMINER_THEME_JS_SHA\"",
-        "verify_sha \"$ADMINER_THEME_CSS_SHA\"",
+        "downloaded Adminer theme JS is invalid",
+        "downloaded Adminer theme CSS is invalid",
     ] {
         assert!(
             install.contains(needle),
-            "Adminer theme installer pin/download marker missing: {needle}"
+            "Adminer theme installer latest-main download marker missing: {needle}"
         );
     }
+    assert!(
+        !install.contains("ADMINER_THEME_COMMIT") && !install.contains("ADMINER_THEME_JS_SHA"),
+        "r3panel tracks the theme's latest validated main, not a pinned commit"
+    );
     for needle in [
         "prepare_adminer_theme",
-        "prepare_adminer_theme",
-        "ADMINER_THEME_REPO=$(sed -n 's/^ADMINER_THEME_REPO=//p'",
-        "ADMINER_THEME_COMMIT=$(sed -n 's/^ADMINER_THEME_COMMIT=//p'",
-        "ADMINER_THEME_JS_SHA=$(sed -n 's/^ADMINER_THEME_JS_SHA=//p'",
-        "ADMINER_THEME_CSS_SHA=$(sed -n 's/^ADMINER_THEME_CSS_SHA=//p'",
-        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}",
-        "Adminer theme JS SHA-256 mismatch",
-        "Adminer theme CSS SHA-256 mismatch",
+        "ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme",
+        "ADMINER_THEME_BRANCH=main",
+        "https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}",
+        "downloaded Adminer theme JS is invalid",
+        "downloaded Adminer theme CSS is invalid",
     ] {
         assert!(
             update.contains(needle),
-            "Adminer theme updater pin/download/verify marker missing: {needle}"
+            "Adminer theme updater latest-main download marker missing: {needle}"
         );
     }
+    assert!(
+        !update.contains("ADMINER_THEME_COMMIT") && !update.contains("ADMINER_THEME_JS_SHA"),
+        "updater must not pin the theme; main artifacts are validated by CI"
+    );
     for needle in [
-        "r3panel_adminer_theme_config",
-        "'title' => 'r3panel'",
-        "'subtitle' => 'Adminer'",
-        "'tokens' => [",
-        "'darkTokens' => [",
-        "'bg' => '#f1f4f3'",
-        "'surface' => '#ffffff'",
-        "'primary' => '#617270'",
-        "'bg' => '#121817'",
-        "'primary' => '#7e9b95'",
-        "window.AdminerThemeConfig",
         "adminer.js?v=",
         "application/javascript",
         "script_src",
+        "window.AdminerThemeConfig",
     ] {
-        assert!(
-            wrapper.contains(needle),
-            "r3panel Adminer theme integration marker missing: {needle}"
-        );
+        if needle == "window.AdminerThemeConfig" {
+            assert!(
+                !wrapper.contains(needle) && !wrapper.contains("r3panel_adminer_theme_config"),
+                "r3panel wrapper must not apply a project-specific branding patch"
+            );
+        } else {
+            assert!(
+                wrapper.contains(needle),
+                "r3panel Adminer wrapper marker missing: {needle}"
+            );
+        }
     }
     assert!(release.contains("scripts/adminer-wrapper.php"));
     assert!(!release.contains("scripts/adminer.js"));
@@ -1339,8 +1337,8 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "Adminer wrapper must stay thin; theme JS belongs in the external bundle"
     );
     assert!(
-        wrapper.len() < 16 * 1024,
-        "Adminer wrapper unexpectedly contains embedded theme JavaScript"
+        wrapper.len() < 8 * 1024,
+        "Adminer wrapper unexpectedly contains embedded theme JavaScript or branding config"
     );
     for needle in [
         "adminer-wrapper.php",

@@ -29,10 +29,8 @@ ADMINER_WRAPPER_PATH=$WEB_ROOT/index.php
 ADMINER_JS_PATH=$WEB_ROOT/adminer.js
 ADMINER_CSS_PATH=$WEB_ROOT/adminer.css
 ADMINER_THEME_DIR=
-ADMINER_THEME_REPO=
-ADMINER_THEME_COMMIT=
-ADMINER_THEME_JS_SHA=
-ADMINER_THEME_CSS_SHA=
+ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme
+ADMINER_THEME_BRANCH=main
 BACKUP_ROOT=/var/backups/r3panel/updates
 LOCK_FILE=/run/lock/r3panel-update.lock
 DEFAULT_RELEASE_BASE=https://github.com/padidnet/r3panel/releases/download
@@ -507,34 +505,19 @@ extract_release_package() {
 }
 
 prepare_adminer_theme() {
-    stage "downloading and verifying pinned Adminer theme"
-    installer="$NEW_ROOT/scripts/install.sh"
-    [ -f "$installer" ] && [ ! -L "$installer" ] \
-        || fail "package is missing scripts/install.sh for Adminer theme pins"
-    ADMINER_THEME_REPO=$(sed -n 's/^ADMINER_THEME_REPO=//p' "$installer" | head -n 1 | tr -d '\r')
-    ADMINER_THEME_COMMIT=$(sed -n 's/^ADMINER_THEME_COMMIT=//p' "$installer" | head -n 1 | tr -d '\r')
-    ADMINER_THEME_JS_SHA=$(sed -n 's/^ADMINER_THEME_JS_SHA=//p' "$installer" | head -n 1 | tr -d '\r')
-    ADMINER_THEME_CSS_SHA=$(sed -n 's/^ADMINER_THEME_CSS_SHA=//p' "$installer" | head -n 1 | tr -d '\r')
-    printf '%s' "$ADMINER_THEME_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
-        || fail "package install.sh has an invalid Adminer theme repository"
-    printf '%s' "$ADMINER_THEME_COMMIT" | grep -Eq '^[0-9a-f]{40}$' \
-        || fail "package install.sh has an invalid Adminer theme commit pin"
-    printf '%s' "$ADMINER_THEME_JS_SHA" | grep -Eq '^[0-9a-f]{64}$' \
-        || fail "package install.sh has an invalid Adminer theme JS SHA-256 pin"
-    printf '%s' "$ADMINER_THEME_CSS_SHA" | grep -Eq '^[0-9a-f]{64}$' \
-        || fail "package install.sh has an invalid Adminer theme CSS SHA-256 pin"
+    stage "downloading latest Adminer theme from main"
     ADMINER_THEME_DIR="$STAGE/adminer-theme"
     install -d -m 0755 -o root -g root "$ADMINER_THEME_DIR" \
         || fail "cannot create Adminer theme staging directory"
-    theme_base="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_COMMIT}"
+    theme_base="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}"
     download_file "$theme_base/adminer.js" "$ADMINER_THEME_DIR/adminer.js"
+    [ -s "$ADMINER_THEME_DIR/adminer.js" ] || fail "downloaded Adminer theme JS is empty"
     download_file "$theme_base/adminer.css" "$ADMINER_THEME_DIR/adminer.css"
-    js_actual=$(sha256sum "$ADMINER_THEME_DIR/adminer.js" | awk '{print $1}')
-    [ "$js_actual" = "$ADMINER_THEME_JS_SHA" ] \
-        || fail "Adminer theme JS SHA-256 mismatch"
-    css_actual=$(sha256sum "$ADMINER_THEME_DIR/adminer.css" | awk '{print $1}')
-    [ "$css_actual" = "$ADMINER_THEME_CSS_SHA" ] \
-        || fail "Adminer theme CSS SHA-256 mismatch"
+    [ -s "$ADMINER_THEME_DIR/adminer.css" ] || fail "downloaded Adminer theme CSS is empty"
+    grep -q 'at-adminer-header' "$ADMINER_THEME_DIR/adminer.js" \
+        || fail "downloaded Adminer theme JS is invalid"
+    grep -q 'at-adminer-root' "$ADMINER_THEME_DIR/adminer.css" \
+        || fail "downloaded Adminer theme CSS is invalid"
 }
 
 validate_staged_release() {
@@ -1122,7 +1105,7 @@ Options:
 What is replaced: /usr/local/bin/r3panel, /usr/local/libexec/r3panel-helper,
 /usr/local/sbin/r3panel-update, /usr/share/r3panel/web and the root-owned Adminer
 wrapper/theme assets (index.php, adminer.js, adminer.css; the theme is downloaded
-from its pinned raw commit and verified by SHA-256). The operator-owned
+from the latest validated main branch of its public repository). The operator-owned
 r3panel.conf, nginx config, systemd units and hosted-site services are never
 modified or restarted. Backups are kept root-only under /var/backups/r3panel.
 USAGE

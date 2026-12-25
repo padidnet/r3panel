@@ -3,6 +3,22 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.31 — 2026-12-25
+
+### Changed
+
+- Re-created the isolated public `padidnet/adminer-r3panel-theme` project as a
+  generic darker dark-slate SolidJS theme under
+  `~/Code/padid/adminer-r3panel-theme`; theme CI typechecks/builds, validates
+  `adminer.js`/`adminer.css` syntax/markers and auto-publishes rebuilt root
+  artifacts on `main` before r3panel consumes them.
+- r3panel install/update now download the latest validated `main` theme files
+  from GitHub rather than pinning a commit/SHA, and sanity-check theme markers
+  before installing them root-owned.
+- Removed the r3panel-specific branding/token patch from the wrapper; the
+  generic theme is darker by default and the wrapper only emits the external
+  nonce script tag plus its existing r3panel-specific guards/defaults.
+
 ## v0.9.30 — 2026-12-25
 
 ### Changed
