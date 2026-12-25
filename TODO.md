@@ -520,3 +520,9 @@ each item is a concrete change, not a framework.
       forms/downloads/external/meta clicks on normal navigation with safe
       full-page fallback.
 - [x] Updated docs/parity/integration markers; version 0.9.21.
+- [x] CI run `51751067148` passed on main `c1cdbd6`; release workflow
+      `51751471558` published signed **v0.9.21**. Installed root-owned wrapper
+      `0644` (`0acdb062…`) and `adminer.css` `0644` (`2cf17014…`) then ran
+      `r3panel update 0.9.21` on `botsaz-pizza` (job 21 completed, backup
+      `/var/backups/r3panel/updates/20261225T080210Z-0.9.20-to-0.9.21`).
+      Verified health, config/PIDs unchanged, ACME active.
