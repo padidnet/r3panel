@@ -611,6 +611,7 @@ function adminer_object()
     r3ExecuteBodyScripts();
     r3EnhanceUi();
     r3InitCreateTable();
+    r3EnhanceTablePage();
     r3EnhanceDataGrid();
     r3RecordLoadedScripts();
     if (r3BootTimer) {
@@ -1140,6 +1141,199 @@ function adminer_object()
     if (actions && actions.parentNode) actions.parentNode.removeChild(actions);
   }
 
+  function r3EnhanceTablePage() {
+    var content = document.getElementById('content');
+    if (!content || content.dataset.r3TablePage === '1') return;
+    var actionBar = null;
+    var children = Array.prototype.slice.call(content.children);
+    for (var i = 0; i < children.length; i++) {
+      if (children[i].tagName === 'P' && children[i].classList.contains('links')) {
+        actionBar = children[i];
+        break;
+      }
+    }
+    if (!actionBar) return;
+    var links = Array.prototype.slice.call(actionBar.querySelectorAll(':scope > a'));
+    if (!links.length) return;
+    var selectLink = null;
+    var structureLink = null;
+    var editTableLink = null;
+    var addRowLink = null;
+    var otherLinks = [];
+    links.forEach(function (link) {
+      var href = link.getAttribute('href') || '';
+      if (!selectLink && /[?&]select=/.test(href)) selectLink = link;
+      else if (!structureLink && /[?&]table=/.test(href)) structureLink = link;
+      else if (!editTableLink && /[?&]create=/.test(href)) editTableLink = link;
+      else if (!addRowLink && /[?&]edit=/.test(href)) addRowLink = link;
+      else otherLinks.push(link);
+    });
+    if (!selectLink && !structureLink) return;
+    content.dataset.r3TablePage = '1';
+
+    var h2 = content.querySelector(':scope > h2');
+    if (h2) {
+      var titleMatch = h2.textContent.match(/^(Table|Select):\s*(.+)$/);
+      if (titleMatch) {
+        h2.textContent = '';
+        h2.classList.add('r3-table-page-title');
+        var kicker = document.createElement('span');
+        kicker.className = 'r3-page-kicker';
+        kicker.textContent = titleMatch[1] === 'Select' ? 'Table data' : 'Table structure';
+        var titleName = document.createElement('span');
+        titleName.className = 'r3-table-page-name';
+        titleName.textContent = titleMatch[2].trim();
+        h2.appendChild(kicker);
+        h2.appendChild(titleName);
+      }
+    }
+
+    function makeWorkspaceTab(link, label, title) {
+      if (!link) return null;
+      var active = link.classList.contains('active');
+      link.className = 'r3-workspace-tab' + (active ? ' active' : '');
+      link.textContent = label;
+      link.title = title;
+      link.setAttribute('role', 'tab');
+      link.setAttribute('aria-selected', active ? 'true' : 'false');
+      return link;
+    }
+
+    var toolbar = document.createElement('div');
+    toolbar.className = 'r3-table-toolbar';
+    var tabs = document.createElement('div');
+    tabs.className = 'r3-table-tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Table views');
+    var dataTab = makeWorkspaceTab(selectLink, 'Data', 'Browse table data');
+    var structureTab = makeWorkspaceTab(structureLink, 'Structure', 'Show table columns and definitions');
+    if (dataTab) tabs.appendChild(dataTab);
+    if (structureTab) tabs.appendChild(structureTab);
+    toolbar.appendChild(tabs);
+
+    var actions = document.createElement('div');
+    actions.className = 'r3-table-actions';
+    if (editTableLink) {
+      editTableLink.className = 'r3-workspace-action';
+      editTableLink.textContent = 'Edit table';
+      editTableLink.title = 'Alter table structure';
+      actions.appendChild(editTableLink);
+    }
+    if (addRowLink) {
+      addRowLink.className = 'r3-workspace-action r3-workspace-action-primary';
+      addRowLink.textContent = 'Add row';
+      addRowLink.title = 'Insert a new row';
+      actions.appendChild(addRowLink);
+    }
+    otherLinks.forEach(function (link) {
+      link.className = 'r3-workspace-action';
+      actions.appendChild(link);
+    });
+    toolbar.appendChild(actions);
+    actionBar.parentNode.replaceChild(toolbar, actionBar);
+
+    var sectionPanels = [];
+    var structurePanel = null;
+    children = Array.prototype.slice.call(content.children);
+    for (var j = 0; j < children.length; j++) {
+      var child = children[j];
+      if (child.tagName !== 'DIV') continue;
+      if (child.classList.contains('scrollable') && !structurePanel) {
+        structurePanel = child;
+        continue;
+      }
+      var h3 = child.querySelector(':scope > h3');
+      if (!h3) continue;
+      var key = h3.id === 'foreign-keys' ? 'foreign' : h3.id;
+      if (key === 'indexes' || key === 'foreign' || key === 'checks' || key === 'triggers') {
+        sectionPanels.push({ key: key, panel: child, heading: h3 });
+      }
+    }
+    if (!sectionPanels.length || !structurePanel) return;
+
+    structurePanel.classList.add('r3-structure-panel', 'r3-structure-section-panel');
+    var structureTable = structurePanel.querySelector('table');
+    var columnCount = structureTable ? structureTable.querySelectorAll('tbody tr').length : 0;
+    if (structureTable) structureTable.classList.add('r3-structure-grid');
+
+    var labels = {
+      indexes: 'Indexes',
+      foreign: 'Foreign keys',
+      checks: 'Checks',
+      triggers: 'Triggers'
+    };
+    var empties = {
+      indexes: 'No secondary indexes defined.',
+      foreign: 'No foreign keys defined.',
+      checks: 'No checks defined.',
+      triggers: 'No triggers defined.'
+    };
+    var sectionLabels = {
+      indexes: 'Manage indexes',
+      foreign: 'Add foreign key',
+      checks: 'Add check',
+      triggers: 'Add trigger'
+    };
+    var allPanels = [{ key: 'columns', label: 'Columns', count: columnCount, panel: structurePanel }];
+    sectionPanels.forEach(function (item) {
+      var count = item.panel.querySelectorAll('table tr, ul li').length;
+      item.panel.classList.add('r3-structure-section-panel');
+      item.heading.hidden = true;
+      var panelLinks = item.panel.querySelectorAll('p.links a');
+      for (var k = 0; k < panelLinks.length; k++) {
+        panelLinks[k].textContent = sectionLabels[item.key] || panelLinks[k].textContent;
+        panelLinks[k].classList.add('r3-panel-action');
+      }
+      if (!item.panel.querySelector('table, ul, ol')) {
+        var empty = document.createElement('p');
+        empty.className = 'r3-panel-empty';
+        empty.textContent = empties[item.key] || 'No entries.';
+        item.panel.insertBefore(empty, item.panel.firstChild);
+      }
+      allPanels.push({ key: item.key, label: labels[item.key], count: count, panel: item.panel });
+    });
+
+    var subTabs = document.createElement('div');
+    subTabs.className = 'r3-section-tabs';
+    subTabs.setAttribute('role', 'tablist');
+    subTabs.setAttribute('aria-label', 'Table structure sections');
+    var activeKey = 'columns';
+    for (var h = 0; h < allPanels.length; h++) {
+      if (location.hash === '#' + (allPanels[h].key === 'foreign' ? 'foreign-keys' : allPanels[h].key)) {
+        activeKey = allPanels[h].key;
+      }
+    }
+    function selectSection(key) {
+      activeKey = key;
+      for (var p = 0; p < allPanels.length; p++) {
+        var entry = allPanels[p];
+        var isActive = entry.key === key;
+        entry.panel.hidden = !isActive;
+        var btn = subTabs.querySelector('button[data-r3-section="' + entry.key + '"]');
+        if (btn) {
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        }
+      }
+    }
+    allPanels.forEach(function (entry) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'r3-section-tab';
+      btn.dataset.r3Section = entry.key;
+      btn.setAttribute('role', 'tab');
+      btn.appendChild(document.createTextNode(entry.label));
+      var badge = document.createElement('span');
+      badge.className = 'r3-count';
+      badge.textContent = String(entry.count);
+      btn.appendChild(badge);
+      btn.addEventListener('click', function () { selectSection(entry.key); });
+      subTabs.appendChild(btn);
+    });
+    structurePanel.parentNode.insertBefore(subTabs, structurePanel);
+    selectSection(activeKey);
+  }
+
   function r3EnhanceDataGrid() {
     var table = document.getElementById('table');
     if (!table || table.dataset.r3Grid === '1') return;
@@ -1236,6 +1430,7 @@ function adminer_object()
   function r3Init() {
     r3EnhanceUi();
     r3InitCreateTable();
+    r3EnhanceTablePage();
     r3EnhanceDataGrid();
     r3RecordLoadedScripts();
     if (r3BootTimer) {

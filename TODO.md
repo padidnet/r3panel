@@ -543,3 +543,13 @@ each item is a concrete change, not a framework.
       `r3panel update 0.9.22` on `botsaz-pizza` (job 22 completed, backup
       `/var/backups/r3panel/updates/20261225T082752Z-0.9.21-to-0.9.22`).
       Verified health, config/PIDs unchanged, ACME active and served markers.
+
+
+## Done — v0.9.23 Adminer table workspace audit
+
+- [x] Table pages now have table title kicker, Data/Structure tabs, clearer
+      Edit table/Add row actions.
+- [x] Structure page converted to tabbed Columns/Indexes/Foreign keys/Checks/
+      Triggers panels with counts, empty states and renamed actions.
+- [x] Styled structure grid and panel cards; docs/parity/integration/version
+      updated to 0.9.23.

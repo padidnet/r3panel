@@ -885,8 +885,13 @@ Adminer donation link; no Adminer logout button); a left sidebar with table
 search containing refresh and a `…` actions menu (New table, New query, Import,
 Export) inside the search field and a bordered, shaded collapsible table list
 with structure actions; and a centered main table/content view. The breadcrumb
-path sits left with the jump/search field right-aligned and icon-labelled. Data
-table pages are enhanced into a modern grid with row numbers, sticky column
+path sits left with the jump/search field right-aligned and icon-labelled. Table
+pages now get a structured workspace: a table title with a `Table data` /
+`Table structure` kicker, a clean Data/Structure tab bar with `Edit table` and
+`Add row` actions, and on the structure page tabbed section panels for Columns,
+Indexes, Foreign keys, Checks and Triggers with counts, friendly empty states
+and renamed actions (Manage indexes, Add foreign key, Add check, Add trigger).
+Data pages are enhanced into a modern grid with row numbers, sticky column
 headers, alternating row shading and clickable cells that open the existing
 Adminer edit page. Database and language pickers are custom dropdowns backed by
 Adminer's existing native selects and change handlers; existing Adminer

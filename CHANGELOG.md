@@ -3,6 +3,21 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.23 — 2026-12-25
+
+### Changed
+
+- Reworked Adminer table pages into a cleaner explorer workspace:
+  - page title becomes table name with `Table data` / `Table structure` kicker;
+  - Data and Structure are now clear tabs instead of action buttons;
+  - Alter table / New item renamed to `Edit table` / `Add row` with clear icons;
+  - structure page stacks in tabbed panels for Columns, Indexes, Foreign keys,
+    Checks and Triggers with row counts, hidden duplicate headings, empty-state
+    messages and clearer actions (`Manage indexes`, `Add foreign key`,
+    `Add check`, `Add trigger`);
+  - Columns table and data grid share modern sticky-header, bordered-row styling.
+- Added a shield icon for Checks tabs and updated docs/parity/integration.
+
 ## v0.9.22 — 2026-12-25
 
 ### Changed
