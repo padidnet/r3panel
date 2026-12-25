@@ -676,3 +676,17 @@ each item is a concrete change, not a framework.
 - [x] r3panel wrapper passes r3panel brand + light/dark tokens via
       `window.AdminerThemeConfig`; wrapper/updater docs/parity/integration
       updated; embedded theme source/assets removed from r3panel.
+- [x] Public generic theme repo `padidnet/adminer-r3panel-theme` created and
+      maintained by `padidadmin`; pinned commit
+      `b33197db6755e9566e00d9d00a2ab6ced7f494c7` with `adminer.js`
+      `a849394d…` and `adminer.css` `5ddf0f8a…`; theme CI green, migrated
+      off the temporary MehrWizard collaborator.
+- [x] CI run `51782386971` passed on main `429d13a`; release workflow
+      `51782733184` published signed **v0.9.30**. One-time transition installed
+      the new verified updater then ran `r3panel update 0.9.30` on
+      `botsaz-pizza` (job 30 completed, updater downloaded/verified pinned raw
+      theme during prepare, backup
+      `/var/backups/r3panel/updates/20261225T121152Z-0.9.29-to-0.9.30`).
+      Verified health, config/PIDs unchanged, ACME active, wrapper/JST/CSS
+      hashes match pinned values, config script + nonce tag served, generic
+      theme markers present, unauth asset 401.
