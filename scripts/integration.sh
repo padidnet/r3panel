@@ -370,8 +370,8 @@ grep -Fq -- '--r3-surface: var(--surface)' /tmp/adminer-theme.css
 ! grep -Fq 'input[type="submit"][name="drop"]' /tmp/adminer-theme.css
 ! grep -Fq 'Databases are managed from the r3panel panel' /tmp/adminer-theme.css
 for marker in r3-adminer-header r3-sidebar r3-dropdown-menu r3-new-ellipsis \
-    r3-user-dropdown r3-data-workspace r3-breadcrumb-add-row r3-table-edit \
-    r3-create-hint r3-create-error r3-pagination-info r3-section-tabs; do
+    user-menu-trigger r3-data-workspace r3-breadcrumb-add-row r3-table-edit \
+    r3-create-hint r3-create-error r3-pagination-info tab-bar r3-section-tabs; do
     grep -Fq "$marker" /tmp/adminer-theme.js
 done
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \

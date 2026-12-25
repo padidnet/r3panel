@@ -995,7 +995,10 @@ code and streams that root-owned bundle through the existing auth-gated Adminer
 PHP route, so routine updates do not need to touch nginx config. The Solid shell mounts panel-owned header/sidebar/
 breadcrumb/content chrome and portals native Adminer forms, tables, structure
 panels and hidden controls into stable slots, keeping stock Adminer
-authentication, CSRF, POSTs and inline scripts untouched. It owns custom
+authentication, CSRF, POSTs and inline scripts untouched. It reuses the panel's
+presentational Solid components and styles (`Logo`, `Avatar`, `Button`,
+`Badge`, `TabBar`, branding, shared tokens and CSS primitives) while leaving
+router/session-bound panel components out of the Adminer bundle. It owns custom
 database/language dropdowns, table search/actions/pencil edit-table buttons,
 structure section tabs, the Excel-like data explorer (native table grid,
 Solid pagination, clickable cells, no duplicate toolbar/search/filter form),

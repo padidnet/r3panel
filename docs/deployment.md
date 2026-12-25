@@ -891,7 +891,11 @@ no embedded theme JavaScript.
 The SolidJS shell mounts its own header/sidebar/breadcrumb/content layout and
 portals the native Adminer forms, tables, panels and hidden form controls into
 stable slots, leaving Adminer's authentication, CSRF, POSTs and inline scripts
-authoritative. It provides custom database/language dropdowns, sidebar table
+authoritative. It reuses the panel's presentational Solid components and styles
+(`Logo`, `Avatar`, `Button`, `Badge`, `TabBar`, branding + shared tokens/CSS
+primitives) rather than duplicating those primitives; router/session-bound
+panel components (AppHeader/AppShell/RoleLayout/pages) are intentionally not
+imported. It provides custom database/language dropdowns, sidebar table
 search/actions/pencil edit-table button, structure section tabs, the
 Excel-like data grid and pagination, and soft navigation (fetch + DOMParser +
 History API with nonce-bound body-script re-execution and prefetch); native

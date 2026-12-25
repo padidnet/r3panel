@@ -3,6 +3,20 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.29 — 2026-12-25
+
+### Changed
+
+- Reused the panel's presentational Solid components in the Adminer shell:
+  `Logo`, `Avatar`, `Button`, `Badge` and `TabBar` (with optional badge
+  support), plus the panel's branding signal and component CSS primitives, so
+  the Adminer header, user menu, buttons, badges and structure tabs share the
+  same look and implementation. Router/session-bound panel components are not
+  imported into the Adminer bundle.
+- Replaced the custom header brand mark, user trigger/dropdown styling,
+  structure tabs and pagination buttons with the shared panel components and
+  classes; kept only Adminer-specific layout/adapter styles.
+
 ## v0.9.28 — 2026-12-25
 
 ### Changed

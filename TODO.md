@@ -647,3 +647,12 @@ each item is a concrete change, not a framework.
       completed, backup `/var/backups/r3panel/updates/20261225T110942Z-0.9.27-to-0.9.28`).
       Verified health, config/PIDs unchanged, ACME active, served JS/CSS match
       installed hashes, nonce script tag present, unauth asset requests 401.
+
+
+## Done — v0.9.29 Reuse panel Solid components in Adminer shell
+
+- [x] Adminer shell imports panel Logo, Avatar, Button, Badge, TabBar and
+      branding; added optional TabBar badge prop for Adminer section counts.
+- [x] Copied required panel component CSS primitives into Adminer stylesheet;
+      removed duplicate custom user/dropdown/tab/pagination styling.
+- [x] Updated parity/integration markers/docs/version to 0.9.29.

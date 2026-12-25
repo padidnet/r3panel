@@ -79,7 +79,7 @@ function extractActionLinks(container: Element | null): ActionLink[] {
 function addActionRowButton(breadcrumb: HTMLElement | null, href: string): void {
   if (!breadcrumb) return;
   const button = document.createElement("a");
-  button.className = "r3-add-row-button r3-breadcrumb-add-row";
+  button.className = "btn btn-primary btn-sm r3-add-row-button r3-breadcrumb-add-row";
   button.href = href;
   button.textContent = "Add row";
   button.title = "Insert a new row";

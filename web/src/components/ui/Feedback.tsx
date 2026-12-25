@@ -110,7 +110,7 @@ export function PageHeader(props: { title: string; subtitle?: string; actions?: 
 }
 
 export function TabBar<T extends string>(props: {
-  tabs: { id: T; label: string; icon?: JSX.Element }[];
+  tabs: { id: T; label: string; icon?: JSX.Element; badge?: string | number }[];
   active: T;
   onSelect: (id: T) => void;
 }) {
@@ -127,6 +127,9 @@ export function TabBar<T extends string>(props: {
           >
             {tab.icon}
             {tab.label}
+            <Show when={tab.badge !== undefined}>
+              <span class="tab-badge">{tab.badge}</span>
+            </Show>
           </button>
         )}
       </For>

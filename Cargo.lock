@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "r3panel"
-version = "0.9.28"
+version = "0.9.29"
 dependencies = [
  "argon2",
  "chacha20poly1305",

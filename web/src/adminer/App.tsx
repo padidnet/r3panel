@@ -9,6 +9,11 @@ import {
   type JSX,
 } from "solid-js";
 import { Portal } from "solid-js/web";
+import { Logo } from "../components/Logo";
+import { Avatar } from "../components/Avatar";
+import { Button } from "../components/ui/Button";
+import { Badge, TabBar } from "../components/ui/Feedback";
+import { branding } from "../lib/branding";
 import type { ActionLink, AdminerModel, StructureSection } from "./types";
 
 function SidebarIcon() {
@@ -16,15 +21,6 @@ function SidebarIcon() {
     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.6" />
       <path d="M6 2.5v11" stroke="currentColor" stroke-width="1.6" />
-    </svg>
-  );
-}
-
-function BrandMark() {
-  return (
-    <svg viewBox="0 0 502.4 502.4" aria-hidden="true">
-      <polygon fill="var(--logo-light)" points="125.6,467.2 0,251.2 125.6,35.2 376.8,35.2 502.4,251.2 376.8,467.2" />
-      <polygon fill="var(--logo-dark)" points="125.6,467.2 0,251.2 219.2,180.8 376.8,35.2 502.4,251.2 350.4,427.2" />
     </svg>
   );
 }
@@ -110,7 +106,7 @@ function Dropdown(props: {
     <div class={`r3-dropdown${props.class ? ` ${props.class}` : ""}${open() ? " open" : ""}`} ref={wrap}>
       <button
         type="button"
-        class="r3-dropdown-button"
+        class="input r3-dropdown-button"
         aria-haspopup="listbox"
         aria-expanded={open() ? "true" : "false"}
         aria-label={props.ariaLabel}
@@ -123,7 +119,7 @@ function Dropdown(props: {
         <span class="r3-dropdown-chevron"><ChevronIcon /></span>
       </button>
       <Show when={open()}>
-        <div class="r3-dropdown-menu" role="listbox" onClick={(event) => event.stopPropagation()}>
+        <div class="header-menu r3-dropdown-menu" role="listbox" onClick={(event) => event.stopPropagation()}>
           <For each={props.options}>
             {(option) => {
               const hasGroup = Boolean(option.group);
@@ -133,11 +129,11 @@ function Dropdown(props: {
               return (
                 <>
                   <Show when={showGroup}>
-                    <div class="r3-dropdown-group">{option.group}</div>
+                    <div class="user-menu-role-label r3-dropdown-group">{option.group}</div>
                   </Show>
                   <button
                     type="button"
-                    class={`r3-dropdown-option${option.value === props.value ? " selected" : ""}`}
+                    class={`menu-item r3-dropdown-option${option.value === props.value ? " selected" : ""}`}
                     role="option"
                     aria-selected={option.value === props.value ? "true" : "false"}
                     onClick={() => {
@@ -203,10 +199,10 @@ function UserMenu(props: { model: AdminerModel }) {
   });
   const username = () => props.model.username || "Account";
   return (
-    <div class="r3-user-menu" ref={wrap}>
+    <div class="user-menu r3-user-menu" ref={wrap}>
       <button
         type="button"
-        class="r3-user-trigger"
+        class="user-menu-trigger"
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         onClick={(event) => {
@@ -214,22 +210,25 @@ function UserMenu(props: { model: AdminerModel }) {
           setOpen(!open());
         }}
       >
-        <span class="r3-user-avatar" aria-hidden="true">{username().charAt(0).toUpperCase()}</span>
-        <span class="r3-user-name">{username()}</span>
-        <span class="r3-user-chevron"><ChevronIcon /></span>
+        <Avatar name={username()} />
+        <span class="user-menu-copy">
+          <span class="user-menu-name">{username()}</span>
+        </span>
+        <span class="user-menu-chevron"><ChevronIcon /></span>
       </button>
       <Show when={open()}>
-        <div class="r3-user-dropdown" role="menu" onClick={(event) => event.stopPropagation()}>
+        <div class="header-menu user-menu-panel" role="menu" onClick={(event) => event.stopPropagation()}>
           <Show when={props.model.langSelect}>
             {(select) => (
               <div class="r3-dropdown-row">
-                <span class="r3-dropdown-label">Language</span>
+                <span class="user-menu-role-label">Language</span>
                 <NativeSelectPicker select={select()} label="Language" class="r3-lang-picker" />
               </div>
             )}
           </Show>
+          <div class="user-menu-divider" aria-hidden="true" />
           <Show when={props.model.donationHref}>
-            <a class="r3-user-donate" href={props.model.donationHref} target="_blank" rel="noreferrer noopener">
+            <a class="menu-item" href={props.model.donationHref} target="_blank" rel="noreferrer noopener">
               ♥ Donate to Adminer
             </a>
           </Show>
@@ -311,19 +310,22 @@ function Sidebar(props: { model: AdminerModel }) {
             value={query()}
             onInput={(event) => filterTables(event.currentTarget.value)}
           />
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             class="r3-icon-button r3-sidebar-refresh"
             title="Refresh"
             aria-label="Refresh"
+            icon={<RefreshIcon />}
             onClick={() => location.reload()}
-          >
-            <RefreshIcon />
-          </button>
+          />
           <Show when={props.model.actions.length > 0}>
             <div class="r3-new-menu" ref={actionsWrap}>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 class="r3-new-button"
                 aria-haspopup="menu"
                 aria-expanded={actionsOpen() ? "true" : "false"}
@@ -335,7 +337,7 @@ function Sidebar(props: { model: AdminerModel }) {
                 }}
               >
                 <span class="r3-new-ellipsis" aria-hidden="true">…</span>
-              </button>
+              </Button>
               <Show when={actionsOpen()}>
                 <div class="r3-new-menu-list" role="menu">
                   <For each={props.model.actions}>{(action) => renderAction(action)}</For>
@@ -354,7 +356,7 @@ function Sidebar(props: { model: AdminerModel }) {
           onClick={() => setTablesCollapsed(!tablesCollapsed())}
         >
           <span>Tables</span>
-          <span class="r3-count">{props.model.tableCount}</span>
+          <Badge tone="neutral">{props.model.tableCount}</Badge>
         </button>
         <div class="r3-sidebar-section-body" hidden={tablesCollapsed()}>
           <div ref={tablesHost} />
@@ -436,8 +438,10 @@ function Pagination(props: { rows: HTMLTableRowElement[] }) {
           </select>
         </label>
         <span class="r3-page-nav">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             class="r3-page-button r3-page-prev"
             title="Previous page"
             aria-label="Previous page"
@@ -445,27 +449,31 @@ function Pagination(props: { rows: HTMLTableRowElement[] }) {
             onClick={() => setPage(Math.max(0, safePage() - 1))}
           >
             <span aria-hidden="true">‹</span>
-          </button>
+          </Button>
           <span class="r3-page-numbers">
             <For each={items()}>
               {(item) =>
                 item === "ellipsis" ? (
                   <span class="r3-page-ellipsis">…</span>
                 ) : (
-                  <button
+                  <Button
                     type="button"
+                    variant={item === safePage() ? "primary" : "ghost"}
+                    size="sm"
                     class={`r3-page-number${item === safePage() ? " active" : ""}`}
                     aria-current={item === safePage() ? "page" : undefined}
                     onClick={() => setPage(item)}
                   >
                     {item + 1}
-                  </button>
+                  </Button>
                 )
               }
             </For>
           </span>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             class="r3-page-button r3-page-next"
             title="Next page"
             aria-label="Next page"
@@ -473,7 +481,7 @@ function Pagination(props: { rows: HTMLTableRowElement[] }) {
             onClick={() => setPage(Math.min(pages() - 1, safePage() + 1))}
           >
             <span aria-hidden="true">›</span>
-          </button>
+          </Button>
         </span>
       </div>
     </div>
@@ -495,23 +503,15 @@ function StructureTabs(props: { sections: StructureSection[] }) {
       section.panel.hidden = section.key !== activeKey;
     }
   });
+  const tabs = () =>
+    props.sections.map((section) => ({
+      id: section.key,
+      label: section.label,
+      badge: section.count,
+    }));
   return (
-    <div class="r3-section-tabs" role="tablist" aria-label="Table structure sections">
-      <For each={props.sections}>
-        {(section) => (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={active() === section.key ? "true" : "false"}
-            class={`r3-section-tab${active() === section.key ? " active" : ""}`}
-            data-r3-section={section.key}
-            onClick={() => setActive(section.key)}
-          >
-            {section.label}
-            <span class="r3-count">{section.count}</span>
-          </button>
-        )}
-      </For>
+    <div class="r3-section-tabs-host" role="tablist" aria-label="Table structure sections">
+      <TabBar tabs={tabs()} active={active()} onSelect={(id) => setActive(id)} />
     </div>
   );
 }
@@ -525,18 +525,25 @@ function Header(props: {
     <header class="r3-adminer-header">
       <div class="r3-header-inner">
         <div class="r3-header-left">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             class="r3-sidebar-toggle"
             title="Toggle sidebar"
             aria-label="Toggle sidebar"
             aria-expanded={props.sidebarOpen() ? "true" : "false"}
+            icon={<SidebarIcon />}
             onClick={props.onToggleSidebar}
-          >
-            <SidebarIcon />
-          </button>
-          <span class="r3-brand" aria-label="r3panel Adminer">
-            <BrandMark />
+          />
+          <span class="header-brand r3-brand" aria-label="r3panel Adminer">
+            <span class="brand-mark">
+              <Logo class="brand-logo" />
+            </span>
+            <span class="brand-copy">
+              <strong class="brand-title">{branding().title}</strong>
+              <span class="brand-description">Adminer</span>
+            </span>
           </span>
           <Show when={props.model.dbSelect}>
             {(select) => (
@@ -619,10 +626,16 @@ export function AdminerApp(props: { model: AdminerModel }): JSX.Element {
 
   if (model.loginPage) {
     return (
-      <div class="r3-login-shell">
+      <div class="login-screen r3-login-shell">
         <div class="r3-login-panel">
-          <div class="r3-login-brand" aria-label="r3panel">
-            <span class="r3-brand"><BrandMark /></span>
+          <div class="login-brand" aria-label="r3panel Adminer">
+            <span class="brand-mark login-brand-mark">
+              <Logo class="login-logo" />
+            </span>
+            <div>
+              <h1>{branding().title}</h1>
+              <p>Adminer database manager</p>
+            </div>
           </div>
           <div class="r3-login-content" ref={contentHost} />
         </div>

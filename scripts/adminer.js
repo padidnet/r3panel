@@ -2,6 +2,8 @@
   "use strict";
   const IS_DEV = false;
   const equalFn = (a, b) => a === b;
+  const $PROXY = /* @__PURE__ */ Symbol("solid-proxy");
+  const SUPPORTS_PROXY = typeof Proxy === "function";
   const $TRACK = /* @__PURE__ */ Symbol("solid-track");
   const signalOptions = {
     equals: equalFn
@@ -86,6 +88,20 @@
     } finally {
       Listener = listener;
     }
+  }
+  function on(deps, fn, options) {
+    const isArray = Array.isArray(deps);
+    let prevInput;
+    return (prevValue) => {
+      let input;
+      if (isArray) {
+        input = Array(deps.length);
+        for (let i = 0; i < deps.length; i++) input[i] = deps[i]();
+      } else input = deps();
+      const result = untrack(() => fn(input, prevInput, prevValue));
+      prevInput = input;
+      return result;
+    };
   }
   function onMount(fn) {
     createEffect(() => untrack(fn));
@@ -460,6 +476,156 @@
   function createComponent(Comp, props) {
     return untrack(() => Comp(props || {}));
   }
+  function trueFn() {
+    return true;
+  }
+  const propTraps = {
+    get(_, property, receiver) {
+      if (property === $PROXY) return receiver;
+      return _.get(property);
+    },
+    has(_, property) {
+      if (property === $PROXY) return true;
+      return _.has(property);
+    },
+    set: trueFn,
+    deleteProperty: trueFn,
+    getOwnPropertyDescriptor(_, property) {
+      return {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return _.get(property);
+        },
+        set: trueFn,
+        deleteProperty: trueFn
+      };
+    },
+    ownKeys(_) {
+      return _.keys();
+    }
+  };
+  function resolveSource(s) {
+    return !(s = typeof s === "function" ? s() : s) ? {} : s;
+  }
+  function resolveSources() {
+    for (let i = 0, length = this.length; i < length; ++i) {
+      const v = this[i]();
+      if (v !== void 0) return v;
+    }
+  }
+  function mergeProps(...sources) {
+    let proxy = false;
+    for (let i = 0; i < sources.length; i++) {
+      const s = sources[i];
+      proxy = proxy || !!s && $PROXY in s;
+      sources[i] = typeof s === "function" ? (proxy = true, createMemo(s)) : s;
+    }
+    if (SUPPORTS_PROXY && proxy) {
+      return new Proxy({
+        get(property) {
+          for (let i = sources.length - 1; i >= 0; i--) {
+            const v = resolveSource(sources[i])[property];
+            if (v !== void 0) return v;
+          }
+        },
+        has(property) {
+          for (let i = sources.length - 1; i >= 0; i--) {
+            if (property in resolveSource(sources[i])) return true;
+          }
+          return false;
+        },
+        keys() {
+          const keys = [];
+          for (let i = 0; i < sources.length; i++) keys.push(...Object.keys(resolveSource(sources[i])));
+          return [...new Set(keys)];
+        }
+      }, propTraps);
+    }
+    const sourcesMap = {};
+    const defined = /* @__PURE__ */ Object.create(null);
+    for (let i = sources.length - 1; i >= 0; i--) {
+      const source = sources[i];
+      if (!source) continue;
+      const sourceKeys = Object.getOwnPropertyNames(source);
+      for (let i2 = sourceKeys.length - 1; i2 >= 0; i2--) {
+        const key = sourceKeys[i2];
+        if (key === "__proto__" || key === "constructor") continue;
+        const desc = Object.getOwnPropertyDescriptor(source, key);
+        if (!defined[key]) {
+          defined[key] = desc.get ? {
+            enumerable: true,
+            configurable: true,
+            get: resolveSources.bind(sourcesMap[key] = [desc.get.bind(source)])
+          } : desc.value !== void 0 ? desc : void 0;
+        } else {
+          const sources2 = sourcesMap[key];
+          if (sources2) {
+            if (desc.get) sources2.push(desc.get.bind(source));
+            else if (desc.value !== void 0) sources2.push(() => desc.value);
+          }
+        }
+      }
+    }
+    const target = {};
+    const definedKeys = Object.keys(defined);
+    for (let i = definedKeys.length - 1; i >= 0; i--) {
+      const key = definedKeys[i], desc = defined[key];
+      if (desc && desc.get) Object.defineProperty(target, key, desc);
+      else target[key] = desc ? desc.value : void 0;
+    }
+    return target;
+  }
+  function splitProps(props, ...keys) {
+    const len = keys.length;
+    if (SUPPORTS_PROXY && $PROXY in props) {
+      const blocked = len > 1 ? keys.flat() : keys[0];
+      const claimed = /* @__PURE__ */ new Set();
+      const res = keys.map((k) => {
+        const owned = k.filter((property) => !claimed.has(property) && (claimed.add(property), true));
+        return new Proxy({
+          get(property) {
+            return owned.includes(property) ? props[property] : void 0;
+          },
+          has(property) {
+            return owned.includes(property) && property in props;
+          },
+          keys() {
+            return owned.filter((property) => property in props);
+          }
+        }, propTraps);
+      });
+      res.push(new Proxy({
+        get(property) {
+          return blocked.includes(property) ? void 0 : props[property];
+        },
+        has(property) {
+          return blocked.includes(property) ? false : property in props;
+        },
+        keys() {
+          return Object.keys(props).filter((k) => !blocked.includes(k));
+        }
+      }, propTraps));
+      return res;
+    }
+    const objects = [];
+    for (let i = 0; i <= len; i++) {
+      objects[i] = {};
+    }
+    for (const propName of Object.getOwnPropertyNames(props)) {
+      let keyIndex = len;
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].includes(propName)) {
+          keyIndex = i;
+          break;
+        }
+      }
+      const desc = Object.getOwnPropertyDescriptor(props, propName);
+      const isDefaultDesc = !desc.get && !desc.set && desc.enumerable && desc.writable && desc.configurable;
+      isDefaultDesc ? objects[keyIndex][propName] = desc.value : Object.defineProperty(objects[keyIndex], propName, desc);
+    }
+    return objects;
+  }
   const narrowedError = (name) => `Stale read from <${name}>.`;
   function For(props) {
     const fallback = "fallback" in props && {
@@ -486,6 +652,169 @@
       return props.fallback;
     }, void 0, void 0);
   }
+  const booleans = [
+    "allowfullscreen",
+    "async",
+    "alpha",
+    "autofocus",
+    "autoplay",
+    "checked",
+    "controls",
+    "default",
+    "disabled",
+    "formnovalidate",
+    "hidden",
+    "indeterminate",
+    "inert",
+    "ismap",
+    "loop",
+    "multiple",
+    "muted",
+    "nomodule",
+    "novalidate",
+    "open",
+    "playsinline",
+    "readonly",
+    "required",
+    "reversed",
+    "seamless",
+    "selected",
+    "adauctionheaders",
+    "browsingtopics",
+    "credentialless",
+    "defaultchecked",
+    "defaultmuted",
+    "defaultselected",
+    "defer",
+    "disablepictureinpicture",
+    "disableremoteplayback",
+    "preservespitch",
+    "shadowrootclonable",
+    "shadowrootcustomelementregistry",
+    "shadowrootdelegatesfocus",
+    "shadowrootserializable",
+    "sharedstoragewritable"
+  ];
+  const Properties = /* @__PURE__ */ new Set([
+    "className",
+    "value",
+    "readOnly",
+    "noValidate",
+    "formNoValidate",
+    "isMap",
+    "noModule",
+    "playsInline",
+    "adAuctionHeaders",
+    "allowFullscreen",
+    "browsingTopics",
+    "defaultChecked",
+    "defaultMuted",
+    "defaultSelected",
+    "disablePictureInPicture",
+    "disableRemotePlayback",
+    "preservesPitch",
+    "shadowRootClonable",
+    "shadowRootCustomElementRegistry",
+    "shadowRootDelegatesFocus",
+    "shadowRootSerializable",
+    "sharedStorageWritable",
+    ...booleans
+  ]);
+  const ChildProperties = /* @__PURE__ */ new Set(["innerHTML", "textContent", "innerText", "children"]);
+  const Aliases = /* @__PURE__ */ Object.assign(/* @__PURE__ */ Object.create(null), {
+    className: "class",
+    htmlFor: "for"
+  });
+  const PropAliases = /* @__PURE__ */ Object.assign(/* @__PURE__ */ Object.create(null), {
+    class: "className",
+    novalidate: {
+      $: "noValidate",
+      FORM: 1
+    },
+    formnovalidate: {
+      $: "formNoValidate",
+      BUTTON: 1,
+      INPUT: 1
+    },
+    ismap: {
+      $: "isMap",
+      IMG: 1
+    },
+    nomodule: {
+      $: "noModule",
+      SCRIPT: 1
+    },
+    playsinline: {
+      $: "playsInline",
+      VIDEO: 1
+    },
+    readonly: {
+      $: "readOnly",
+      INPUT: 1,
+      TEXTAREA: 1
+    },
+    adauctionheaders: {
+      $: "adAuctionHeaders",
+      IFRAME: 1
+    },
+    allowfullscreen: {
+      $: "allowFullscreen",
+      IFRAME: 1
+    },
+    browsingtopics: {
+      $: "browsingTopics",
+      IMG: 1
+    },
+    defaultchecked: {
+      $: "defaultChecked",
+      INPUT: 1
+    },
+    defaultmuted: {
+      $: "defaultMuted",
+      AUDIO: 1,
+      VIDEO: 1
+    },
+    defaultselected: {
+      $: "defaultSelected",
+      OPTION: 1
+    },
+    disablepictureinpicture: {
+      $: "disablePictureInPicture",
+      VIDEO: 1
+    },
+    disableremoteplayback: {
+      $: "disableRemotePlayback",
+      AUDIO: 1,
+      VIDEO: 1
+    },
+    preservespitch: {
+      $: "preservesPitch",
+      AUDIO: 1,
+      VIDEO: 1
+    },
+    shadowrootclonable: {
+      $: "shadowRootClonable",
+      TEMPLATE: 1
+    },
+    shadowrootdelegatesfocus: {
+      $: "shadowRootDelegatesFocus",
+      TEMPLATE: 1
+    },
+    shadowrootserializable: {
+      $: "shadowRootSerializable",
+      TEMPLATE: 1
+    },
+    sharedstoragewritable: {
+      $: "sharedStorageWritable",
+      IFRAME: 1,
+      IMG: 1
+    }
+  });
+  function getPropAlias(prop, tagName) {
+    const a = PropAliases[prop];
+    return typeof a === "object" ? a[tagName] ? a["$"] : void 0 : a;
+  }
+  const DelegatedEvents = /* @__PURE__ */ new Set(["beforeinput", "click", "dblclick", "contextmenu", "focusin", "focusout", "input", "keydown", "keyup", "mousedown", "mousemove", "mouseout", "mouseover", "mouseup", "pointerdown", "pointermove", "pointerout", "pointerover", "pointerup", "touchend", "touchmove", "touchstart"]);
   function reconcileArrays(parentNode, a, b) {
     let bLength = b.length, aEnd = a.length, bEnd = bLength, aStart = 0, bStart = 0, after = a[aEnd - 1].nextSibling, map = null;
     while (aStart < aEnd || bStart < bEnd) {
@@ -549,11 +878,11 @@
   function template(html, isImportNode, isSVG, isMathML) {
     let node;
     const create = () => {
-      const t = document.createElement("template");
+      const t = isMathML ? document.createElementNS("http://www.w3.org/1998/Math/MathML", "template") : document.createElement("template");
       t.innerHTML = html;
-      return t.content.firstChild;
+      return isSVG ? t.content.firstChild.firstChild : isMathML ? t.firstChild : t.content.firstChild;
     };
-    const fn = () => (node || (node = create())).cloneNode(true);
+    const fn = isImportNode ? () => untrack(() => document.importNode(node || (node = create()), true)) : () => (node || (node = create())).cloneNode(true);
     fn.cloneNode = fn;
     return fn;
   }
@@ -571,17 +900,67 @@
     if (value == null) node.removeAttribute(name);
     else node.setAttribute(name, value);
   }
+  function setBoolAttribute(node, name, value) {
+    value ? node.setAttribute(name, "") : node.removeAttribute(name);
+  }
   function className(node, value) {
     if (value == null) node.removeAttribute("class");
     else node.className = value;
   }
   function addEventListener(node, name, handler, delegate) {
-    {
+    if (delegate) {
       if (Array.isArray(handler)) {
         node[`$$${name}`] = handler[0];
         node[`$$${name}Data`] = handler[1];
       } else node[`$$${name}`] = handler;
+    } else if (Array.isArray(handler)) {
+      const handlerFn = handler[0];
+      node.addEventListener(name, handler[0] = (e) => handlerFn.call(node, handler[1], e));
+    } else node.addEventListener(name, handler, typeof handler !== "function" && handler);
+  }
+  function classList(node, value, prev = {}) {
+    const classKeys = Object.keys(value || {}), prevKeys = Object.keys(prev);
+    let i, len;
+    for (i = 0, len = prevKeys.length; i < len; i++) {
+      const key = prevKeys[i];
+      if (!key || key === "undefined" || value[key]) continue;
+      toggleClassKey(node, key, false);
+      delete prev[key];
     }
+    for (i = 0, len = classKeys.length; i < len; i++) {
+      const key = classKeys[i], classValue = !!value[key];
+      if (!key || key === "undefined" || prev[key] === classValue || !classValue) continue;
+      toggleClassKey(node, key, true);
+      prev[key] = classValue;
+    }
+    return prev;
+  }
+  function style(node, value, prev) {
+    if (!value) return prev ? setAttribute(node, "style") : value;
+    const nodeStyle = node.style;
+    if (typeof value === "string") return nodeStyle.cssText = value;
+    typeof prev === "string" && (nodeStyle.cssText = prev = void 0);
+    prev || (prev = {});
+    value || (value = {});
+    let v, s;
+    for (s in prev) {
+      value[s] == null && nodeStyle.removeProperty(s);
+      delete prev[s];
+    }
+    for (s in value) {
+      v = value[s];
+      if (v !== prev[s]) {
+        nodeStyle.setProperty(s, v);
+        prev[s] = v;
+      }
+    }
+    return prev;
+  }
+  function spread(node, props = {}, isSVG, skipChildren) {
+    const prevProps = {};
+    createRenderEffect(() => typeof props.ref === "function" && use(props.ref, node));
+    createRenderEffect(() => assign(node, props, isSVG, true, prevProps, true));
+    return prevProps;
   }
   function use(fn, element, arg) {
     return untrack(() => fn(element, arg));
@@ -590,6 +969,74 @@
     if (marker !== void 0 && !initial) initial = [];
     if (typeof accessor !== "function") return insertExpression(parent, accessor, initial, marker);
     createRenderEffect((current) => insertExpression(parent, accessor(), current, marker), initial);
+  }
+  function assign(node, props, isSVG, skipChildren, prevProps = {}, skipRef = false) {
+    props || (props = {});
+    for (const prop in prevProps) {
+      if (!(prop in props)) {
+        if (prop === "children") continue;
+        prevProps[prop] = assignProp(node, prop, null, prevProps[prop], isSVG, skipRef, props);
+      }
+    }
+    for (const prop in props) {
+      if (prop === "children") {
+        continue;
+      }
+      const value = props[prop];
+      prevProps[prop] = assignProp(node, prop, value, prevProps[prop], isSVG, skipRef, props);
+    }
+  }
+  function toPropertyName(name) {
+    return name.toLowerCase().replace(/-([a-z])/g, (_, w) => w.toUpperCase());
+  }
+  function toggleClassKey(node, key, value) {
+    const classNames = key.trim().split(/\s+/);
+    for (let i = 0, nameLen = classNames.length; i < nameLen; i++) node.classList.toggle(classNames[i], value);
+  }
+  function assignProp(node, prop, value, prev, isSVG, skipRef, props) {
+    let isCE, isProp, isChildProp, propAlias, forceProp;
+    if (prop === "style") return style(node, value, prev);
+    if (prop === "classList") return classList(node, value, prev);
+    if (value === prev) return prev;
+    if (prop === "ref") {
+      if (!skipRef) value(node);
+    } else if (prop.slice(0, 3) === "on:") {
+      const e = prop.slice(3);
+      prev && node.removeEventListener(e, prev, typeof prev !== "function" && prev);
+      value && node.addEventListener(e, value, typeof value !== "function" && value);
+    } else if (prop.slice(0, 10) === "oncapture:") {
+      const e = prop.slice(10);
+      prev && node.removeEventListener(e, prev, true);
+      value && node.addEventListener(e, value, true);
+    } else if (prop.slice(0, 2) === "on") {
+      const name = prop.slice(2).toLowerCase();
+      const delegate = DelegatedEvents.has(name);
+      if (!delegate && prev) {
+        const h = Array.isArray(prev) ? prev[0] : prev;
+        node.removeEventListener(name, h);
+      }
+      if (delegate || value) {
+        addEventListener(node, name, value, delegate);
+        delegate && delegateEvents([name]);
+      }
+    } else if (prop.slice(0, 5) === "attr:") {
+      setAttribute(node, prop.slice(5), value);
+    } else if (prop.slice(0, 5) === "bool:") {
+      setBoolAttribute(node, prop.slice(5), value);
+    } else if ((forceProp = prop.slice(0, 5) === "prop:") || (isChildProp = ChildProperties.has(prop)) || ((propAlias = getPropAlias(prop, node.tagName)) || (isProp = Properties.has(prop))) || (isCE = node.nodeName.includes("-") || "is" in props)) {
+      if (forceProp) {
+        prop = prop.slice(5);
+        isProp = true;
+      }
+      if (prop === "class" || prop === "className") className(node, value);
+      else if (isCE && !isProp && !isChildProp) node[toPropertyName(prop)] = value;
+      else if ((prop === "value" || prop === "defaultValue") && (node.nodeName === "INPUT" || node.nodeName === "TEXTAREA"))
+        node[propAlias || prop] = value ?? "";
+      else node[propAlias || prop] = value;
+    } else {
+      setAttribute(node, Aliases[prop] || prop, value);
+    }
+    return value;
   }
   function eventHandler(e) {
     let node = e.target;
@@ -784,21 +1231,334 @@
     });
     return marker;
   }
-  var _tmpl$ = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><rect x=2 y=2.5 width=12 height=11 rx=2 stroke=currentColor stroke-width=1.6></rect><path d="M6 2.5v11"stroke=currentColor stroke-width=1.6>`), _tmpl$2 = /* @__PURE__ */ template(`<svg viewBox="0 0 502.4 502.4"aria-hidden=true><polygon fill=var(--logo-light) points="125.6,467.2 0,251.2 125.6,35.2 376.8,35.2 502.4,251.2 376.8,467.2"></polygon><polygon fill=var(--logo-dark) points="125.6,467.2 0,251.2 219.2,180.8 376.8,35.2 502.4,251.2 350.4,427.2">`), _tmpl$3 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><path d="m4 6 4 4 4-4"stroke=currentColor stroke-width=1.7 stroke-linecap=round stroke-linejoin=round>`), _tmpl$4 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><circle cx=7 cy=7 r=4.2 stroke=currentColor stroke-width=1.6></circle><path d="m10.2 10.2 3.3 3.3"stroke=currentColor stroke-width=1.6 stroke-linecap=round>`), _tmpl$5 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><path d="M13 8a5 5 0 1 1-1.4-3.5M13 2.5V5h-2.5"stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round>`), _tmpl$6 = /* @__PURE__ */ template(`<div class=r3-dropdown-menu role=listbox>`), _tmpl$7 = /* @__PURE__ */ template(`<div><button type=button class=r3-dropdown-button aria-haspopup=listbox><span class=r3-dropdown-value></span><span class=r3-dropdown-chevron>`), _tmpl$8 = /* @__PURE__ */ template(`<div class=r3-dropdown-group>`), _tmpl$9 = /* @__PURE__ */ template(`<button type=button role=option>`), _tmpl$0 = /* @__PURE__ */ template(`<a class=r3-user-donate target=_blank rel="noreferrer noopener">♥ Donate to Adminer`), _tmpl$1 = /* @__PURE__ */ template(`<div class=r3-user-dropdown role=menu>`), _tmpl$10 = /* @__PURE__ */ template(`<div class=r3-user-menu><button type=button class=r3-user-trigger aria-haspopup=menu><span class=r3-user-avatar aria-hidden=true></span><span class=r3-user-name></span><span class=r3-user-chevron>`), _tmpl$11 = /* @__PURE__ */ template(`<div class=r3-dropdown-row><span class=r3-dropdown-label>Language`), _tmpl$12 = /* @__PURE__ */ template(`<a>`), _tmpl$13 = /* @__PURE__ */ template(`<div class=r3-new-menu-list role=menu>`), _tmpl$14 = /* @__PURE__ */ template(`<div class=r3-new-menu><button type=button class=r3-new-button aria-haspopup=menu aria-label="More actions"title=Actions><span class=r3-new-ellipsis aria-hidden=true>…`), _tmpl$15 = /* @__PURE__ */ template(`<div class=r3-sidebar-empty>`), _tmpl$16 = /* @__PURE__ */ template(`<div class="r3-sidebar-section r3-sidebar-logins"><button type=button class=r3-sidebar-section-toggle><span>Logins</span></button><div class=r3-sidebar-section-body>`), _tmpl$17 = /* @__PURE__ */ template(`<aside id=r3-sidebar class=r3-sidebar aria-label="Database navigation"><div class=r3-sidebar-tools><div class=r3-sidebar-search><span class=r3-sidebar-search-icon aria-hidden=true></span><input type=search placeholder="Search tables"aria-label="Search tables"><button type=button class="r3-icon-button r3-sidebar-refresh"title=Refresh aria-label=Refresh></button></div></div><div class=r3-sidebar-section><button type=button class=r3-sidebar-section-toggle><span>Tables</span><span class=r3-count></span></button><div class=r3-sidebar-section-body><div>`), _tmpl$18 = /* @__PURE__ */ template(`<div class=r3-data-pagination><span class=r3-pagination-info></span><div class=r3-pagination-controls><label class=r3-page-size>Rows per page<select aria-label="Rows per page"><option value=25>25</option><option value=50>50</option><option value=100>100</option></select></label><span class=r3-page-nav><button type=button class="r3-page-button r3-page-prev"title="Previous page"aria-label="Previous page"><span aria-hidden=true>‹</span></button><span class=r3-page-numbers></span><button type=button class="r3-page-button r3-page-next"title="Next page"aria-label="Next page"><span aria-hidden=true>›`), _tmpl$19 = /* @__PURE__ */ template(`<span class=r3-page-ellipsis>…`), _tmpl$20 = /* @__PURE__ */ template(`<button type=button>`), _tmpl$21 = /* @__PURE__ */ template(`<div class=r3-section-tabs role=tablist aria-label="Table structure sections">`), _tmpl$22 = /* @__PURE__ */ template(`<button type=button role=tab><span class=r3-count>`), _tmpl$23 = /* @__PURE__ */ template(`<header class=r3-adminer-header><div class=r3-header-inner><div class=r3-header-left><button type=button class=r3-sidebar-toggle title="Toggle sidebar"aria-label="Toggle sidebar"></button><span class=r3-brand aria-label="r3panel Adminer"></span></div><div class=r3-header-right>`), _tmpl$24 = /* @__PURE__ */ template(`<div class=r3-db-picker><span class=r3-db-label>Database:`), _tmpl$25 = /* @__PURE__ */ template(`<div class=r3-login-shell><div class=r3-login-panel><div class=r3-login-brand aria-label=r3panel><span class=r3-brand></span></div><div class=r3-login-content>`), _tmpl$26 = /* @__PURE__ */ template(`<div class=r3-adminer><div class=r3-adminer-body><div class=r3-sidebar-backdrop></div><main class=r3-adminer-main><div class=r3-pagebar></div><div class=r3-content-slot></div></main></div><div class=r3-native-forms hidden>`);
+  const DEFAULT_LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 502.4 502.4"><polygon fill="#707F7D" points="125.6,467.2 0,251.2 125.6,35.2 376.8,35.2 502.4,251.2 376.8,467.2"/><polygon fill="#617270" points="125.6,467.2 0,251.2 219.2,180.8 376.8,35.2 502.4,251.2 350.4,427.2"/></svg>';
+  const DEFAULT_BRAND_LOGO = `data:image/svg+xml,${encodeURIComponent(DEFAULT_LOGO_SVG)}`;
+  const DEFAULT_BRANDING = {
+    title: "r3panel",
+    description: "rock-style control panel",
+    logo: DEFAULT_BRAND_LOGO
+  };
+  const [branding] = createSignal(DEFAULT_BRANDING);
+  var _tmpl$$3 = /* @__PURE__ */ template(`<img alt aria-hidden=true>`);
+  function Logo(props) {
+    return (() => {
+      var _el$ = _tmpl$$3();
+      setAttribute(_el$, "draggable", false);
+      createRenderEffect((_p$) => {
+        var _v$ = props.class, _v$2 = branding().logo;
+        _v$ !== _p$.e && className(_el$, _p$.e = _v$);
+        _v$2 !== _p$.t && setAttribute(_el$, "src", _p$.t = _v$2);
+        return _p$;
+      }, {
+        e: void 0,
+        t: void 0
+      });
+      return _el$;
+    })();
+  }
+  const MD5_K = new Uint32Array([
+    3614090360,
+    3905402710,
+    606105819,
+    3250441966,
+    4118548399,
+    1200080426,
+    2821735955,
+    4249261313,
+    1770035416,
+    2336552879,
+    4294925233,
+    2304563134,
+    1804603682,
+    4254626195,
+    2792965006,
+    1236535329,
+    4129170786,
+    3225465664,
+    643717713,
+    3921069994,
+    3593408605,
+    38016083,
+    3634488961,
+    3889429448,
+    568446438,
+    3275163606,
+    4107603335,
+    1163531501,
+    2850285829,
+    4243563512,
+    1735328473,
+    2368359562,
+    4294588738,
+    2272392833,
+    1839030562,
+    4259657740,
+    2763975236,
+    1272893353,
+    4139469664,
+    3200236656,
+    681279174,
+    3936430074,
+    3572445317,
+    76029189,
+    3654602809,
+    3873151461,
+    530742520,
+    3299628645,
+    4096336452,
+    1126891415,
+    2878612391,
+    4237533241,
+    1700485571,
+    2399980690,
+    4293915773,
+    2240044497,
+    1873313359,
+    4264355552,
+    2734768916,
+    1309151649,
+    4149444226,
+    3174756917,
+    718787259,
+    3951481745
+  ]);
+  const MD5_S = [
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21
+  ];
+  function rotateLeft(value, count) {
+    return value << count | value >>> 32 - count;
+  }
+  function md5Hex(input) {
+    const bytes = new TextEncoder().encode(input);
+    const paddedLength = (bytes.length + 8 >> 6) + 1 << 6;
+    const buffer = new Uint8Array(paddedLength);
+    buffer.set(bytes);
+    buffer[bytes.length] = 128;
+    const view = new DataView(buffer.buffer);
+    const bitLength = bytes.length * 8;
+    view.setUint32(paddedLength - 8, bitLength >>> 0, true);
+    view.setUint32(paddedLength - 4, Math.floor(bitLength / 4294967296), true);
+    let a0 = 1732584193;
+    let b0 = 4023233417;
+    let c0 = 2562383102;
+    let d0 = 271733878;
+    const words = new Uint32Array(16);
+    for (let offset = 0; offset < paddedLength; offset += 64) {
+      for (let index = 0; index < 16; index += 1) {
+        words[index] = view.getUint32(offset + index * 4, true);
+      }
+      let a = a0;
+      let b = b0;
+      let c = c0;
+      let d = d0;
+      for (let index = 0; index < 64; index += 1) {
+        let f;
+        let g;
+        if (index < 16) {
+          f = b & c | ~b & d;
+          g = index;
+        } else if (index < 32) {
+          f = d & b | ~d & c;
+          g = (5 * index + 1) % 16;
+        } else if (index < 48) {
+          f = b ^ c ^ d;
+          g = (3 * index + 5) % 16;
+        } else {
+          f = c ^ (b | ~d);
+          g = 7 * index % 16;
+        }
+        const sum = a + f + (MD5_K[index] ?? 0) + (words[g] ?? 0) >>> 0;
+        a = d;
+        d = c;
+        c = b;
+        b = b + rotateLeft(sum, MD5_S[index] ?? 0) >>> 0;
+      }
+      a0 = a0 + a >>> 0;
+      b0 = b0 + b >>> 0;
+      c0 = c0 + c >>> 0;
+      d0 = d0 + d >>> 0;
+    }
+    const result = new Uint8Array(16);
+    const output = new DataView(result.buffer);
+    output.setUint32(0, a0, true);
+    output.setUint32(4, b0, true);
+    output.setUint32(8, c0, true);
+    output.setUint32(12, d0, true);
+    return Array.from(result, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  function gravatarUrl(email, size = 64) {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return "";
+    return `https://secure.gravatar.com/avatar/${md5Hex(normalized)}?d=identicon&s=${size}&r=g`;
+  }
+  var _tmpl$$2 = /* @__PURE__ */ template(`<span aria-hidden=true>`), _tmpl$2$1 = /* @__PURE__ */ template(`<img alt loading=lazy referrerpolicy=no-referrer>`, true, false, false);
+  function Avatar(props) {
+    const [failed, setFailed] = createSignal(false);
+    const initial = () => (props.name.trim().slice(0, 1) || "?").toUpperCase();
+    const source = () => props.email && !failed() ? gravatarUrl(props.email, props.size === "lg" ? 80 : 64) : "";
+    createEffect(on(() => props.email, () => setFailed(false)));
+    return (() => {
+      var _el$ = _tmpl$$2();
+      insert(_el$, createComponent(Show, {
+        get when() {
+          return source();
+        },
+        get fallback() {
+          return initial();
+        },
+        children: (url) => (() => {
+          var _el$2 = _tmpl$2$1();
+          _el$2.addEventListener("error", () => setFailed(true));
+          createRenderEffect(() => setAttribute(_el$2, "src", url()));
+          return _el$2;
+        })()
+      }));
+      createRenderEffect(() => className(_el$, `user-avatar${props.size === "lg" ? " user-avatar-lg" : ""}`));
+      return _el$;
+    })();
+  }
+  var _tmpl$$1 = /* @__PURE__ */ template(`<button><span>`);
+  function Button(props) {
+    const [local, rest] = splitProps(props, ["variant", "size", "loading", "icon", "class", "disabled", "children"]);
+    const classes = () => ["btn", `btn-${local.variant ?? "secondary"}`, local.size === "sm" ? "btn-sm" : "", local.class ?? ""].filter(Boolean).join(" ");
+    return (() => {
+      var _el$ = _tmpl$$1(), _el$2 = _el$.firstChild;
+      spread(_el$, mergeProps(rest, {
+        get ["class"]() {
+          return classes();
+        },
+        get disabled() {
+          return local.disabled || local.loading;
+        }
+      }), false);
+      insert(_el$2, () => local.icon, null);
+      insert(_el$2, () => local.children, null);
+      createRenderEffect(() => className(_el$2, `btn-content${local.loading ? " btn-loading" : ""}`));
+      return _el$;
+    })();
+  }
+  var _tmpl$6$1 = /* @__PURE__ */ template(`<span>`), _tmpl$17$1 = /* @__PURE__ */ template(`<div class=tab-bar role=tablist>`), _tmpl$18$1 = /* @__PURE__ */ template(`<span class=tab-badge>`), _tmpl$19$1 = /* @__PURE__ */ template(`<button type=button role=tab>`);
+  function Badge(props) {
+    return (() => {
+      var _el$7 = _tmpl$6$1();
+      insert(_el$7, () => props.children);
+      createRenderEffect(() => className(_el$7, `badge badge-${props.tone ?? "neutral"}`));
+      return _el$7;
+    })();
+  }
+  function TabBar(props) {
+    return (() => {
+      var _el$26 = _tmpl$17$1();
+      insert(_el$26, createComponent(For, {
+        get each() {
+          return props.tabs;
+        },
+        children: (tab) => (() => {
+          var _el$27 = _tmpl$19$1();
+          _el$27.$$click = () => props.onSelect(tab.id);
+          insert(_el$27, () => tab.icon, null);
+          insert(_el$27, () => tab.label, null);
+          insert(_el$27, createComponent(Show, {
+            get when() {
+              return tab.badge !== void 0;
+            },
+            get children() {
+              var _el$28 = _tmpl$18$1();
+              insert(_el$28, () => tab.badge);
+              return _el$28;
+            }
+          }), null);
+          createRenderEffect((_p$) => {
+            var _v$ = props.active === tab.id, _v$2 = `tab${props.active === tab.id ? " tab-active" : ""}`;
+            _v$ !== _p$.e && setAttribute(_el$27, "aria-selected", _p$.e = _v$);
+            _v$2 !== _p$.t && className(_el$27, _p$.t = _v$2);
+            return _p$;
+          }, {
+            e: void 0,
+            t: void 0
+          });
+          return _el$27;
+        })()
+      }));
+      return _el$26;
+    })();
+  }
+  delegateEvents(["click"]);
+  var _tmpl$ = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><rect x=2 y=2.5 width=12 height=11 rx=2 stroke=currentColor stroke-width=1.6></rect><path d="M6 2.5v11"stroke=currentColor stroke-width=1.6>`), _tmpl$2 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><path d="m4 6 4 4 4-4"stroke=currentColor stroke-width=1.7 stroke-linecap=round stroke-linejoin=round>`), _tmpl$3 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><circle cx=7 cy=7 r=4.2 stroke=currentColor stroke-width=1.6></circle><path d="m10.2 10.2 3.3 3.3"stroke=currentColor stroke-width=1.6 stroke-linecap=round>`), _tmpl$4 = /* @__PURE__ */ template(`<svg viewBox="0 0 16 16"fill=none aria-hidden=true><path d="M13 8a5 5 0 1 1-1.4-3.5M13 2.5V5h-2.5"stroke=currentColor stroke-width=1.6 stroke-linecap=round stroke-linejoin=round>`), _tmpl$5 = /* @__PURE__ */ template(`<div class="header-menu r3-dropdown-menu"role=listbox>`), _tmpl$6 = /* @__PURE__ */ template(`<div><button type=button class="input r3-dropdown-button"aria-haspopup=listbox><span class=r3-dropdown-value></span><span class=r3-dropdown-chevron>`), _tmpl$7 = /* @__PURE__ */ template(`<div class="user-menu-role-label r3-dropdown-group">`), _tmpl$8 = /* @__PURE__ */ template(`<button type=button role=option>`), _tmpl$9 = /* @__PURE__ */ template(`<a class=menu-item target=_blank rel="noreferrer noopener">♥ Donate to Adminer`), _tmpl$0 = /* @__PURE__ */ template(`<div class="header-menu user-menu-panel"role=menu><div class=user-menu-divider aria-hidden=true>`), _tmpl$1 = /* @__PURE__ */ template(`<div class="user-menu r3-user-menu"><button type=button class=user-menu-trigger aria-haspopup=menu><span class=user-menu-copy><span class=user-menu-name></span></span><span class=user-menu-chevron>`), _tmpl$10 = /* @__PURE__ */ template(`<div class=r3-dropdown-row><span class=user-menu-role-label>Language`), _tmpl$11 = /* @__PURE__ */ template(`<a>`), _tmpl$12 = /* @__PURE__ */ template(`<span class=r3-new-ellipsis aria-hidden=true>…`), _tmpl$13 = /* @__PURE__ */ template(`<div class=r3-new-menu-list role=menu>`), _tmpl$14 = /* @__PURE__ */ template(`<div class=r3-new-menu>`), _tmpl$15 = /* @__PURE__ */ template(`<div class=r3-sidebar-empty>`), _tmpl$16 = /* @__PURE__ */ template(`<div class="r3-sidebar-section r3-sidebar-logins"><button type=button class=r3-sidebar-section-toggle><span>Logins</span></button><div class=r3-sidebar-section-body>`), _tmpl$17 = /* @__PURE__ */ template(`<aside id=r3-sidebar class=r3-sidebar aria-label="Database navigation"><div class=r3-sidebar-tools><div class=r3-sidebar-search><span class=r3-sidebar-search-icon aria-hidden=true></span><input type=search placeholder="Search tables"aria-label="Search tables"></div></div><div class=r3-sidebar-section><button type=button class=r3-sidebar-section-toggle><span>Tables</span></button><div class=r3-sidebar-section-body><div>`), _tmpl$18 = /* @__PURE__ */ template(`<span aria-hidden=true>‹`), _tmpl$19 = /* @__PURE__ */ template(`<span aria-hidden=true>›`), _tmpl$20 = /* @__PURE__ */ template(`<div class=r3-data-pagination><span class=r3-pagination-info></span><div class=r3-pagination-controls><label class=r3-page-size>Rows per page<select aria-label="Rows per page"><option value=25>25</option><option value=50>50</option><option value=100>100</option></select></label><span class=r3-page-nav><span class=r3-page-numbers>`), _tmpl$21 = /* @__PURE__ */ template(`<span class=r3-page-ellipsis>…`), _tmpl$22 = /* @__PURE__ */ template(`<div class=r3-section-tabs-host role=tablist aria-label="Table structure sections">`), _tmpl$23 = /* @__PURE__ */ template(`<header class=r3-adminer-header><div class=r3-header-inner><div class=r3-header-left><span class="header-brand r3-brand"aria-label="r3panel Adminer"><span class=brand-mark></span><span class=brand-copy><strong class=brand-title></strong><span class=brand-description>Adminer</span></span></span></div><div class=r3-header-right>`), _tmpl$24 = /* @__PURE__ */ template(`<div class=r3-db-picker><span class=r3-db-label>Database:`), _tmpl$25 = /* @__PURE__ */ template(`<div class="login-screen r3-login-shell"><div class=r3-login-panel><div class=login-brand aria-label="r3panel Adminer"><span class="brand-mark login-brand-mark"></span><div><h1></h1><p>Adminer database manager</p></div></div><div class=r3-login-content>`), _tmpl$26 = /* @__PURE__ */ template(`<div class=r3-adminer><div class=r3-adminer-body><div class=r3-sidebar-backdrop></div><main class=r3-adminer-main><div class=r3-pagebar></div><div class=r3-content-slot></div></main></div><div class=r3-native-forms hidden>`);
   function SidebarIcon() {
     return _tmpl$();
   }
-  function BrandMark() {
+  function ChevronIcon() {
     return _tmpl$2();
   }
-  function ChevronIcon() {
+  function SearchIcon() {
     return _tmpl$3();
   }
-  function SearchIcon() {
-    return _tmpl$4();
-  }
   function RefreshIcon() {
-    return _tmpl$5();
+    return _tmpl$4();
   }
   function readOptions(select, skipEmpty = false) {
     const result = [];
@@ -846,23 +1606,23 @@
     };
     let lastGroup = "";
     return (() => {
-      var _el$6 = _tmpl$7(), _el$7 = _el$6.firstChild, _el$8 = _el$7.firstChild, _el$9 = _el$8.nextSibling;
+      var _el$5 = _tmpl$6(), _el$6 = _el$5.firstChild, _el$7 = _el$6.firstChild, _el$8 = _el$7.nextSibling;
       var _ref$ = wrap;
-      typeof _ref$ === "function" ? use(_ref$, _el$6) : wrap = _el$6;
-      _el$7.$$click = (event) => {
+      typeof _ref$ === "function" ? use(_ref$, _el$5) : wrap = _el$5;
+      _el$6.$$click = (event) => {
         event.stopPropagation();
         setOpen(!open());
       };
-      insert(_el$8, currentLabel);
-      insert(_el$9, createComponent(ChevronIcon, {}));
-      insert(_el$6, createComponent(Show, {
+      insert(_el$7, currentLabel);
+      insert(_el$8, createComponent(ChevronIcon, {}));
+      insert(_el$5, createComponent(Show, {
         get when() {
           return open();
         },
         get children() {
-          var _el$0 = _tmpl$6();
-          _el$0.$$click = (event) => event.stopPropagation();
-          insert(_el$0, createComponent(For, {
+          var _el$9 = _tmpl$5();
+          _el$9.$$click = (event) => event.stopPropagation();
+          insert(_el$9, createComponent(For, {
             get each() {
               return props.options;
             },
@@ -874,45 +1634,45 @@
               return [createComponent(Show, {
                 when: showGroup,
                 get children() {
-                  var _el$1 = _tmpl$8();
-                  insert(_el$1, () => option.group);
-                  return _el$1;
+                  var _el$0 = _tmpl$7();
+                  insert(_el$0, () => option.group);
+                  return _el$0;
                 }
               }), (() => {
-                var _el$10 = _tmpl$9();
-                _el$10.$$click = () => {
+                var _el$1 = _tmpl$8();
+                _el$1.$$click = () => {
                   setOpen(false);
                   if (option.value !== props.value) props.onChange(option.value);
                 };
-                insert(_el$10, () => option.label);
+                insert(_el$1, () => option.label);
                 createRenderEffect((_p$) => {
-                  var _v$4 = `r3-dropdown-option${option.value === props.value ? " selected" : ""}`, _v$5 = option.value === props.value ? "true" : "false";
-                  _v$4 !== _p$.e && className(_el$10, _p$.e = _v$4);
-                  _v$5 !== _p$.t && setAttribute(_el$10, "aria-selected", _p$.t = _v$5);
+                  var _v$4 = `menu-item r3-dropdown-option${option.value === props.value ? " selected" : ""}`, _v$5 = option.value === props.value ? "true" : "false";
+                  _v$4 !== _p$.e && className(_el$1, _p$.e = _v$4);
+                  _v$5 !== _p$.t && setAttribute(_el$1, "aria-selected", _p$.t = _v$5);
                   return _p$;
                 }, {
                   e: void 0,
                   t: void 0
                 });
-                return _el$10;
+                return _el$1;
               })()];
             }
           }));
-          return _el$0;
+          return _el$9;
         }
       }), null);
       createRenderEffect((_p$) => {
         var _v$ = `r3-dropdown${props.class ? ` ${props.class}` : ""}${open() ? " open" : ""}`, _v$2 = open() ? "true" : "false", _v$3 = props.ariaLabel;
-        _v$ !== _p$.e && className(_el$6, _p$.e = _v$);
-        _v$2 !== _p$.t && setAttribute(_el$7, "aria-expanded", _p$.t = _v$2);
-        _v$3 !== _p$.a && setAttribute(_el$7, "aria-label", _p$.a = _v$3);
+        _v$ !== _p$.e && className(_el$5, _p$.e = _v$);
+        _v$2 !== _p$.t && setAttribute(_el$6, "aria-expanded", _p$.t = _v$2);
+        _v$3 !== _p$.a && setAttribute(_el$6, "aria-label", _p$.a = _v$3);
         return _p$;
       }, {
         e: void 0,
         t: void 0,
         a: void 0
       });
-      return _el$6;
+      return _el$5;
     })();
   }
   function NativeSelectPicker(props) {
@@ -962,29 +1722,33 @@
     });
     const username = () => props.model.username || "Account";
     return (() => {
-      var _el$11 = _tmpl$10(), _el$12 = _el$11.firstChild, _el$13 = _el$12.firstChild, _el$14 = _el$13.nextSibling, _el$15 = _el$14.nextSibling;
+      var _el$10 = _tmpl$1(), _el$11 = _el$10.firstChild, _el$12 = _el$11.firstChild, _el$13 = _el$12.firstChild, _el$14 = _el$12.nextSibling;
       var _ref$2 = wrap;
-      typeof _ref$2 === "function" ? use(_ref$2, _el$11) : wrap = _el$11;
-      _el$12.$$click = (event) => {
+      typeof _ref$2 === "function" ? use(_ref$2, _el$10) : wrap = _el$10;
+      _el$11.$$click = (event) => {
         event.stopPropagation();
         setOpen(!open());
       };
-      insert(_el$13, () => username().charAt(0).toUpperCase());
-      insert(_el$14, username);
-      insert(_el$15, createComponent(ChevronIcon, {}));
-      insert(_el$11, createComponent(Show, {
+      insert(_el$11, createComponent(Avatar, {
+        get name() {
+          return username();
+        }
+      }), _el$12);
+      insert(_el$13, username);
+      insert(_el$14, createComponent(ChevronIcon, {}));
+      insert(_el$10, createComponent(Show, {
         get when() {
           return open();
         },
         get children() {
-          var _el$16 = _tmpl$1();
-          _el$16.$$click = (event) => event.stopPropagation();
-          insert(_el$16, createComponent(Show, {
+          var _el$15 = _tmpl$0(), _el$16 = _el$15.firstChild;
+          _el$15.$$click = (event) => event.stopPropagation();
+          insert(_el$15, createComponent(Show, {
             get when() {
               return props.model.langSelect;
             },
             children: (select) => (() => {
-              var _el$18 = _tmpl$11();
+              var _el$18 = _tmpl$10();
               _el$18.firstChild;
               insert(_el$18, createComponent(NativeSelectPicker, {
                 get select() {
@@ -995,22 +1759,22 @@
               }), null);
               return _el$18;
             })()
-          }), null);
-          insert(_el$16, createComponent(Show, {
+          }), _el$16);
+          insert(_el$15, createComponent(Show, {
             get when() {
               return props.model.donationHref;
             },
             get children() {
-              var _el$17 = _tmpl$0();
+              var _el$17 = _tmpl$9();
               createRenderEffect(() => setAttribute(_el$17, "href", props.model.donationHref));
               return _el$17;
             }
           }), null);
-          return _el$16;
+          return _el$15;
         }
       }), null);
-      createRenderEffect(() => setAttribute(_el$12, "aria-expanded", open() ? "true" : "false"));
-      return _el$11;
+      createRenderEffect(() => setAttribute(_el$11, "aria-expanded", open() ? "true" : "false"));
+      return _el$10;
     })();
   }
   function Sidebar(props) {
@@ -1062,7 +1826,7 @@
       return "";
     };
     const renderAction = (action) => (() => {
-      var _el$20 = _tmpl$12();
+      var _el$20 = _tmpl$11();
       _el$20.$$click = () => setActionsOpen(false);
       insert(_el$20, () => action.label);
       createRenderEffect((_p$) => {
@@ -1077,54 +1841,85 @@
       return _el$20;
     })();
     return (() => {
-      var _el$21 = _tmpl$17(), _el$22 = _el$21.firstChild, _el$23 = _el$22.firstChild, _el$24 = _el$23.firstChild, _el$25 = _el$24.nextSibling, _el$26 = _el$25.nextSibling, _el$30 = _el$22.nextSibling, _el$31 = _el$30.firstChild, _el$32 = _el$31.firstChild, _el$33 = _el$32.nextSibling, _el$34 = _el$31.nextSibling, _el$35 = _el$34.firstChild;
+      var _el$21 = _tmpl$17(), _el$22 = _el$21.firstChild, _el$23 = _el$22.firstChild, _el$24 = _el$23.firstChild, _el$25 = _el$24.nextSibling, _el$29 = _el$22.nextSibling, _el$30 = _el$29.firstChild;
+      _el$30.firstChild;
+      var _el$32 = _el$30.nextSibling, _el$33 = _el$32.firstChild;
       insert(_el$24, createComponent(SearchIcon, {}));
       _el$25.$$input = (event) => filterTables(event.currentTarget.value);
-      _el$26.$$click = () => location.reload();
-      insert(_el$26, createComponent(RefreshIcon, {}));
+      insert(_el$23, createComponent(Button, {
+        type: "button",
+        variant: "ghost",
+        size: "sm",
+        "class": "r3-icon-button r3-sidebar-refresh",
+        title: "Refresh",
+        "aria-label": "Refresh",
+        get icon() {
+          return createComponent(RefreshIcon, {});
+        },
+        onClick: () => location.reload()
+      }), null);
       insert(_el$23, createComponent(Show, {
         get when() {
           return props.model.actions.length > 0;
         },
         get children() {
-          var _el$27 = _tmpl$14(), _el$28 = _el$27.firstChild;
+          var _el$26 = _tmpl$14();
           var _ref$3 = actionsWrap;
-          typeof _ref$3 === "function" ? use(_ref$3, _el$27) : actionsWrap = _el$27;
-          _el$28.$$click = (event) => {
-            event.stopPropagation();
-            setActionsOpen(!actionsOpen());
-          };
-          insert(_el$27, createComponent(Show, {
+          typeof _ref$3 === "function" ? use(_ref$3, _el$26) : actionsWrap = _el$26;
+          insert(_el$26, createComponent(Button, {
+            type: "button",
+            variant: "ghost",
+            size: "sm",
+            "class": "r3-new-button",
+            "aria-haspopup": "menu",
+            get ["aria-expanded"]() {
+              return actionsOpen() ? "true" : "false";
+            },
+            "aria-label": "More actions",
+            title: "Actions",
+            onClick: (event) => {
+              event.stopPropagation();
+              setActionsOpen(!actionsOpen());
+            },
+            get children() {
+              return _tmpl$12();
+            }
+          }), null);
+          insert(_el$26, createComponent(Show, {
             get when() {
               return actionsOpen();
             },
             get children() {
-              var _el$29 = _tmpl$13();
-              insert(_el$29, createComponent(For, {
+              var _el$28 = _tmpl$13();
+              insert(_el$28, createComponent(For, {
                 get each() {
                   return props.model.actions;
                 },
                 children: (action) => renderAction(action)
               }));
-              return _el$29;
+              return _el$28;
             }
           }), null);
-          createRenderEffect(() => setAttribute(_el$28, "aria-expanded", actionsOpen() ? "true" : "false"));
-          return _el$27;
+          return _el$26;
         }
       }), null);
-      _el$31.$$click = () => setTablesCollapsed(!tablesCollapsed());
-      insert(_el$33, () => props.model.tableCount);
+      _el$30.$$click = () => setTablesCollapsed(!tablesCollapsed());
+      insert(_el$30, createComponent(Badge, {
+        tone: "neutral",
+        get children() {
+          return props.model.tableCount;
+        }
+      }), null);
       var _ref$4 = tablesHost;
-      typeof _ref$4 === "function" ? use(_ref$4, _el$35) : tablesHost = _el$35;
-      insert(_el$34, createComponent(Show, {
+      typeof _ref$4 === "function" ? use(_ref$4, _el$33) : tablesHost = _el$33;
+      insert(_el$32, createComponent(Show, {
         get when() {
           return emptyText();
         },
         get children() {
-          var _el$36 = _tmpl$15();
-          insert(_el$36, emptyText);
-          return _el$36;
+          var _el$34 = _tmpl$15();
+          insert(_el$34, emptyText);
+          return _el$34;
         }
       }), null);
       insert(_el$21, createComponent(Show, {
@@ -1132,26 +1927,26 @@
           return props.model.logins;
         },
         get children() {
-          var _el$37 = _tmpl$16(), _el$38 = _el$37.firstChild, _el$39 = _el$38.nextSibling;
-          _el$38.$$click = () => setLoginsCollapsed(!loginsCollapsed());
+          var _el$35 = _tmpl$16(), _el$36 = _el$35.firstChild, _el$37 = _el$36.nextSibling;
+          _el$36.$$click = () => setLoginsCollapsed(!loginsCollapsed());
           var _ref$5 = loginsHost;
-          typeof _ref$5 === "function" ? use(_ref$5, _el$39) : loginsHost = _el$39;
+          typeof _ref$5 === "function" ? use(_ref$5, _el$37) : loginsHost = _el$37;
           createRenderEffect((_p$) => {
             var _v$8 = loginsCollapsed() ? "false" : "true", _v$9 = loginsCollapsed();
-            _v$8 !== _p$.e && setAttribute(_el$38, "aria-expanded", _p$.e = _v$8);
-            _v$9 !== _p$.t && (_el$39.hidden = _p$.t = _v$9);
+            _v$8 !== _p$.e && setAttribute(_el$36, "aria-expanded", _p$.e = _v$8);
+            _v$9 !== _p$.t && (_el$37.hidden = _p$.t = _v$9);
             return _p$;
           }, {
             e: void 0,
             t: void 0
           });
-          return _el$37;
+          return _el$35;
         }
       }), null);
       createRenderEffect((_p$) => {
         var _v$0 = tablesCollapsed() ? "false" : "true", _v$1 = tablesCollapsed();
-        _v$0 !== _p$.e && setAttribute(_el$31, "aria-expanded", _p$.e = _v$0);
-        _v$1 !== _p$.t && (_el$34.hidden = _p$.t = _v$1);
+        _v$0 !== _p$.e && setAttribute(_el$30, "aria-expanded", _p$.e = _v$0);
+        _v$1 !== _p$.t && (_el$32.hidden = _p$.t = _v$1);
         return _p$;
       }, {
         e: void 0,
@@ -1195,45 +1990,64 @@
       return `Showing ${rangeStart() + 1}–${rangeEnd()} of ${total()} rows`;
     };
     return (() => {
-      var _el$40 = _tmpl$18(), _el$41 = _el$40.firstChild, _el$42 = _el$41.nextSibling, _el$43 = _el$42.firstChild, _el$44 = _el$43.firstChild, _el$45 = _el$44.nextSibling, _el$46 = _el$43.nextSibling, _el$47 = _el$46.firstChild, _el$48 = _el$47.nextSibling, _el$49 = _el$48.nextSibling;
-      insert(_el$41, info);
-      _el$45.addEventListener("change", (event) => {
+      var _el$38 = _tmpl$20(), _el$39 = _el$38.firstChild, _el$40 = _el$39.nextSibling, _el$41 = _el$40.firstChild, _el$42 = _el$41.firstChild, _el$43 = _el$42.nextSibling, _el$44 = _el$41.nextSibling, _el$46 = _el$44.firstChild;
+      insert(_el$39, info);
+      _el$43.addEventListener("change", (event) => {
         setPageSize(Number(event.currentTarget.value) || 25);
         setPage(0);
       });
-      _el$47.$$click = () => setPage(Math.max(0, safePage() - 1));
-      insert(_el$48, createComponent(For, {
+      insert(_el$44, createComponent(Button, {
+        type: "button",
+        variant: "secondary",
+        size: "sm",
+        "class": "r3-page-button r3-page-prev",
+        title: "Previous page",
+        "aria-label": "Previous page",
+        get disabled() {
+          return safePage() === 0;
+        },
+        onClick: () => setPage(Math.max(0, safePage() - 1)),
+        get children() {
+          return _tmpl$18();
+        }
+      }), _el$46);
+      insert(_el$46, createComponent(For, {
         get each() {
           return items();
         },
-        children: (item) => item === "ellipsis" ? _tmpl$19() : (() => {
-          var _el$51 = _tmpl$20();
-          _el$51.$$click = () => setPage(item);
-          insert(_el$51, item + 1);
-          createRenderEffect((_p$) => {
-            var _v$12 = `r3-page-number${item === safePage() ? " active" : ""}`, _v$13 = item === safePage() ? "page" : void 0;
-            _v$12 !== _p$.e && className(_el$51, _p$.e = _v$12);
-            _v$13 !== _p$.t && setAttribute(_el$51, "aria-current", _p$.t = _v$13);
-            return _p$;
-          }, {
-            e: void 0,
-            t: void 0
-          });
-          return _el$51;
-        })()
+        children: (item) => item === "ellipsis" ? _tmpl$21() : createComponent(Button, {
+          type: "button",
+          get variant() {
+            return item === safePage() ? "primary" : "ghost";
+          },
+          size: "sm",
+          get ["class"]() {
+            return `r3-page-number${item === safePage() ? " active" : ""}`;
+          },
+          get ["aria-current"]() {
+            return item === safePage() ? "page" : void 0;
+          },
+          onClick: () => setPage(item),
+          children: item + 1
+        })
       }));
-      _el$49.$$click = () => setPage(Math.min(pages() - 1, safePage() + 1));
-      createRenderEffect((_p$) => {
-        var _v$10 = safePage() === 0, _v$11 = safePage() >= pages() - 1;
-        _v$10 !== _p$.e && (_el$47.disabled = _p$.e = _v$10);
-        _v$11 !== _p$.t && (_el$49.disabled = _p$.t = _v$11);
-        return _p$;
-      }, {
-        e: void 0,
-        t: void 0
-      });
-      createRenderEffect(() => _el$45.value = String(pageSize()));
-      return _el$40;
+      insert(_el$44, createComponent(Button, {
+        type: "button",
+        variant: "secondary",
+        size: "sm",
+        "class": "r3-page-button r3-page-next",
+        title: "Next page",
+        "aria-label": "Next page",
+        get disabled() {
+          return safePage() >= pages() - 1;
+        },
+        onClick: () => setPage(Math.min(pages() - 1, safePage() + 1)),
+        get children() {
+          return _tmpl$19();
+        }
+      }), null);
+      createRenderEffect(() => _el$43.value = String(pageSize()));
+      return _el$38;
     })();
   }
   function StructureTabs(props) {
@@ -1245,48 +2059,57 @@
         section.panel.hidden = section.key !== activeKey;
       }
     });
+    const tabs = () => props.sections.map((section) => ({
+      id: section.key,
+      label: section.label,
+      badge: section.count
+    }));
     return (() => {
-      var _el$52 = _tmpl$21();
-      insert(_el$52, createComponent(For, {
-        get each() {
-          return props.sections;
+      var _el$49 = _tmpl$22();
+      insert(_el$49, createComponent(TabBar, {
+        get tabs() {
+          return tabs();
         },
-        children: (section) => (() => {
-          var _el$53 = _tmpl$22(), _el$54 = _el$53.firstChild;
-          _el$53.$$click = () => setActive(section.key);
-          insert(_el$53, () => section.label, _el$54);
-          insert(_el$54, () => section.count);
-          createRenderEffect((_p$) => {
-            var _v$14 = active() === section.key ? "true" : "false", _v$15 = `r3-section-tab${active() === section.key ? " active" : ""}`, _v$16 = section.key;
-            _v$14 !== _p$.e && setAttribute(_el$53, "aria-selected", _p$.e = _v$14);
-            _v$15 !== _p$.t && className(_el$53, _p$.t = _v$15);
-            _v$16 !== _p$.a && setAttribute(_el$53, "data-r3-section", _p$.a = _v$16);
-            return _p$;
-          }, {
-            e: void 0,
-            t: void 0,
-            a: void 0
-          });
-          return _el$53;
-        })()
+        get active() {
+          return active();
+        },
+        onSelect: (id) => setActive(id)
       }));
-      return _el$52;
+      return _el$49;
     })();
   }
   function Header(props) {
     return (() => {
-      var _el$55 = _tmpl$23(), _el$56 = _el$55.firstChild, _el$57 = _el$56.firstChild, _el$58 = _el$57.firstChild, _el$59 = _el$58.nextSibling, _el$60 = _el$57.nextSibling;
-      addEventListener(_el$58, "click", props.onToggleSidebar);
-      insert(_el$58, createComponent(SidebarIcon, {}));
-      insert(_el$59, createComponent(BrandMark, {}));
-      insert(_el$57, createComponent(Show, {
+      var _el$50 = _tmpl$23(), _el$51 = _el$50.firstChild, _el$52 = _el$51.firstChild, _el$53 = _el$52.firstChild, _el$54 = _el$53.firstChild, _el$55 = _el$54.nextSibling, _el$56 = _el$55.firstChild, _el$57 = _el$52.nextSibling;
+      insert(_el$52, createComponent(Button, {
+        type: "button",
+        variant: "secondary",
+        size: "sm",
+        "class": "r3-sidebar-toggle",
+        title: "Toggle sidebar",
+        "aria-label": "Toggle sidebar",
+        get ["aria-expanded"]() {
+          return props.sidebarOpen() ? "true" : "false";
+        },
+        get icon() {
+          return createComponent(SidebarIcon, {});
+        },
+        get onClick() {
+          return props.onToggleSidebar;
+        }
+      }), _el$53);
+      insert(_el$54, createComponent(Logo, {
+        "class": "brand-logo"
+      }));
+      insert(_el$56, () => branding().title);
+      insert(_el$52, createComponent(Show, {
         get when() {
           return props.model.dbSelect;
         },
         children: (select) => (() => {
-          var _el$61 = _tmpl$24();
-          _el$61.firstChild;
-          insert(_el$61, createComponent(NativeSelectPicker, {
+          var _el$58 = _tmpl$24();
+          _el$58.firstChild;
+          insert(_el$58, createComponent(NativeSelectPicker, {
             get select() {
               return select();
             },
@@ -1295,10 +2118,10 @@
             skipEmpty: true,
             "class": "r3-db-picker-select"
           }), null);
-          return _el$61;
+          return _el$58;
         })()
       }), null);
-      insert(_el$60, createComponent(Show, {
+      insert(_el$57, createComponent(Show, {
         get when() {
           return props.model.username;
         },
@@ -1324,8 +2147,7 @@
           });
         }
       }));
-      createRenderEffect(() => setAttribute(_el$58, "aria-expanded", props.sidebarOpen() ? "true" : "false"));
-      return _el$55;
+      return _el$50;
     })();
   }
   function AdminerApp(props) {
@@ -1370,31 +2192,34 @@
     });
     if (model.loginPage) {
       return (() => {
-        var _el$63 = _tmpl$25(), _el$64 = _el$63.firstChild, _el$65 = _el$64.firstChild, _el$66 = _el$65.firstChild, _el$67 = _el$65.nextSibling;
-        insert(_el$66, createComponent(BrandMark, {}));
+        var _el$60 = _tmpl$25(), _el$61 = _el$60.firstChild, _el$62 = _el$61.firstChild, _el$63 = _el$62.firstChild, _el$64 = _el$63.nextSibling, _el$65 = _el$64.firstChild, _el$66 = _el$62.nextSibling;
+        insert(_el$63, createComponent(Logo, {
+          "class": "login-logo"
+        }));
+        insert(_el$65, () => branding().title);
         var _ref$6 = contentHost;
-        typeof _ref$6 === "function" ? use(_ref$6, _el$67) : contentHost = _el$67;
-        return _el$63;
+        typeof _ref$6 === "function" ? use(_ref$6, _el$66) : contentHost = _el$66;
+        return _el$60;
       })();
     }
     return (() => {
-      var _el$68 = _tmpl$26(), _el$69 = _el$68.firstChild, _el$70 = _el$69.firstChild, _el$71 = _el$70.nextSibling, _el$72 = _el$71.firstChild, _el$73 = _el$72.nextSibling, _el$74 = _el$69.nextSibling;
-      insert(_el$68, createComponent(Header, {
+      var _el$67 = _tmpl$26(), _el$68 = _el$67.firstChild, _el$69 = _el$68.firstChild, _el$70 = _el$69.nextSibling, _el$71 = _el$70.firstChild, _el$72 = _el$71.nextSibling, _el$73 = _el$68.nextSibling;
+      insert(_el$67, createComponent(Header, {
         model,
         sidebarOpen: () => !sidebarCollapsed() || sidebarOpen(),
         onToggleSidebar: toggleSidebar
-      }), _el$69);
-      insert(_el$69, createComponent(Sidebar, {
+      }), _el$68);
+      insert(_el$68, createComponent(Sidebar, {
         model
-      }), _el$70);
-      _el$70.$$click = () => setSidebarOpen(false);
+      }), _el$69);
+      _el$69.$$click = () => setSidebarOpen(false);
       var _ref$7 = breadcrumbHost;
-      typeof _ref$7 === "function" ? use(_ref$7, _el$72) : breadcrumbHost = _el$72;
+      typeof _ref$7 === "function" ? use(_ref$7, _el$71) : breadcrumbHost = _el$71;
       var _ref$8 = contentHost;
-      typeof _ref$8 === "function" ? use(_ref$8, _el$73) : contentHost = _el$73;
+      typeof _ref$8 === "function" ? use(_ref$8, _el$72) : contentHost = _el$72;
       var _ref$9 = hiddenFormsHost;
-      typeof _ref$9 === "function" ? use(_ref$9, _el$74) : hiddenFormsHost = _el$74;
-      insert(_el$68, createComponent(Show, {
+      typeof _ref$9 === "function" ? use(_ref$9, _el$73) : hiddenFormsHost = _el$73;
+      insert(_el$67, createComponent(Show, {
         get when() {
           return model.dataPage;
         },
@@ -1418,7 +2243,7 @@
           }
         })
       }), null);
-      insert(_el$68, createComponent(Show, {
+      insert(_el$67, createComponent(Show, {
         get when() {
           return model.structurePage;
         },
@@ -1435,7 +2260,7 @@
           }
         })
       }), null);
-      return _el$68;
+      return _el$67;
     })();
   }
   delegateEvents(["click", "input"]);
@@ -1504,7 +2329,7 @@
   function addActionRowButton(breadcrumb, href) {
     if (!breadcrumb) return;
     const button = document.createElement("a");
-    button.className = "r3-add-row-button r3-breadcrumb-add-row";
+    button.className = "btn btn-primary btn-sm r3-add-row-button r3-breadcrumb-add-row";
     button.href = href;
     button.textContent = "Add row";
     button.title = "Insert a new row";
