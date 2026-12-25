@@ -571,3 +571,9 @@ each item is a concrete change, not a framework.
 - [x] Rewrote top-level const/let to var when re-executing body scripts under
       soft navigation to prevent redeclaration errors.
 - [x] Docs/parity/integration/version updated to 0.9.24.
+- [x] CI run `51760063600` passed on main `057aea8`; release workflow
+      `51760567384` published signed **v0.9.24**. Installed root-owned wrapper
+      `0644` (`e341b536…`) and `adminer.css` `0644` (`f6c3b5e8…`) then ran
+      `r3panel update 0.9.24` on `botsaz-pizza` (job 24 completed, backup
+      `/var/backups/r3panel/updates/20261225T091207Z-0.9.23-to-0.9.24`).
+      Verified health, config/PIDs unchanged, ACME active and served markers.
