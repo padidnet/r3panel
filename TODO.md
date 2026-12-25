@@ -626,3 +626,16 @@ each item is a concrete change, not a framework.
       `/var/backups/r3panel/updates/20261225T103540Z-0.9.26-to-0.9.27`).
       Verified health, config/PIDs unchanged, ACME active, old toolbar/search
       markers gone from served wrapper/CSS, breadcrumb add-row marker present.
+
+
+## Done — v0.9.28 SolidJS Adminer theme and thin wrapper
+
+- [x] Added shared `web/src/tokens.css` imported by panel WebUI and Adminer.
+- [x] Added typed SolidJS Adminer shell (`web/src/adminer/`), Vite library
+      build emitting root-owned `scripts/adminer.js` + `scripts/adminer.css`.
+- [x] Added thin `scripts/adminer-wrapper.php`; removed embedded JS heredoc;
+      wrapper emits nonce external adminer.js and keeps server-side guards.
+- [x] Installer/update/nginx/release/integration/parity wired for JS+CSS+
+      wrapper assets; update backs up/restores atomically.
+- [x] Redesigned shell layout with shared tokens; native content portaled into
+      slots; deleted accumulated theme override scripts/styles.

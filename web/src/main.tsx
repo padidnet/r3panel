@@ -1,6 +1,7 @@
 import { render } from "solid-js/web";
 import { App } from "./app";
 import { initTheme } from "./lib/theme";
+import "./tokens.css";
 import "./styles.css";
 
 initTheme();

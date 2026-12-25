@@ -3,6 +3,26 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.28 — 2026-12-25
+
+### Changed
+
+- Rewrote the Adminer theme as a typed SolidJS application in
+  `web/src/adminer/` built by `web/adminer.vite.config.ts` into root-owned
+  `scripts/adminer.js` and `scripts/adminer.css`, sharing the WebUI design
+  tokens from `web/src/tokens.css`. The Solid shell mounts the header,
+  sidebar, custom dropdowns, structure tabs, Excel-like data explorer and
+  pagination, portals native Adminer forms/tables into stable slots, and keeps
+  Adminer auth/CSRF/forms/inline scripts and soft GET navigation intact.
+- Replaced the giant inline wrapper enhancement heredoc with the thin
+  standalone `scripts/adminer-wrapper.php` (installed as `/usr/share/r3panel/index.php`);
+  it emits a nonce-protected external `adminer.js` tag and keeps server-side
+  permission blocks, auto-login, InnoDB defaults and the 100-row default.
+- Wired build/install/update/release/integration/parity for `adminer.js`:
+  nginx serves both theme assets auth-gated beside Adminer, and `r3panel
+  update` now atomically installs the root-owned Adminer wrapper/JS/CSS with
+  backup and rollback.
+
 ## v0.9.27 — 2026-12-25
 
 ### Changed

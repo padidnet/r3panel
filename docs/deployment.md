@@ -28,10 +28,13 @@ upstream assets at install time with verified SHA-256 checksums:
 | Dufs aarch64 tarball | 0.47.0 | `faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a` |
 
 The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
-`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/adminer.css`);
+`/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/index.php`,
+`/usr/share/r3panel/adminer.js`, `/usr/share/r3panel/adminer.css`);
 the static WebUI is installed from `--web-dir`, a local `web/dist` build, or the
-packaged `web/` directory to `/usr/share/r3panel/web`. The upstream assets are
-not vendored in this repository; the WebUI is built from `web/` source in CI.
+packaged `web/` directory to `/usr/share/r3panel/web`. The upstream Adminer and
+Dufs files are not vendored in this repository; the WebUI and the Adminer theme
+(`scripts/adminer.js` + `scripts/adminer.css`) are built from `web/` source in
+CI and committed as generated static assets.
 
 Options:
 
@@ -869,72 +872,40 @@ user sees all databases granted to their account; open
 `https://panel.example.com/adminer/<username>/` or add `?db=<name>` to select one.
 Never include the Adminer route in a hosted site block.
 
-The installer also places the self-hosted `r3panel-theme-adminer` stylesheet at
-root-owned `0644` `/usr/share/r3panel/adminer.css` from `scripts/adminer.css`.
-Adminer automatically detects this file beside `adminer.php` without modifying
-stock upstream Adminer. nginx serves it only through the auth-gated
-`/adminer/<username>/adminer.css` location, and the stylesheet mirrors the
-WebUI palette and logo with no external assets or third-party theme dependency.
-It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
-loads its bundled dark stylesheet first, then this root-owned override) and uses
-a small same-origin, nonce-protected wrapper enhancement (no external requests,
-no eval, no new DB access) to reorganize Adminer into a sidebar + table-view
-layout: a slim header with logo/sidebar toggle, custom database dropdown
-aligned beside the logo, and user dropdown (custom language dropdown plus
-Adminer donation link; no Adminer logout button); a left sidebar with table
-search containing refresh and a `…` actions menu (New table, New query, Import,
-Export) inside the search field and a bordered, shaded collapsible table list
-with a pencil edit-table action in place of the structure button; and a
-centered main table/content view. The breadcrumb path sits left with the
-jump/search field right-aligned and icon-labelled. Table pages no longer render
-the redundant page title/toolbar or Data/Structure tabs: structure pages start
-directly with tabbed section panels for Columns, Indexes, Foreign keys, Checks
-and Triggers (with counts, friendly empty states and renamed actions), while
-data pages are a single Excel-like explorer card. Each table loads up to 100
-rows by default; the existing breadcrumb search field remains the only search
-bar and the `Add row` button sits directly beside it (no second toolbar or
-search field). The data card removes Adminer's filter form, the SQL query line
-and inline Import (Import stays in the sidebar `…` menu), leaving the grid and
-pagination. The full-width grid has row numbers, sticky column headers,
-vertical/horizontal grid lines, zebra rows and clickable cells that open the
-existing Adminer edit page; pagination sits directly under the grid with rows-per-page selector
-(25/50/100), numbered page buttons with ellipses and Previous/Next arrows,
-plus a compact bulk-action footer. The Adminer logo no longer links to adminer.org; the header
-shows `Database:` beside the database dropdown and the empty database option is
-hidden. Soft-navigation body scripts skip the one-time Adminer
-bootstrap constants, mutate the existing `indexColumns` object when present,
-and isolate other top-level `const`/`let` scripts in function scopes so
-repeated inline Adminer scripts do not throw redeclaration errors. Database and language pickers are custom dropdowns backed by
-Adminer's existing native selects and change handlers; existing Adminer
-links/forms and permission blocks remain unchanged. Navigation between Adminer GET pages is progressively enhanced with fetch +
-DOMParser + History API: same-origin Adminer links prefetch on hover/focus,
-swap the body DOM synchronously, execute Adminer's inline page scripts with the
-current CSP nonce, update the sidebar/table list, and restore scroll for
-back/forward without a full page reload. POST forms, downloads, external links,
-meta/control clicks and hash links use normal browser navigation; non-HTML or
-unexpected responses fall back to a normal load. A top progress bar and early
-boot visibility guard avoid un-enhanced/restyled flashes. The theme also hides
-panel-managed or unavailable controls
-(database creation/deletion controls, server
-privileges/process/variables/status/user links and kill/grant/revoke actions).
-Table creation, alteration, move, truncate and drop controls remain visible. The root-owned wrapper additionally blocks database
-creation (`database=` without `db=`), database-list deletion (POST `drop`
-without `db=` or with `database=`), and server/user administration actions
-server-side with `403`; table-context actions remain allowed and normal
-database/table SQL, import/export and SQL console requests are checked by
-MariaDB grants (no global `CREATE`, explicit database-scoped privileges
-including table `DROP`). New-table forms default to **InnoDB** (the
-MySQL/MariaDB default engine, labelled `InnoDB (MySQL default)`) instead of
-Adminer's ambiguous `(engine)` placeholder, show a short create-table hint,
-and reject submission client-side when no column name is filled in so the
-confusing `CREATE TABLE name ();` SQL error is avoided. Adminer is otherwise
-stock upstream UI; these are small wrapper/theme additions only.
-Recheck the theme visually when bumping upstream Adminer because
-its selectors can change between releases; never edit `adminer.php` to adjust
-the theme. Routine `r3panel update` does not modify Adminer assets or this
-theme; install the new `scripts/adminer.css` root-owned at
-`/usr/share/r3panel/adminer.css` or rerun `scripts/install.sh` when the theme
-changes.
+The installer places the self-hosted `r3panel-theme-adminer` stylesheet and
+SolidJS shell bundle at root-owned `0644` `/usr/share/r3panel/adminer.css`
+and `/usr/share/r3panel/adminer.js`, built from `web/src/adminer/` plus the
+shared `web/src/tokens.css` palette by `npm run build` in `web/`
+(`adminer.vite.config.ts`, unminified for auditability). Adminer auto-detects
+`adminer.css` beside stock `adminer.php`; nginx serves the stylesheet through
+the auth-gated `/adminer/<username>/adminer.css` location, and the thin wrapper
+streams `adminer.js` with a JavaScript content type through the auth-gated
+Adminer PHP route (so routine updates do not require an nginx config change).
+The root-owned PHP wrapper is the standalone
+`scripts/adminer-wrapper.php` installed as `/usr/share/r3panel/index.php`; it
+stays thin and owns only authentication hand-off, `InnoDB` defaults, the
+`limit=100` explorer fetch default, server-side `403` blocks, and emitting the
+nonce-protected external `<script src='adminer.js?...' defer>` tag. It contains
+no embedded theme JavaScript.
+
+The SolidJS shell mounts its own header/sidebar/breadcrumb/content layout and
+portals the native Adminer forms, tables, panels and hidden form controls into
+stable slots, leaving Adminer's authentication, CSRF, POSTs and inline scripts
+authoritative. It provides custom database/language dropdowns, sidebar table
+search/actions/pencil edit-table button, structure section tabs, the
+Excel-like data grid and pagination, and soft navigation (fetch + DOMParser +
+History API with nonce-bound body-script re-execution and prefetch); native
+forms/downloads/external/hash links retain normal browser behavior. The
+adapter removes redundant table titles/toolbars, Adminer's data filter form,
+SQL query line and inline Import, and places the `Add row` button beside the
+existing breadcrumb search field. Login pages use a dedicated centered shell.
+The wrapper theme hides panel-managed/unavailable controls and enforces `403`
+server-side for database creation/deletion and unavailable server/user actions;
+table-context actions remain allowed and MariaDB grants remain the boundary.
+Routes/forms not covered by a slot are left as native Adminer content, styled
+through the shared tokens. Routine `r3panel update` installs the root-owned
+wrapper, `adminer.js` and `adminer.css` atomically (backed up and restored on
+rollback), so theme changes no longer require manual copying.
 
 ## 11. SFTP
 

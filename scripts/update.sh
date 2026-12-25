@@ -25,6 +25,9 @@ HELPER_PATH=/usr/local/libexec/r3panel-helper
 UPDATER_PATH=/usr/local/sbin/r3panel-update
 WEB_ROOT=/usr/share/r3panel
 WEB_PATH=$WEB_ROOT/web
+ADMINER_WRAPPER_PATH=$WEB_ROOT/index.php
+ADMINER_JS_PATH=$WEB_ROOT/adminer.js
+ADMINER_CSS_PATH=$WEB_ROOT/adminer.css
 BACKUP_ROOT=/var/backups/r3panel/updates
 LOCK_FILE=/run/lock/r3panel-update.lock
 DEFAULT_RELEASE_BASE=https://github.com/padidnet/r3panel/releases/download
@@ -280,6 +283,9 @@ record_manifest() {
 update_manifest() {
     [ -f "$MANIFEST" ] && [ ! -L "$MANIFEST" ] || return 1
     record_manifest "file|$UPDATER_PATH" || return 1
+    record_manifest "file|$ADMINER_WRAPPER_PATH" || return 1
+    record_manifest "file|$ADMINER_JS_PATH" || return 1
+    record_manifest "file|$ADMINER_CSS_PATH" || return 1
     record_manifest "dir|$WEB_PATH" || return 1
     record_manifest "data_dir|/var/backups/r3panel" || return 1
     (cd "$NEW_ROOT/web" && find . -type d -print) | LC_ALL=C sort > "$STAGE/manifest-dirs.$$" || return 1
@@ -486,7 +492,8 @@ extract_release_package() {
         fail "package contains symlinks"
     fi
     NEW_ROOT="$STAGE/extract/$expected_top"
-    for required in r3panel r3panel-helper scripts/update.sh web/index.html; do
+    for required in r3panel r3panel-helper scripts/update.sh web/index.html \
+        scripts/adminer-wrapper.php scripts/adminer.js scripts/adminer.css; do
         [ -f "$NEW_ROOT/$required" ] && [ ! -L "$NEW_ROOT/$required" ] \
             || fail "package is missing $required"
     done
@@ -583,6 +590,18 @@ copy_backup_control_files() {
         cp -a "$UPDATER_PATH" "$BACKUP_DIR/r3panel-update" || fail "cannot back up updater"
         HAD_UPDATER=1
     fi
+    for adminer_backup in \
+        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH" \
+        "adminer.js:$ADMINER_JS_PATH" \
+        "adminer.css:$ADMINER_CSS_PATH"; do
+        adminer_name=${adminer_backup%%:*}
+        adminer_source=${adminer_backup#*:}
+        if [ -e "$adminer_source" ]; then
+            [ ! -L "$adminer_source" ] || fail "refusing symlinked Adminer asset $adminer_source"
+            cp -a "$adminer_source" "$BACKUP_DIR/$adminer_name" \
+                || fail "cannot back up Adminer asset $adminer_source"
+        fi
+    done
     HAD_WEB=0
     if [ -d "$WEB_PATH" ] && [ ! -L "$WEB_PATH" ]; then
         tar -C "$WEB_ROOT" -czf "$BACKUP_DIR/web.tar.gz" web || fail "cannot back up WebUI"
@@ -734,9 +753,24 @@ restore_metadata_backup() {
     fi
 }
 
+restore_adminer_assets() {
+    for adminer_restore in \
+        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH" \
+        "adminer.js:$ADMINER_JS_PATH" \
+        "adminer.css:$ADMINER_CSS_PATH"; do
+        adminer_name=${adminer_restore%%:*}
+        adminer_target=${adminer_restore#*:}
+        if [ -f "$BACKUP_DIR/$adminer_name" ] && [ ! -L "$BACKUP_DIR/$adminer_name" ]; then
+            install_atomic "$BACKUP_DIR/$adminer_name" "$adminer_target" 0644 || return 1
+        fi
+    done
+    return 0
+}
+
 restore_backup() {
     validate_restore_inputs || return 1
     restore_release_files || return 1
+    restore_adminer_assets || return 1
     restore_web_backup || return 1
     restore_state_backup || return 1
     restore_metadata_backup || return 1
@@ -916,6 +950,9 @@ activate_release_files() {
     install_atomic "$NEW_ROOT/r3panel" "$BIN_PATH" 0755 || fail "cannot install r3panel binary"
     install_atomic "$NEW_ROOT/r3panel-helper" "$HELPER_PATH" 0755 || fail "cannot install helper binary"
     install_atomic "$NEW_ROOT/scripts/update.sh" "$UPDATER_PATH" 0755 || fail "cannot install updater"
+    install_atomic "$NEW_ROOT/scripts/adminer-wrapper.php" "$ADMINER_WRAPPER_PATH" 0644 || fail "cannot install Adminer wrapper"
+    install_atomic "$NEW_ROOT/scripts/adminer.js" "$ADMINER_JS_PATH" 0644 || fail "cannot install Adminer JS shell"
+    install_atomic "$NEW_ROOT/scripts/adminer.css" "$ADMINER_CSS_PATH" 0644 || fail "cannot install Adminer CSS"
     sync_web_dir "$NEW_ROOT/web" || fail "cannot install WebUI assets"
     update_manifest || fail "cannot update install manifest"
     installed_line=$("$BIN_PATH" version 2>/dev/null) || fail "installed r3panel binary cannot run"
@@ -976,7 +1013,7 @@ main_update() {
         echo "  target    : $NEW_VERSION"
         echo "  package   : $PKG_BASENAME (sha256 $PKG_SHA)"
         echo "  signature : verified with $TRUSTED_KEY_PATH"
-        echo "  touched   : r3panel/helper binaries, updater, $WEB_PATH"
+        echo "  touched   : r3panel/helper binaries, updater, $WEB_PATH, $ADMINER_WRAPPER_PATH/$ADMINER_JS_PATH/$ADMINER_CSS_PATH"
         echo "  quiesced  : r3panel.service, r3panel-queue.path, r3panel-helper.timer/service"
         echo "  untouched : nginx, php-fpm, MariaDB, cron, sshd, Dufs/files and hosted sites"
         echo "dry-run: no files, state or services changed"
@@ -1044,7 +1081,8 @@ Options:
   --help, -h          show this help
 
 What is replaced: /usr/local/bin/r3panel, /usr/local/libexec/r3panel-helper,
-/usr/local/sbin/r3panel-update and /usr/share/r3panel/web. The operator-owned
+/usr/local/sbin/r3panel-update, /usr/share/r3panel/web and the root-owned Adminer
+wrapper/theme assets (index.php, adminer.js, adminer.css). The operator-owned
 r3panel.conf, nginx config, systemd units and hosted-site services are never
 modified or restarted. Backups are kept root-only under /var/backups/r3panel.
 USAGE

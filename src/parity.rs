@@ -1219,7 +1219,11 @@ fn web_build_is_wired_into_the_static_installer() {
         "location ^~ /.well-known/acme-challenge/",
         "root /var/lib/r3panel-acme-www;",
         "r3panel-acme-deploy",
+        "$SCRIPT_DIR/adminer-wrapper.php",
+        "$SCRIPT_DIR/adminer.js",
         "$SCRIPT_DIR/adminer.css",
+        "/usr/share/r3panel/index.php",
+        "/usr/share/r3panel/adminer.js",
         "/usr/share/r3panel/adminer.css",
     ] {
         assert!(
@@ -1232,6 +1236,7 @@ fn web_build_is_wired_into_the_static_installer() {
 #[test]
 fn adminer_theme_is_self_hosted_and_wired() {
     let css = include_str!("../scripts/adminer.css");
+    let js = include_str!("../scripts/adminer.js");
     assert!(css.contains("r3panel-theme-adminer"));
     assert!(
         css.contains("@media (prefers-color-scheme: dark)"),
@@ -1253,44 +1258,76 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "filter: none",
         ".r3-create-hint",
         ".r3-create-error",
-        "#foot.foot",
-        "r3-icon-user",
+        "r3-icon-table",
         "mask-image: var(--r3-icon",
-        "#r3-sidebar",
-        ".r3-select-menu",
+        "#r3-adminer-root",
+        ".r3-adminer-header",
+        ".r3-sidebar",
+        ".r3-dropdown-menu",
         ".r3-new-menu",
         ".r3-new-ellipsis",
         ".r3-user-dropdown",
         ".r3-table-link",
-        "html.r3-booting body",
+        ".r3-table-edit",
         "html.r3-navigating body::before",
         "#table.r3-data-grid",
         "td.r3-data-cell",
         ".r3-section-tabs",
         ".r3-structure-grid",
         ".r3-data-workspace",
-        ".r3-add-row-button",
-        ".r3-breadcrumb-add-row",
         ".r3-data-pagination",
         ".r3-page-numbers",
-        ".r3-table-edit",
+        ".r3-add-row-button",
+        ".r3-breadcrumb-add-row",
         ".r3-db-label",
+        "--r3-surface: var(--surface)",
     ] {
         assert!(
             css.contains(selector),
-            "Adminer theme must hide unavailable controls: {selector}"
+            "Adminer theme marker missing: {selector}"
+        );
+    }
+    for marker in [
+        "r3-adminer-header",
+        "r3-sidebar",
+        "r3-dropdown-menu",
+        "r3-new-ellipsis",
+        "r3-user-dropdown",
+        "r3-data-workspace",
+        "r3-breadcrumb-add-row",
+        "r3-table-edit",
+        "r3-create-hint",
+        "r3-create-error",
+        "r3-pagination-info",
+        "r3-section-tabs",
+        "r3-data-pagination",
+        "data-r3-edit-href",
+        "softNavigate",
+    ] {
+        assert!(
+            js.contains(marker),
+            "Adminer shell bundle marker missing: {marker}"
         );
     }
     let release = include_str!("../.github/workflows/release.yml");
-    assert!(
-        release.contains("scripts/adminer.css"),
-        "release packages must include scripts/adminer.css"
-    );
+    for marker in [
+        "scripts/adminer.css",
+        "scripts/adminer.js",
+        "scripts/adminer-wrapper.php",
+    ] {
+        assert!(
+            release.contains(marker),
+            "release packages must include {marker}"
+        );
+    }
 }
 
 #[test]
 fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
+    let wrapper = include_str!("../scripts/adminer-wrapper.php");
     let install = include_str!("../scripts/install.sh");
+    let update = include_str!("../scripts/update.sh");
+    let js = include_str!("../scripts/adminer.js");
     for needle in [
         "r3panel: this Adminer action is disabled",
         "['privileges', 'processlist', 'variables', 'status', 'user']",
@@ -1299,34 +1336,67 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "isset($_GET['database']) && !isset($_GET['db'])",
         "$_COOKIE['adminer_engine'] = 'InnoDB'",
         "function head($dark = null)",
-        "InnoDB (MySQL default)",
-        "Add at least one column name before saving the table.",
-        "r3-sidebar",
-        "r3-select-menu",
-        "r3-new-menu",
-        "r3-new-ellipsis",
-        "r3EnhanceDataGrid",
-        "r3EnhanceTablePage",
-        "r3-data-workspace",
-        "r3-add-row-button",
-        "r3-breadcrumb-add-row",
-        "r3-page-numbers",
-        "r3-table-edit",
-        "r3BaseGlobalsReady",
-        "r3-db-label",
-        "r3-pagination-info",
+        "script_src('adminer.js?v=",
+        "require __DIR__ . '/adminer.php'",
+        "r3panel_adminer_autologin",
         "$_GET['limit'] = '100'",
-        "r3-sidebar-toggle",
-        "r3SoftNavigate",
-        "data-r3-edit-href",
-        "r3-booting",
-        "r3-user-dropdown",
-        "r3-table-link",
+        "application/javascript",
         "http_response_code(403)",
     ] {
         assert!(
-            install.contains(needle),
+            wrapper.contains(needle),
             "Adminer wrapper guard marker missing: {needle}"
+        );
+    }
+    assert!(
+        !wrapper.contains("r3EnhanceDataGrid") && !wrapper.contains("softNavigate"),
+        "Adminer wrapper must stay thin; theme JS belongs in adminer.js"
+    );
+    assert!(
+        wrapper.len() < 8 * 1024,
+        "Adminer wrapper unexpectedly contains embedded enhancement JavaScript"
+    );
+    for needle in [
+        "InnoDB (MySQL default)",
+        "Add at least one column name before saving the table.",
+        "r3-create-hint",
+        "r3-create-error",
+        "r3-data-workspace",
+        "r3-pagination-info",
+        "r3-breadcrumb-add-row",
+        "r3-table-edit",
+        "data-r3-edit-href",
+    ] {
+        assert!(
+            js.contains(needle),
+            "Adminer shell bundle marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "adminer-wrapper.php",
+        "adminer.js",
+        "adminer.css",
+        "/usr/share/r3panel/index.php",
+        "/usr/share/r3panel/adminer.js",
+        "/usr/share/r3panel/adminer.css",
+    ] {
+        assert!(
+            install.contains(needle),
+            "Adminer installer marker missing: {needle}"
+        );
+    }
+    for needle in [
+        "ADMINER_WRAPPER_PATH=$WEB_ROOT/index.php",
+        "ADMINER_JS_PATH=$WEB_ROOT/adminer.js",
+        "ADMINER_CSS_PATH=$WEB_ROOT/adminer.css",
+        "scripts/adminer-wrapper.php",
+        "scripts/adminer.js",
+        "scripts/adminer.css",
+        "restore_adminer_assets",
+    ] {
+        assert!(
+            update.contains(needle),
+            "Adminer updater marker missing: {needle}"
         );
     }
 }
@@ -1432,6 +1502,8 @@ fn release_workflow_signs_release_checksums_with_pinned_key() {
     for needle in [
         "scripts/update.sh",
         "scripts/acme-deploy.sh",
+        "scripts/adminer-wrapper.php",
+        "scripts/adminer.js",
         "scripts/adminer.css",
         "scripts/release-key.pub.pem",
         "SHA256SUMS.sig",

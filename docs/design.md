@@ -981,39 +981,39 @@ for shadow authentication.
 ## ADR-049 — Adminer is fetched and verified, not vendored
 
 The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
-third-party code, so it is not tracked in this repository. `scripts/install.sh` embeds
-the 61-line root-owned wrapper and downloads the pinned upstream release URL,
-verifies its SHA-256, and installs it root-owned
-`/usr/share/r3panel/adminer.php` and the repo-maintained
-`scripts/adminer.css` (`r3panel-theme-adminer`) as
-`/usr/share/r3panel/adminer.css`. The theme is a standalone root-owned CSS file
-using the WebUI palette and logo, with no external assets or third-party theme
-download; Adminer auto-detects it beside its stock PHP file, matching the
-native Files page replacing third-party Dufs themes. It restyles the stock DOM
-through a small root-owned same-origin nonce-protected enhancement script and
-CSS into a sidebar + table-view shell: slim header (logo/sidebar toggle, user
-dropdown with custom language dropdown and donation link, no Adminer logout),
-header database dropdown aligned beside the logo, breadcrumb search right
-aligned, and a left sidebar with a table search field containing refresh and a
-`…` actions menu (New table/New query/Import/Export) plus a bordered collapsible
-table list whose table rows expose the table-name data link and a pencil
-edit-table button (replacing the structure button); table pages drop the
-redundant page title and Data/Structure toolbar, with structure pages showing
-section tabs (Columns/Indexes/Foreign keys/Checks/Triggers) with counts/empty
-states directly; data pages become a single Excel-like explorer card (no
-duplicate toolbar/second search field — the existing breadcrumb search field
-is the only search bar and the Add row button sits beside it; Adminer filter
-form, SQL query line and inline Import removed; clickable grid with row
-numbers/sticky headers/grid lines; pagination directly under the grid with
-per-page selector and numbered page buttons); the
-wrapper defaults table queries to 100 rows for explorer pagination; header
-`Database:` label sits by the dropdown with no adminer.org logo link; existing
-native selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are
-self-hosted and no external assets/new DB access are added; the wrapper also
-adds the create-table default-engine/validation script and a small
-same-origin History/fetch soft-navigation layer for Adminer GET links (DOM
-swap + body script re-execution under the current CSP nonce; forms/downloads/
-external/meta-click links stay normal full navigation). Rejected: vendoring a
+third-party code, so it is not tracked in this repository. `scripts/install.sh`
+installs the thin root-owned `scripts/adminer-wrapper.php` and downloads the
+pinned upstream release URL, verifies its SHA-256, and installs it root-owned
+`/usr/share/r3panel/adminer.php`. The theme is a typed SolidJS shell built by
+`web/adminer.vite.config.ts` from `web/src/adminer/` into root-owned
+`scripts/adminer.js` + `scripts/adminer.css` (using the shared
+`web/src/tokens.css` design tokens, unminified for auditability), installed
+beside `adminer.php`. `adminer.css` is auto-detected by stock Adminer and
+served by the panel-auth-gated static adminer CSS location; the thin wrapper
+emits the nonce-protected external `adminer.js` tag without embedding theme
+code and streams that root-owned bundle through the existing auth-gated Adminer
+PHP route, so routine updates do not need to touch nginx config. The Solid shell mounts panel-owned header/sidebar/
+breadcrumb/content chrome and portals native Adminer forms, tables, structure
+panels and hidden controls into stable slots, keeping stock Adminer
+authentication, CSRF, POSTs and inline scripts untouched. It owns custom
+database/language dropdowns, table search/actions/pencil edit-table buttons,
+structure section tabs, the Excel-like data explorer (native table grid,
+Solid pagination, clickable cells, no duplicate toolbar/search/filter form),
+and soft GET navigation (fetch/DOMParser/History, nonce-bound body-script
+re-execution, prefetch); the typed adapter in `web/src/adminer/adapter.ts`
+keeps native nodes alive and removes only redundant chrome. Create-table
+defaults/validation run from the bundle. Existing native Adminer links/forms
+and permission blocks stay authoritative, and the wrapper's existing
+`InnoDB`/`limit=100` defaults plus `403` permission blocks remain server-side.
+Routine signed updates now atomically replace the wrapper, `adminer.js` and
+`adminer.css` with backup/rollback alongside the binaries and WebUI. Rejected:
+vendoring a large minified upstream file in the audit surface (first tried in
+rc.46), running Adminer via a second web runtime such as FrankenPHP (duplicates
+TLS/PHP and breaks per-user uid/unix_socket authentication), downloading
+third-party Adminer themes, and reimplementing Adminer's database backend/forms
+as a separate app.
+
+Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),
 running Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP
 and breaks per-user uid/unix_socket authentication), and downloading

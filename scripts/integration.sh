@@ -11,8 +11,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-if [ ! -f "$REPO/web/dist/index.html" ]; then
-    echo "integration.sh requires built WebUI assets; run: (cd web && npm ci && npm run check)" >&2
+if [ ! -f "$REPO/web/dist/index.html" ] || \
+    [ ! -f "$REPO/scripts/adminer.js" ] || \
+    [ ! -f "$REPO/scripts/adminer.css" ] || \
+    [ ! -f "$REPO/scripts/adminer-wrapper.php" ]; then
+    echo "integration.sh requires built WebUI/Adminer assets; run: (cd web && npm ci && npm run check)" >&2
     exit 1
 fi
 CONFIG=/etc/r3panel/r3panel.conf
@@ -71,6 +74,11 @@ test -f /usr/share/r3panel/adminer.php
 test -f /usr/share/r3panel/adminer.css
 cmp -s "$REPO/scripts/adminer.css" /usr/share/r3panel/adminer.css
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.css)" = "root:root 644"
+test -f /usr/share/r3panel/adminer.js
+cmp -s "$REPO/scripts/adminer.js" /usr/share/r3panel/adminer.js
+test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.js)" = "root:root 644"
+cmp -s "$REPO/scripts/adminer-wrapper.php" /usr/share/r3panel/index.php
+test "$(stat -c '%U:%G %a' /usr/share/r3panel/index.php)" = "root:root 644"
 test -f /usr/share/r3panel/web/index.html
 test -f /usr/share/r3panel/web/favicon.svg
 test -x /usr/local/sbin/r3panel-update
@@ -340,11 +348,16 @@ grep -q "r3panel_adminer_autologin" /tmp/adminer.html
 grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
+grep -q "adminer.js?v=" /tmp/adminer.html
 grep -q "href='adminer.css?v=" /tmp/adminer.html
 grep -q "file=dark.css" /tmp/adminer.html
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css" -o /tmp/adminer-theme.css -w 'adminer theme %{http_code}\n'
 cmp -s "$REPO/scripts/adminer.css" /tmp/adminer-theme.css
+curl -sS -D /tmp/adminer-js.headers -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.js" -o /tmp/adminer-theme.js -w 'adminer theme js %{http_code}\n'
+cmp -s "$REPO/scripts/adminer.js" /tmp/adminer-theme.js
+grep -qi '^content-type: application/javascript' /tmp/adminer-js.headers
 grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
 grep -Fq 'input[name="db[]"]' /tmp/adminer-theme.css
 grep -Fq 'a[href*="privileges="]' /tmp/adminer-theme.css
@@ -352,10 +365,19 @@ grep -Fq '.scrollable thead' /tmp/adminer-theme.css
 grep -Fq 'filter: none' /tmp/adminer-theme.css
 grep -Fq '.r3-create-hint' /tmp/adminer-theme.css
 grep -Fq '.r3-create-error' /tmp/adminer-theme.css
+grep -Fq '#r3-adminer-root' /tmp/adminer-theme.css
+grep -Fq -- '--r3-surface: var(--surface)' /tmp/adminer-theme.css
 ! grep -Fq 'input[type="submit"][name="drop"]' /tmp/adminer-theme.css
 ! grep -Fq 'Databases are managed from the r3panel panel' /tmp/adminer-theme.css
+for marker in r3-adminer-header r3-sidebar r3-dropdown-menu r3-new-ellipsis \
+    r3-user-dropdown r3-data-workspace r3-breadcrumb-add-row r3-table-edit \
+    r3-create-hint r3-create-error r3-pagination-info r3-section-tabs; do
+    grep -Fq "$marker" /tmp/adminer-theme.js
+done
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.css")" = "401"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.js")" = "401"
 TOKEN="$(grep -o "name='token' value='[^']*'" /tmp/adminer.html | head -1 | sed "s/.*value='\([^']*\)'.*/\1/")"
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -D /tmp/adminer-post.headers -o /dev/null -X POST \
@@ -368,15 +390,7 @@ LOC="$(grep -i '^location:' /tmp/adminer-post.headers | tr -d '\r' | awk '{print
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/$LOC" -o /tmp/adminer-db.html -w 'adminer db page %{http_code}\n'
 grep -q "shop_shopdb" /tmp/adminer-db.html
-grep -q "r3-sidebar" /tmp/adminer-db.html
-grep -q "r3-select-menu" /tmp/adminer-db.html
-grep -q "r3-new-ellipsis" /tmp/adminer-db.html
-grep -q "r3EnhanceDataGrid" /tmp/adminer-db.html
-grep -q "r3EnhanceTablePage" /tmp/adminer-db.html
-grep -q "r3-data-workspace" /tmp/adminer-db.html
-grep -q "r3-breadcrumb-add-row" /tmp/adminer-db.html
-grep -q "r3-user-dropdown" /tmp/adminer-db.html
-grep -q "r3SoftNavigate" /tmp/adminer-db.html
+grep -q "adminer.js?v=" /tmp/adminer-db.html
 for query in "database=" "privileges=" "processlist=" "variables=" "status=" "user="; do
     code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
         -o /tmp/adminer-blocked.txt -w '%{http_code}' \
@@ -404,9 +418,9 @@ done
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/?server=localhost&username=$SHOP_USER&db=shop_shopdb&create=" \
     -o /tmp/adminer-create.html
-grep -q 'r3-create-hint' /tmp/adminer-create.html
-grep -q 'InnoDB (MySQL default)' /tmp/adminer-create.html
-grep -q 'Add at least one column name before saving the table.' /tmp/adminer-create.html
+grep -q 'r3-create-hint' /tmp/adminer-theme.js
+grep -q 'InnoDB (MySQL default)' /tmp/adminer-theme.js
+grep -q 'Add at least one column name before saving the table.' /tmp/adminer-theme.js
 
 log "per-job cron wrapper, root dispatcher, limits, slice and log file"
 CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"
@@ -819,6 +833,7 @@ FAKEHELPER
     cp -a "$REPO/web/dist/." "$build_dir/$UPDATE_TOP/web/"
     cp "$REPO/scripts/update.sh" "$REPO/scripts/install.sh" \
         "$REPO/scripts/uninstall.sh" "$REPO/scripts/acme-deploy.sh" \
+        "$REPO/scripts/adminer-wrapper.php" "$REPO/scripts/adminer.js" \
         "$REPO/scripts/adminer.css" "$REPO/scripts/release-key.pub.pem" \
         "$build_dir/$UPDATE_TOP/scripts/"
     (cd "$build_dir" && tar -czf "$UPDATE_PKG_NAME" "$UPDATE_TOP")
@@ -949,9 +964,19 @@ test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"
 test -f "$UPDATE_SUCCESS_BACKUP/web.tar.gz"
+test -f "$UPDATE_SUCCESS_BACKUP/adminer-wrapper.php"
+test -f "$UPDATE_SUCCESS_BACKUP/adminer.js"
+test -f "$UPDATE_SUCCESS_BACKUP/adminer.css"
 test -f "$UPDATE_SUCCESS_BACKUP/state/state.db"
 grep -q '^file|/usr/local/sbin/r3panel-update$' /etc/r3panel/install-manifest
 grep -q '^data_dir|/var/backups/r3panel$' /etc/r3panel/install-manifest
+cmp -s "$REPO/scripts/adminer-wrapper.php" /usr/share/r3panel/index.php
+cmp -s "$REPO/scripts/adminer.js" /usr/share/r3panel/adminer.js
+cmp -s "$REPO/scripts/adminer.css" /usr/share/r3panel/adminer.css
+test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.js)" = "root:root 644"
+grep -q '^file|/usr/share/r3panel/adminer.js$' /etc/r3panel/install-manifest
+grep -q '^file|/usr/share/r3panel/adminer.css$' /etc/r3panel/install-manifest
+grep -q '^file|/usr/share/r3panel/index.php$' /etc/r3panel/install-manifest
 
 if R3PANEL_UPDATE_HEALTH_TIMEOUT=3 "$UPDATE_TOOL" \
     --package "$UPDATE_TEST/fail/$UPDATE_PKG_NAME" \
@@ -1050,6 +1075,8 @@ test ! -e /etc/nginx/conf.d/r3panel.conf
 test ! -e /usr/bin/dufs
 test ! -e /usr/share/r3panel/adminer.php
 test ! -e /usr/share/r3panel/adminer.css
+test ! -e /usr/share/r3panel/adminer.js
+test ! -e /usr/share/r3panel/index.php
 test ! -e /usr/share/r3panel/web/index.html
 test ! -e /usr/local/sbin/r3panel-update
 test ! -e /etc/r3panel/release-key.pub.pem
