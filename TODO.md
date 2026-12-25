@@ -656,3 +656,10 @@ each item is a concrete change, not a framework.
 - [x] Copied required panel component CSS primitives into Adminer stylesheet;
       removed duplicate custom user/dropdown/tab/pagination styling.
 - [x] Updated parity/integration markers/docs/version to 0.9.29.
+- [x] CI run `51778880220` passed on main `6a0a2b6`; release workflow
+      `51779329833` published signed **v0.9.29**. Ran `r3panel update 0.9.29`
+      on `botsaz-pizza` (job 29 completed via the new updater asset sync; backup
+      `/var/backups/r3panel/updates/20261225T114320Z-0.9.28-to-0.9.29`).
+      Verified health, config/PIDs unchanged, ACME active, updater installed
+      wrapper `196d7390…` / JS `a00169a1…` / CSS `b9ca3662…`, served hashes
+      match and shared panel component markers are present.
