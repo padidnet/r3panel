@@ -1259,6 +1259,7 @@ fn adminer_theme_is_self_hosted_and_wired() {
         "#r3-sidebar",
         ".r3-select-menu",
         ".r3-new-menu",
+        ".r3-breadcrumb-actions",
         ".r3-user-dropdown",
         ".r3-table-link",
     ] {
@@ -1290,6 +1291,7 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "r3-sidebar",
         "r3-select-menu",
         "r3-new-menu",
+        "r3-breadcrumb-actions",
         "r3-sidebar-toggle",
         "r3-user-dropdown",
         "r3-table-link",

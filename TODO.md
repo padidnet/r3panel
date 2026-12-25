@@ -492,3 +492,13 @@ each item is a concrete change, not a framework.
       Verified health, config hash/PIDs unchanged, ACME active, and live
       served Adminer page/CSS markers for sidebar, custom dropdowns and user
       menu.
+
+
+## Done — v0.9.20 Adminer header/breadcrumb/search refinements
+
+- [x] Database custom dropdown moved to header beside logo mark.
+- [x] Import/Export moved to end of breadcrumb.
+- [x] Refresh and +New controls placed inside sidebar search field.
+- [x] Sidebar table list entries given borders/background shading and stronger
+      active/hover visibility.
+- [x] Docs/parity/integration updated; version bumped 0.9.20.

@@ -879,14 +879,15 @@ It follows the WebUI light/dark palette through `prefers-color-scheme` (Adminer
 loads its bundled dark stylesheet first, then this root-owned override) and uses
 a small same-origin, nonce-protected wrapper enhancement (no external requests,
 no eval, no new DB access) to reorganize Adminer into a sidebar + table-view
-layout: a slim header with logo/sidebar toggle and user dropdown (custom
-language dropdown plus Adminer donation link; no Adminer logout button), and a
-left sidebar with a custom database dropdown, table search, refresh and a
-`+ New` menu (New table, New query, Import, Export), a collapsible table list
-with structure actions, and a centered main table/content view. Database and
-language pickers are custom dropdowns backed by Adminer's existing native
-selects and change handlers; existing Adminer links/forms and permission blocks
-remain unchanged. The theme also hides panel-managed or unavailable controls
+layout: a slim header with logo/sidebar toggle, custom database dropdown beside
+the logo, and user dropdown (custom language dropdown plus Adminer donation
+link; no Adminer logout button); Import/Export buttons at the end of the page
+breadcrumb; a left sidebar with table search containing refresh and `+ New`
+(New table/New query) buttons inside the search field and a bordered,
+shaded collapsible table list with structure actions; and a centered main
+table/content view. Database and language pickers are custom dropdowns backed
+by Adminer's existing native selects and change handlers; existing Adminer
+links/forms and permission blocks remain unchanged. The theme also hides panel-managed or unavailable controls
 (database creation/deletion controls, server
 privileges/process/variables/status/user links and kill/grant/revoke actions).
 Table creation, alteration, move, truncate and drop controls remain visible. The root-owned wrapper additionally blocks database

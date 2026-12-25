@@ -619,29 +619,26 @@ function adminer_object()
     lang.appendChild(r3CreateSelect(select, { className: 'r3-lang-select', label: 'Language', placeholder: 'Language' }));
   }
 
-  function r3BuildSidebar(foot, content, dbForm, langForm, actions, tables, logins) {
+  function r3EnhanceDbForm(dbForm) {
+    if (!dbForm || dbForm.dataset.r3Db === '1') return;
+    dbForm.dataset.r3Db = '1';
+    dbForm.classList.add('r3-db-form');
+    var select = dbForm.querySelector('select[name="db"]');
+    if (!select) return;
+    var label = select.closest('label');
+    if (label) label.classList.add('r3-native-select');
+    dbForm.appendChild(r3CreateSelect(select, { className: 'r3-db-select', label: 'Database', placeholder: 'Select database' }));
+  }
+
+  function r3BuildSidebar(foot, content, actions, tables, logins) {
     var sidebar = document.createElement('aside');
     sidebar.id = 'r3-sidebar';
     sidebar.className = 'r3-sidebar';
     sidebar.setAttribute('aria-label', 'Database navigation');
 
-    var head = document.createElement('div');
-    head.className = 'r3-sidebar-head';
-    if (dbForm) {
-      dbForm.classList.add('r3-db-form');
-      var dbSelect = dbForm.querySelector('select[name="db"]');
-      if (dbSelect) {
-        var dbLabel = dbSelect.closest('label');
-        if (dbLabel) dbLabel.classList.add('r3-native-select');
-        dbForm.appendChild(r3CreateSelect(dbSelect, { className: 'r3-db-select', label: 'Database', placeholder: 'Select database' }));
-      }
-      head.appendChild(dbForm);
-    }
-    sidebar.appendChild(head);
-
     var tools = document.createElement('div');
     tools.className = 'r3-sidebar-tools';
-    var searchBox = document.createElement('label');
+    var searchBox = document.createElement('div');
     searchBox.className = 'r3-sidebar-search';
     var searchIcon = document.createElement('span');
     searchIcon.className = 'r3-sidebar-search-icon';
@@ -652,20 +649,41 @@ function adminer_object()
     searchInput.setAttribute('aria-label', 'Search tables');
     searchBox.appendChild(searchIcon);
     searchBox.appendChild(searchInput);
-    tools.appendChild(searchBox);
 
-    var toolbar = document.createElement('div');
-    toolbar.className = 'r3-sidebar-toolbar';
     var refresh = document.createElement('button');
     refresh.type = 'button';
     refresh.className = 'r3-icon-button r3-sidebar-refresh';
     refresh.title = 'Refresh';
     refresh.setAttribute('aria-label', 'Refresh');
     refresh.addEventListener('click', function () { location.reload(); });
-    toolbar.appendChild(refresh);
+    searchBox.appendChild(refresh);
 
     var actionLinks = actions ? Array.prototype.slice.call(actions.querySelectorAll('a')) : [];
-    if (actionLinks.length) {
+    var newLinks = [];
+    var breadcrumb = document.getElementById('breadcrumb');
+    var breadcrumbActions = document.createElement('span');
+    breadcrumbActions.className = 'r3-breadcrumb-actions';
+    breadcrumbActions.hidden = true;
+    actionLinks.forEach(function (link) {
+      var href = link.getAttribute('href') || '';
+      var label = link.textContent.trim();
+      if (href.indexOf('create=') !== -1) label = 'New table';
+      else if (href.indexOf('sql=') !== -1) label = 'New query';
+      else if (href.indexOf('import=') !== -1) label = 'Import';
+      else if (href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1) label = 'Export';
+      link.textContent = label;
+      if (breadcrumb && (href.indexOf('import=') !== -1 || href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1)) {
+        link.classList.add('r3-action-link', 'r3-breadcrumb-action');
+        breadcrumbActions.appendChild(link);
+        breadcrumbActions.hidden = false;
+      } else {
+        link.classList.add('r3-action-link');
+        newLinks.push(link);
+      }
+    });
+    if (breadcrumb && !breadcrumbActions.hidden) breadcrumb.appendChild(breadcrumbActions);
+
+    if (newLinks.length) {
       var newMenu = document.createElement('div');
       newMenu.className = 'r3-new-menu';
       var newButton = document.createElement('button');
@@ -673,22 +691,14 @@ function adminer_object()
       newButton.className = 'r3-new-button';
       newButton.setAttribute('aria-haspopup', 'menu');
       newButton.setAttribute('aria-expanded', 'false');
-      newButton.innerHTML = '<span class="r3-new-plus" aria-hidden="true"></span> New';
+      newButton.setAttribute('aria-label', 'New');
+      newButton.title = 'New';
+      newButton.innerHTML = '<span class="r3-new-plus" aria-hidden="true"></span>';
       var newList = document.createElement('div');
       newList.className = 'r3-new-menu-list';
       newList.setAttribute('role', 'menu');
       newList.hidden = true;
-      actionLinks.forEach(function (link) {
-        var href = link.getAttribute('href') || '';
-        var label = link.textContent.trim();
-        if (href.indexOf('create=') !== -1) label = 'New table';
-        else if (href.indexOf('sql=') !== -1) label = 'New query';
-        else if (href.indexOf('import=') !== -1) label = 'Import';
-        else if (href.indexOf('dump=') !== -1 || href.indexOf('export=') !== -1) label = 'Export';
-        link.textContent = label;
-        link.classList.add('r3-action-link');
-        newList.appendChild(link);
-      });
+      newLinks.forEach(function (link) { newList.appendChild(link); });
       newButton.addEventListener('click', function (event) {
         event.stopPropagation();
         var open = newList.hidden;
@@ -713,9 +723,9 @@ function adminer_object()
       });
       newMenu.appendChild(newButton);
       newMenu.appendChild(newList);
-      toolbar.appendChild(newMenu);
+      searchBox.appendChild(newMenu);
     }
-    tools.appendChild(toolbar);
+    tools.appendChild(searchBox);
     sidebar.appendChild(tools);
 
     var tableCount = tables ? r3SimplifyTables(tables) : 0;
@@ -875,10 +885,11 @@ function adminer_object()
     var donation = logoutForm ? logoutForm.querySelector('#donation') : null;
 
     if (langForm) r3EnhanceLanguage(langForm);
+    if (dbForm) r3EnhanceDbForm(dbForm);
     if (logoutForm && logoutForm.querySelector('#logout')) logoutForm.querySelector('#logout').remove();
 
     var hasSidebar = !!(dbForm || tables || actions || logins);
-    if (hasSidebar) r3BuildSidebar(foot, content, dbForm, langForm, actions, tables, logins);
+    if (hasSidebar) r3BuildSidebar(foot, content, actions, tables, logins);
 
     while (menu.firstChild) menu.removeChild(menu.firstChild);
     var headerLeft = document.createElement('div');
@@ -921,6 +932,7 @@ function adminer_object()
       applyToggleState();
     }
     if (h1) headerLeft.appendChild(h1);
+    if (dbForm) headerLeft.appendChild(dbForm);
     menu.appendChild(headerLeft);
 
     if (logout) {

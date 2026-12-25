@@ -3,6 +3,24 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.20 — 2026-12-24
+
+### Changed
+
+- Moved the custom Adminer database dropdown into the top header beside the
+  Adminer logo mark (sidebar now starts with table tools/search).
+- Moved Import and Export actions to the end of the breadcrumb row.
+- Moved sidebar refresh and `+ New` controls inside the table search field;
+  New remains a compact dropdown (New table, New query).
+- Gave sidebar table entries borders and shaded surfaces so selections are much
+  more visible, with stronger active/hover states.
+
+### Deferred
+
+- Full SPA-style DOM replacement navigation for Adminer links is not enabled;
+  see deployment/design notes on script/CSP/history complexity. Normal Adminer
+  navigation remains server-rendered and authoritative.
+
 ## v0.9.19 — 2026-12-24
 
 ### Changed

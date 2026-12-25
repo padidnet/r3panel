@@ -993,9 +993,10 @@ native Files page replacing third-party Dufs themes. It restyles the stock DOM
 through a small root-owned same-origin nonce-protected enhancement script and
 CSS into a sidebar + table-view shell: slim header (logo/sidebar toggle, user
 dropdown with custom language dropdown and donation link, no Adminer logout),
-left sidebar with custom database dropdown, table search, refresh, `+ New`
-creation menu and collapsible table list; existing native selects/change
-handlers and Adminer links remain authoritative. Inline SVG mask icons are
+header database dropdown beside the logo, Import/Export actions at the end of
+the breadcrumb, and a left sidebar with a table search field containing
+refresh/`+ New` controls and a bordered collapsible table list; existing native
+selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are
 self-hosted and no external assets/new DB access are added; the wrapper also
 adds the create-table default-engine/validation script. Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),
