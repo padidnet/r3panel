@@ -586,3 +586,9 @@ each item is a concrete change, not a framework.
 - [x] Fixed repeated inline script globals on soft navigation (skip one-time
       bootstrap consts, mutate indexColumns in place, scope other const/let).
 - [x] Docs/parity/integration/version updated to 0.9.25.
+- [x] CI run `51765414596` passed on main `42f7380`; release workflow
+      `51765788340` published signed **v0.9.25**. Installed root-owned wrapper
+      `0644` (`0d82a842…`) and `adminer.css` `0644` (`a6d6415a…`) then ran
+      `r3panel update 0.9.25` on `botsaz-pizza` (job 25 completed, backup
+      `/var/backups/r3panel/updates/20261225T095332Z-0.9.24-to-0.9.25`).
+      Verified health, config/PIDs unchanged, ACME active.
