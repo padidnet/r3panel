@@ -372,6 +372,7 @@ grep -q "r3-sidebar" /tmp/adminer-db.html
 grep -q "r3-select-menu" /tmp/adminer-db.html
 grep -q "r3-breadcrumb-actions" /tmp/adminer-db.html
 grep -q "r3-user-dropdown" /tmp/adminer-db.html
+grep -q "r3SoftNavigate" /tmp/adminer-db.html
 for query in "database=" "privileges=" "processlist=" "variables=" "status=" "user="; do
     code="$(curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
         -o /tmp/adminer-blocked.txt -w '%{http_code}' \

@@ -3,6 +3,22 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## v0.9.21 — 2026-12-24
+
+### Fixed
+
+- Adminer clicks no longer trigger a full page reload/flicker for normal
+  same-origin admin navigation: GET links prefetch on hover/focus and soft
+  navigate via fetch + DOMParser + History API, swapping the body DOM
+  synchronously, re-running inline Adminer scripts with the current CSP nonce,
+  updating sidebar/current-state UI, and restoring scroll on back/forward.
+  POST forms, downloads, external links, modifier/middle clicks and hash links
+  keep normal browser behavior; non-HTML/unexpected responses fall back to a
+  normal load.
+- Removed the initial un-enhanced layout flash with an early boot visibility
+  guard (with timeout fallback) and added a slim top loading progress bar
+  during soft navigation.
+
 ## v0.9.20 — 2026-12-24
 
 ### Changed

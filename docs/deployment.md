@@ -887,7 +887,15 @@ breadcrumb; a left sidebar with table search containing refresh and `+ New`
 shaded collapsible table list with structure actions; and a centered main
 table/content view. Database and language pickers are custom dropdowns backed
 by Adminer's existing native selects and change handlers; existing Adminer
-links/forms and permission blocks remain unchanged. The theme also hides panel-managed or unavailable controls
+links/forms and permission blocks remain unchanged. Navigation between Adminer GET pages is progressively enhanced with fetch +
+DOMParser + History API: same-origin Adminer links prefetch on hover/focus,
+swap the body DOM synchronously, execute Adminer's inline page scripts with the
+current CSP nonce, update the sidebar/table list, and restore scroll for
+back/forward without a full page reload. POST forms, downloads, external links,
+meta/control clicks and hash links use normal browser navigation; non-HTML or
+unexpected responses fall back to a normal load. A top progress bar and early
+boot visibility guard avoid un-enhanced/restyled flashes. The theme also hides
+panel-managed or unavailable controls
 (database creation/deletion controls, server
 privileges/process/variables/status/user links and kill/grant/revoke actions).
 Table creation, alteration, move, truncate and drop controls remain visible. The root-owned wrapper additionally blocks database

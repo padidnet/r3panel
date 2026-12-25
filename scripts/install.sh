@@ -470,6 +470,212 @@ function adminer_object()
         {
             echo \Adminer\script(<<<'JS'
 (function () {
+  var r3DocListeners = [];
+  var r3WinListeners = [];
+  var r3NavSeq = 0;
+  var r3Prefetch = {};
+  var r3LoadedScripts = {};
+  var r3BootTimer = 0;
+  var r3BootRoot = document.documentElement;
+  r3BootRoot.classList.add('r3-booting');
+  r3BootTimer = window.setTimeout(function () {
+    r3BootRoot.classList.remove('r3-booting');
+    r3BootTimer = 0;
+  }, 2500);
+  var r3CurrentScript = document.currentScript;
+  var r3PageNonce = r3CurrentScript && r3CurrentScript.nonce ? r3CurrentScript.nonce : '';
+  if (!r3PageNonce) {
+    var r3NonceSource = document.querySelector('script[nonce]');
+    r3PageNonce = r3NonceSource ? (r3NonceSource.nonce || r3NonceSource.getAttribute('nonce') || '') : '';
+  }
+  function r3OnDoc(type, fn, opts) {
+    document.addEventListener(type, fn, opts);
+    r3DocListeners.push([type, fn, opts]);
+  }
+  function r3OnWin(type, fn, opts) {
+    window.addEventListener(type, fn, opts);
+    r3WinListeners.push([type, fn, opts]);
+  }
+  function r3ClearUiListeners() {
+    for (var i = 0; i < r3DocListeners.length; i++) {
+      document.removeEventListener(r3DocListeners[i][0], r3DocListeners[i][1], r3DocListeners[i][2]);
+    }
+    r3DocListeners = [];
+    for (var j = 0; j < r3WinListeners.length; j++) {
+      window.removeEventListener(r3WinListeners[j][0], r3WinListeners[j][1], r3WinListeners[j][2]);
+    }
+    r3WinListeners = [];
+  }
+  function r3RecordLoadedScripts() {
+    var scripts = document.scripts;
+    for (var i = 0; i < scripts.length; i++) {
+      if (scripts[i].src) r3LoadedScripts[scripts[i].src] = true;
+    }
+  }
+  function r3IsAdminerUrl(url) {
+    var base = location.pathname.substring(0, location.pathname.lastIndexOf('/') + 1);
+    return url.origin === location.origin && url.pathname.indexOf(base) === 0;
+  }
+  function r3EligibleLink(link) {
+    if (!link || link.nodeType !== 1) return null;
+    if (link.target && link.target !== '_self') return null;
+    if (link.hasAttribute('download') || link.hasAttribute('onclick') || link.hasAttribute('data-onclick')) return null;
+    var href = link.getAttribute('href');
+    if (!href || href.charAt(0) === '#' || /^(javascript|mailto|tel):/i.test(href)) return null;
+    var url;
+    try { url = new URL(link.href, location.href); } catch (error) { return null; }
+    if (!r3IsAdminerUrl(url)) return null;
+    if (url.pathname === location.pathname && url.search === location.search && url.hash) return null;
+    return url;
+  }
+  function r3FetchPage(url) {
+    var now = Date.now();
+    var cached = r3Prefetch[url];
+    if (cached && now - cached.time < 10000) return cached.promise;
+    for (var key in r3Prefetch) {
+      if (now - r3Prefetch[key].time > 10000) delete r3Prefetch[key];
+    }
+    var promise = fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'r3panel-adminer' }
+    }).then(function (response) {
+      var type = response.headers.get('content-type') || '';
+      if (!response.ok || type.indexOf('text/html') === -1) {
+        return { ok: false, url: response.url || url, html: '' };
+      }
+      return response.text().then(function (html) {
+        return { ok: true, url: response.url || url, html: html };
+      });
+    }).catch(function (error) {
+      delete r3Prefetch[url];
+      throw error;
+    });
+    r3Prefetch[url] = { time: now, promise: promise };
+    return promise;
+  }
+  function r3ExecuteBodyScripts() {
+    var scripts = Array.prototype.slice.call(document.body.querySelectorAll('script'));
+    for (var i = 0; i < scripts.length; i++) {
+      var old = scripts[i];
+      if (!old.parentNode) continue;
+      if (old.src) {
+        if (r3LoadedScripts[old.src]) {
+          old.parentNode.removeChild(old);
+          continue;
+        }
+        var external = document.createElement('script');
+        for (var a = 0; a < old.attributes.length; a++) {
+          var attr = old.attributes[a];
+          if (attr.name.toLowerCase() === 'nonce') continue;
+          try { external.setAttribute(attr.name, attr.value); } catch (error) {}
+        }
+        external.src = old.src;
+        external.async = false;
+        external.nonce = r3PageNonce;
+        r3LoadedScripts[old.src] = true;
+        old.parentNode.replaceChild(external, old);
+      } else {
+        var inline = document.createElement('script');
+        for (var b = 0; b < old.attributes.length; b++) {
+          var inlineAttr = old.attributes[b];
+          if (inlineAttr.name.toLowerCase() === 'nonce') continue;
+          try { inline.setAttribute(inlineAttr.name, inlineAttr.value); } catch (error) {}
+        }
+        inline.nonce = r3PageNonce;
+        inline.textContent = old.textContent;
+        old.parentNode.replaceChild(inline, old);
+      }
+    }
+  }
+  function r3SwapDocument(doc, finalUrl, opts) {
+    if (opts.push) {
+      try {
+        var currentState = Object.assign({}, history.state || {}, { r3Scroll: window.scrollY });
+        history.replaceState(currentState, '', location.href);
+        history.pushState({ r3Scroll: opts.scroll || 0 }, '', finalUrl);
+      } catch (error) {}
+    }
+    r3ClearUiListeners();
+    r3BootRoot.classList.remove('r3-sidebar-open');
+    var cleanClass = (doc.body.className || '').split(/\s+/).filter(function (name) {
+      return name && name.indexOf('r3-') !== 0;
+    }).join(' ');
+    document.body.className = cleanClass;
+    while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+    var fragment = document.createDocumentFragment();
+    for (var i = 0; i < doc.body.childNodes.length; i++) {
+      fragment.appendChild(document.importNode(doc.body.childNodes[i], true));
+    }
+    document.body.appendChild(fragment);
+    document.title = doc.title;
+    r3ExecuteBodyScripts();
+    r3EnhanceUi();
+    r3InitCreateTable();
+    r3RecordLoadedScripts();
+    if (r3BootTimer) {
+      window.clearTimeout(r3BootTimer);
+      r3BootTimer = 0;
+    }
+    r3BootRoot.classList.remove('r3-booting');
+    window.scrollTo(0, typeof opts.scroll === 'number' ? opts.scroll : 0);
+  }
+  function r3SoftNavigate(url, opts) {
+    opts = opts || {};
+    var seq = ++r3NavSeq;
+    r3BootRoot.classList.add('r3-navigating');
+    return r3FetchPage(url).then(function (page) {
+      if (seq !== r3NavSeq) return true;
+      if (!page.ok || !page.html) return false;
+      var finalUrl;
+      try { finalUrl = new URL(page.url); } catch (error) { return false; }
+      if (!r3IsAdminerUrl(finalUrl)) return false;
+      var doc = new DOMParser().parseFromString(page.html, 'text/html');
+      if (!doc.getElementById('content') || !doc.getElementById('foot')) return false;
+      r3SwapDocument(doc, finalUrl.href, opts);
+      return true;
+    }).then(function (ok) {
+      if (seq === r3NavSeq) r3BootRoot.classList.remove('r3-navigating');
+      if (ok === false) location.href = url;
+    }).catch(function () {
+      if (seq === r3NavSeq) r3BootRoot.classList.remove('r3-navigating');
+      location.href = url;
+    });
+  }
+  function r3HandleLinkClick(event) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var target = event.target;
+    var link = target && target.closest ? target.closest('a[href]') : null;
+    var url = r3EligibleLink(link);
+    if (!url) return;
+    if (url.href === location.href) {
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    r3SoftNavigate(url.href, { push: true, scroll: 0 });
+  }
+  function r3HandlePrefetch(event) {
+    var target = event.target;
+    var link = target && target.closest ? target.closest('a[href]') : null;
+    var url = r3EligibleLink(link);
+    if (!url) return;
+    r3FetchPage(url.href).catch(function () {});
+  }
+  function r3HandlePopState(event) {
+    var url;
+    try { url = new URL(location.href); } catch (error) { return; }
+    if (!r3IsAdminerUrl(url)) {
+      location.reload();
+      return;
+    }
+    var scroll = event.state && typeof event.state.r3Scroll === 'number' ? event.state.r3Scroll : 0;
+    r3SoftNavigate(location.href, { push: false, scroll: scroll });
+  }
+
+  document.addEventListener('click', r3HandleLinkClick);
+  document.addEventListener('pointerdown', r3HandlePrefetch);
+  document.addEventListener('focusin', r3HandlePrefetch);
+  window.addEventListener('popstate', r3HandlePopState);
   function r3SimplifyTables(tables) {
     var items = tables.querySelectorAll('li');
     var count = 0;
@@ -590,10 +796,10 @@ function adminer_object()
       wrap.classList.toggle('open', open);
     });
     menu.addEventListener('click', function (event) { event.stopPropagation(); });
-    document.addEventListener('click', function (event) {
+    r3OnDoc('click', function (event) {
       if (!wrap.contains(event.target)) close();
     });
-    document.addEventListener('keydown', function (event) {
+    r3OnDoc('keydown', function (event) {
       if (event.key === 'Escape') close();
     });
     select.addEventListener('change', updateValue);
@@ -706,15 +912,14 @@ function adminer_object()
         newButton.setAttribute('aria-expanded', open ? 'true' : 'false');
         newMenu.classList.toggle('open', open);
       });
-      newList.addEventListener('click', function (event) { event.stopPropagation(); });
-      document.addEventListener('click', function (event) {
+      r3OnDoc('click', function (event) {
         if (!newMenu.contains(event.target)) {
           newList.hidden = true;
           newButton.setAttribute('aria-expanded', 'false');
           newMenu.classList.remove('open');
         }
       });
-      document.addEventListener('keydown', function (event) {
+      r3OnDoc('keydown', function (event) {
         if (event.key === 'Escape') {
           newList.hidden = true;
           newButton.setAttribute('aria-expanded', 'false');
@@ -848,10 +1053,10 @@ function adminer_object()
         toggleUser();
       }
     });
-    document.addEventListener('click', function (event) {
+    r3OnDoc('click', function (event) {
       if (!userWrap.contains(event.target)) toggleUser(false);
     });
-    document.addEventListener('keydown', function (event) {
+    r3OnDoc('keydown', function (event) {
       if (event.key === 'Escape') toggleUser(false);
     });
   }
@@ -921,8 +1126,8 @@ function adminer_object()
         }
         applyToggleState();
       });
-      window.addEventListener('resize', applyToggleState);
-      document.addEventListener('keydown', function (event) {
+      r3OnWin('resize', applyToggleState);
+      r3OnDoc('keydown', function (event) {
         if (event.key === 'Escape' && document.body.classList.contains('r3-sidebar-open')) {
           document.body.classList.remove('r3-sidebar-open');
           applyToggleState();
@@ -995,6 +1200,12 @@ function adminer_object()
   function r3Init() {
     r3EnhanceUi();
     r3InitCreateTable();
+    r3RecordLoadedScripts();
+    if (r3BootTimer) {
+      window.clearTimeout(r3BootTimer);
+      r3BootTimer = 0;
+    }
+    r3BootRoot.classList.remove('r3-booting');
   }
 
   if (document.readyState === 'loading') {

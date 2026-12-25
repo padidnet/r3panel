@@ -509,3 +509,14 @@ each item is a concrete change, not a framework.
       `/var/backups/r3panel/updates/20261225T073010Z-0.9.19-to-0.9.20`).
       Verified health, config/PIDs unchanged, ACME active and live served
       Adminer v0.9.20 markers.
+
+
+## Done — v0.9.21 Adminer soft navigation and anti-flicker
+
+- [x] Added prefetched fetch/DOMParser/History soft navigation for same-origin
+      Adminer GET links with synchronous body swap, current-nonce script
+      re-execution, sidebar/UI re-enhancement, and scroll restore.
+- [x] Added early boot hiding guard and top navigation progress bar; kept
+      forms/downloads/external/meta clicks on normal navigation with safe
+      full-page fallback.
+- [x] Updated docs/parity/integration markers; version 0.9.21.

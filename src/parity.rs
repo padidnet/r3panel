@@ -1262,6 +1262,8 @@ fn adminer_theme_is_self_hosted_and_wired() {
         ".r3-breadcrumb-actions",
         ".r3-user-dropdown",
         ".r3-table-link",
+        "html.r3-booting body",
+        "html.r3-navigating body::before",
     ] {
         assert!(
             css.contains(selector),
@@ -1293,6 +1295,8 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
         "r3-new-menu",
         "r3-breadcrumb-actions",
         "r3-sidebar-toggle",
+        "r3SoftNavigate",
+        "r3-booting",
         "r3-user-dropdown",
         "r3-table-link",
         "http_response_code(403)",

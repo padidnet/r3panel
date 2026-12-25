@@ -998,7 +998,10 @@ the breadcrumb, and a left sidebar with a table search field containing
 refresh/`+ New` controls and a bordered collapsible table list; existing native
 selects/change handlers and Adminer links remain authoritative. Inline SVG mask icons are
 self-hosted and no external assets/new DB access are added; the wrapper also
-adds the create-table default-engine/validation script. Rejected: vendoring a
+adds the create-table default-engine/validation script and a small
+same-origin History/fetch soft-navigation layer for Adminer GET links (DOM
+swap + body script re-execution under the current CSP nonce; forms/downloads/
+external/meta-click links stay normal full navigation). Rejected: vendoring a
 large minified upstream file in the audit surface (first tried in rc.46),
 running Adminer via a second web runtime such as FrankenPHP (duplicates TLS/PHP
 and breaks per-user uid/unix_socket authentication), and downloading

@@ -742,6 +742,28 @@ td .error {
   color: var(--r3-primary-contrast);
 }
 
+html.r3-booting body {
+  visibility: hidden !important;
+}
+
+html.r3-navigating body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  width: 100%;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--r3-primary), transparent);
+  pointer-events: none;
+  animation: r3-nav-progress 0.8s linear infinite;
+}
+
+@keyframes r3-nav-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
 /* r3panel-style app shell: slim top header + sidebar + content view */
 body.r3-has-sidebar {
   display: grid;
