@@ -553,3 +553,9 @@ each item is a concrete change, not a framework.
       Triggers panels with counts, empty states and renamed actions.
 - [x] Styled structure grid and panel cards; docs/parity/integration/version
       updated to 0.9.23.
+- [x] CI run `51757130958` passed on main `759119f`; release workflow
+      `51757482593` published signed **v0.9.23**. Installed root-owned wrapper
+      `0644` (`b5a15172…`) and `adminer.css` `0644` (`7f4a191f…`) then ran
+      `r3panel update 0.9.23` on `botsaz-pizza` (job 23 completed, backup
+      `/var/backups/r3panel/updates/20261225T084825Z-0.9.22-to-0.9.23`).
+      Verified health, config/PIDs unchanged, ACME active and served markers.
