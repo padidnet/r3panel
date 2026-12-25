@@ -604,3 +604,10 @@ each item is a concrete change, not a framework.
       numbered page controls; wrapper default limit 100.
 - [x] Table listing: table name browses data, pencil button edits table
       (replaced structure button).
+- [x] CI run `51768897825` passed on main `4c38c4c`; release workflow
+      `51769272876` published signed **v0.9.26**. Installed root-owned wrapper
+      `0644` (`8403e1f5…`) and `adminer.css` `0644` (`47bbb27d…`) then ran
+      `r3panel update 0.9.26` on `botsaz-pizza` (job 26 completed, backup
+      `/var/backups/r3panel/updates/20261225T102108Z-0.9.25-to-0.9.26`).
+      Verified health, config/PIDs unchanged, ACME active, served CSS markers
+      and default table query limit 100.
