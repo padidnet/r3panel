@@ -1,0 +1,2441 @@
+//! Panel state in SQLite with WAL.
+//!
+//! One writer, short transactions, foreign keys on. The database holds panel
+//! state only: hosting users, domains, databases, keys, cron jobs, sessions,
+//! audit and idempotency. Database password secrets are stored encrypted; the
+//! key lives separately in `<state_dir>/secrets.key`.
+//!
+//! The immutable username is the OS account/home/database-prefix key; the
+//! numeric id remains the internal uid/gid and relational key.
+
+use std::fmt;
+use std::path::Path;
+
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
+
+use crate::packages::{Package, PackageFields, UserOverrides};
+use crate::{hosting, secrets};
+
+#[cfg(test)]
+const SCHEMA_V1: &str = include_str!("../migrations/0001.sql");
+const SCHEMA_V2: &str = include_str!("../migrations/0002.sql");
+const SCHEMA_V3: &str = include_str!("../migrations/0003.sql");
+const SCHEMA_V4: &str = include_str!("../migrations/0004.sql");
+const SCHEMA_V5: &str = include_str!("../migrations/0005.sql");
+const SCHEMA_V6: &str = include_str!("../migrations/0006.sql");
+const SCHEMA_V7: &str = include_str!("../migrations/0007.sql");
+const SCHEMA_V8: &str = include_str!("../migrations/0008.sql");
+const SCHEMA_V9: &str = include_str!("../migrations/0009.sql");
+const SCHEMA_V10: &str = include_str!("../migrations/0010.sql");
+const SCHEMA_V11: &str = include_str!("../migrations/0011.sql");
+const SCHEMA_V12: &str = include_str!("../migrations/0012.sql");
+const SCHEMA_V13: &str = include_str!("../migrations/0013.sql");
+const SCHEMA_V14: &str = include_str!("../migrations/0014.sql");
+const SCHEMA_V15: &str = include_str!("../migrations/0015.sql");
+const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
+const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
+const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
+const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
+const SCHEMA_VERSION: i64 = 19;
+
+/// A hosting user as stored in the panel database (without password material).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    /// Immutable user id; also the Unix uid and gid.
+    pub id: i64,
+    /// Immutable login and OS account name.
+    pub username: String,
+    /// Optional human-friendly display label.
+    pub display_name: String,
+    /// Optional email address (normalized lowercase; empty when unset).
+    pub email: String,
+    /// `root` (all users) or `user` (own account only).
+    pub role: String,
+    /// Disabled users cannot log in and lose their sessions.
+    pub disabled: bool,
+    /// Absolute path of the user's home tree.
+    pub root: String,
+    /// PHP version, for example `8.2`.
+    pub php: String,
+    /// Lifecycle state, see [`hosting::State`].
+    pub state: String,
+    /// Soft quota in MiB; zero means unlimited.
+    pub quota_mb: u64,
+    /// Inode quota; zero means unlimited.
+    pub quota_inodes: u64,
+    /// When the user entered `deleted`; absent in every other state.
+    pub deleted_at: Option<i64>,
+    /// When the user was created.
+    pub created_at: i64,
+    /// Assigned hosting package, if any.
+    pub package_id: Option<i64>,
+}
+
+/// A hosting user to insert.
+#[derive(Debug, Clone)]
+pub struct NewUser {
+    /// Immutable login and OS account name.
+    pub username: String,
+    /// Optional human-friendly display label.
+    pub display_name: String,
+    /// Optional email address (normalized lowercase; empty when unset).
+    pub email: String,
+    /// `root` or `user`.
+    pub role: String,
+    /// PHP version.
+    pub php: String,
+    /// Soft quota in MiB.
+    pub quota_mb: u64,
+}
+
+/// A hostname binding and its verification state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Domain {
+    /// Canonical hostname.
+    pub host: String,
+    /// User that owns the hostname.
+    pub user_id: i64,
+    /// Web root relative to the user's home, for example `public_html`.
+    pub web_path: String,
+    /// PHP version used by this domain's FPM pool.
+    pub php: String,
+    /// Public DNS TXT token.
+    pub token: String,
+    /// `pending`, `verified` or `failing`; advisory only, the map trusts root.
+    pub status: String,
+    /// When the helper last verified the token.
+    pub verified_at: Option<i64>,
+    /// When the helper last attempted verification.
+    pub checked_at: Option<i64>,
+    /// When re-validation started failing (advisory).
+    pub failed_at: Option<i64>,
+}
+
+/// One user-owned MariaDB database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDatabase {
+    /// Immutable database row id.
+    pub id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// Custom MariaDB database name.
+    pub name: String,
+    /// `active` or `deleting` (waiting for the helper to drop it).
+    pub state: String,
+    /// When the database was requested.
+    pub created_at: i64,
+    /// Whether the optional per-database password account is enabled.
+    pub password_user: bool,
+    /// Current secret version; zero when no password account exists.
+    pub password_version: u32,
+    /// When the password was last generated or rotated.
+    pub password_rotated_at: Option<i64>,
+}
+
+/// Sealed password secret and its metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSecret {
+    /// Encrypted password material.
+    pub sealed: secrets::SealedSecret,
+    /// Version incremented on rotation.
+    pub version: u32,
+    /// When the password account secret was created.
+    pub created_at: i64,
+    /// When the password was last rotated.
+    pub rotated_at: i64,
+}
+
+/// One recorded database backup metadata row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseBackup {
+    /// Immutable backup metadata id.
+    pub id: i64,
+    /// Database the backup belongs to.
+    pub database_id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// Human label.
+    pub label: String,
+    /// Backup size in bytes.
+    pub size_bytes: u64,
+    /// SHA-256 checksum when known, otherwise empty.
+    pub checksum_sha256: String,
+    /// `recorded`, `verified` or `failed`.
+    pub status: String,
+    /// When the metadata row was recorded.
+    pub created_at: i64,
+    /// When the recorded backup completed.
+    pub completed_at: Option<i64>,
+}
+
+/// One admin-only rename maintenance job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// User being renamed.
+    pub user_id: i64,
+    /// Username before the rename.
+    pub old_username: String,
+    /// Requested new username.
+    pub new_username: String,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Progress marker used by the root helper for resume/rollback.
+    pub stage: String,
+    /// Root-only backup directory created by the helper.
+    pub backup_dir: String,
+    /// Failure detail when the job failed/rolled back.
+    pub error: String,
+    /// When the admin requested the rename.
+    pub created_at: i64,
+    /// When the job was last updated.
+    pub updated_at: i64,
+    /// When the job finished or rolled back.
+    pub completed_at: Option<i64>,
+}
+
+/// One control-plane update job requested through the local CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// Requested signed release version (`X.Y.Z`).
+    pub target_version: String,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Progress marker updated by the updater.
+    pub stage: String,
+    /// Root-only backup directory retained by the updater.
+    pub backup_dir: String,
+    /// Failure detail when the job failed/rolled back.
+    pub error: String,
+    /// When the local operator queued the job.
+    pub requested_at: i64,
+    /// When the helper claimed the job.
+    pub started_at: Option<i64>,
+    /// When the job finished or failed.
+    pub finished_at: Option<i64>,
+}
+
+/// Incremental cursor for the nginx bandwidth access log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BandwidthCursor {
+    /// Log path stored with the cursor.
+    pub path: String,
+    /// File device id.
+    pub dev: i64,
+    /// File inode.
+    pub inode: i64,
+    /// Byte offset of the next unprocessed line.
+    pub offset: i64,
+}
+
+/// One user's monthly bandwidth usage plus policy state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BandwidthRecord {
+    /// User id.
+    pub user_id: i64,
+    /// Bytes attributed in the requested UTC month.
+    pub bytes: u64,
+    /// When the HTTP-only over-limit marker was set, if any.
+    pub limited_at: Option<i64>,
+    /// Month in which the warning audit edge was last recorded.
+    pub warned_period: Option<String>,
+}
+
+/// One scoped API token (metadata only; the secret is never stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiToken {
+    /// Immutable token row id.
+    pub id: i64,
+    /// Owning panel user.
+    pub user_id: i64,
+    /// Human label unique per user.
+    pub name: String,
+    /// Canonical capability scopes.
+    pub scopes: Vec<String>,
+    /// When the token was created.
+    pub created_at: i64,
+    /// Optional expiry timestamp.
+    pub expires_at: Option<i64>,
+    /// Last successful use timestamp.
+    pub last_used_at: Option<i64>,
+}
+
+/// Persistent helper-run observability state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperState {
+    /// Start timestamp of the latest helper invocation.
+    pub last_started_at: Option<i64>,
+    /// Finish timestamp of the latest helper invocation.
+    pub last_finished_at: Option<i64>,
+    /// Finish timestamp of the latest successful invocation.
+    pub last_success_at: Option<i64>,
+    /// Latest failure detail (bounded, never secrets).
+    pub last_error: String,
+    /// Consecutive failed invocations.
+    pub consecutive_failures: i64,
+    /// Total invocations.
+    pub total_runs: i64,
+    /// Total failed invocations.
+    pub total_failures: i64,
+}
+
+/// One immutable audit record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    /// Row id.
+    pub id: i64,
+    /// Unix timestamp.
+    pub ts: i64,
+    /// Acting panel user id, if any.
+    pub user_id: Option<i64>,
+    /// Target hosting user id, if any.
+    pub target_user_id: Option<i64>,
+    /// Stable action name.
+    pub action: String,
+    /// Human-readable detail (never secrets).
+    pub detail: String,
+}
+
+/// One user SSH public key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserKey {
+    /// Immutable key id.
+    pub id: i64,
+    /// User that owns the key.
+    pub user_id: i64,
+    /// Changeable label, unique per user.
+    pub name: String,
+    /// Canonical OpenSSH public-key line.
+    pub public_key: String,
+    /// `SHA256:<base64>` fingerprint.
+    pub fingerprint: String,
+    /// When the key was added.
+    pub created_at: i64,
+}
+
+/// One user cron job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronJob {
+    /// Immutable job id.
+    pub id: i64,
+    /// User that owns the job.
+    pub user_id: i64,
+    /// Canonical five-field cron schedule.
+    pub schedule: String,
+    /// Shell command, run as the user by cron.
+    pub command: String,
+    /// Disabled jobs are retained in SQLite but not written to the crontab.
+    pub enabled: bool,
+    /// Wall-clock timeout in seconds; zero disables the timeout.
+    pub timeout_seconds: u32,
+    /// Virtual-memory limit in MiB; zero disables the limit.
+    pub memory_mb: u32,
+    /// When the job was created.
+    pub created_at: i64,
+    /// When the job was last changed.
+    pub updated_at: i64,
+}
+
+/// Store error.
+#[derive(Debug)]
+pub enum StoreError {
+    /// SQLite reported an error.
+    Sqlite(rusqlite::Error),
+    /// No id is available in the configured range.
+    IdExhausted,
+    /// The username is already taken.
+    DuplicateUsername(String),
+    /// The hostname is already bound to a user.
+    DuplicateDomain(String),
+    /// The database name is already taken.
+    DuplicateDatabaseName(String),
+    /// The key name is already used by this user.
+    DuplicateKeyName(String),
+    /// The public key is already installed for this user.
+    DuplicateKey(String),
+    /// The user does not exist.
+    NotFound(i64),
+    /// The user's home path could not be represented as UTF-8.
+    InvalidRoot,
+    /// The database was written by a newer binary.
+    NewerSchema(i64),
+    /// A rename maintenance job is already pending or running for this user.
+    RenamePending(i64),
+    /// A rename maintenance job conflicts with current state.
+    RenameConflict,
+    /// An update job is already pending or running.
+    UpdateJobActive,
+    /// The package name is already taken.
+    DuplicatePackageName(String),
+    /// The package is assigned to users and cannot be deleted.
+    PackageInUse(i64),
+    /// The API token name is already used by this user.
+    DuplicateTokenName(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(e) => write!(f, "store: {e}"),
+            Self::IdExhausted => write!(f, "store: no free user id in the configured range"),
+            Self::DuplicateUsername(name) => write!(f, "store: username `{name}` already exists"),
+            Self::DuplicateDomain(host) => write!(f, "store: domain `{host}` already exists"),
+            Self::DuplicateDatabaseName(name) => {
+                write!(f, "store: database `{name}` already exists")
+            }
+            Self::DuplicateKeyName(name) => write!(f, "store: key name `{name}` already exists"),
+            Self::DuplicateKey(fingerprint) => {
+                write!(f, "store: key {fingerprint} is already installed")
+            }
+            Self::NotFound(id) => write!(f, "store: user {id} does not exist"),
+            Self::InvalidRoot => write!(f, "store: user home is not valid UTF-8"),
+            Self::NewerSchema(v) => {
+                write!(f, "store: database schema {v} is newer than this binary")
+            }
+            Self::RenamePending(id) => {
+                write!(f, "store: user {id} already has an active rename job")
+            }
+            Self::RenameConflict => write!(f, "store: rename state conflicts with current state"),
+            Self::UpdateJobActive => write!(f, "store: an update job is already active"),
+            Self::DuplicatePackageName(name) => {
+                write!(f, "store: package `{name}` already exists")
+            }
+            Self::PackageInUse(id) => write!(f, "store: package {id} is assigned to users"),
+            Self::DuplicateTokenName(name) => {
+                write!(f, "store: API token `{name}` already exists")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+/// Open panel state.
+pub struct Store {
+    pub(crate) conn: Connection,
+}
+
+impl Store {
+    /// Open or create the database.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "busy_timeout", 5_000i64)?;
+        Ok(Self { conn })
+    }
+
+    /// Apply the schema if needed and return the resulting version.
+    pub fn migrate(&mut self) -> Result<i64, StoreError> {
+        let mut version = self.schema_version()?;
+        if version > SCHEMA_VERSION {
+            return Err(StoreError::NewerSchema(version));
+        }
+        if version == 0 {
+            // New databases start directly at the current consolidated schema.
+            self.conn.execute_batch(SCHEMA_V9)?;
+            self.conn.execute_batch(SCHEMA_V10)?;
+            self.conn.execute_batch(SCHEMA_V11)?;
+            self.conn.execute_batch(SCHEMA_V12)?;
+            self.conn.execute_batch(SCHEMA_V13)?;
+            self.conn.execute_batch(SCHEMA_V14)?;
+            self.conn.execute_batch(SCHEMA_V15)?;
+            self.conn.execute_batch(SCHEMA_V16)?;
+            self.conn.execute_batch(SCHEMA_V17)?;
+            self.conn.execute_batch(SCHEMA_V18)?;
+            self.conn.execute_batch(SCHEMA_V19)?;
+            return self.schema_version();
+        }
+        if version == 1 {
+            self.conn.execute_batch(SCHEMA_V2)?;
+            version = 2;
+        }
+        if version == 2 {
+            self.conn.execute_batch(SCHEMA_V3)?;
+            version = 3;
+        }
+        if version == 3 {
+            self.conn.execute_batch(SCHEMA_V4)?;
+            version = 4;
+        }
+        if version == 4 {
+            self.conn.execute_batch(SCHEMA_V5)?;
+            version = 5;
+        }
+        if version == 5 {
+            self.conn.execute_batch(SCHEMA_V6)?;
+            version = 6;
+        }
+        if version == 6 {
+            self.conn.execute_batch(SCHEMA_V7)?;
+            version = 7;
+        }
+        if version == 7 {
+            self.conn.execute_batch(SCHEMA_V8)?;
+            version = 8;
+        }
+        if version == 8 {
+            self.conn.execute_batch(SCHEMA_V9)?;
+            version = 9;
+        }
+        if version == 9 {
+            self.conn.execute_batch(SCHEMA_V10)?;
+            version = 10;
+        }
+        if version == 10 {
+            self.conn.execute_batch(SCHEMA_V11)?;
+            version = 11;
+        }
+        if version == 11 {
+            self.conn.execute_batch(SCHEMA_V12)?;
+            version = 12;
+        }
+        if version == 12 {
+            self.conn.execute_batch(SCHEMA_V13)?;
+            version = 13;
+        }
+        if version == 13 {
+            self.conn.execute_batch(SCHEMA_V14)?;
+            version = 14;
+        }
+        if version == 14 {
+            self.conn.execute_batch(SCHEMA_V15)?;
+            version = 15;
+        }
+        if version == 15 {
+            self.conn.execute_batch(SCHEMA_V16)?;
+            version = 16;
+        }
+        if version == 16 {
+            self.conn.execute_batch(SCHEMA_V17)?;
+            version = 17;
+        }
+        if version == 17 {
+            self.conn.execute_batch(SCHEMA_V18)?;
+            version = 18;
+        }
+        if version == 18 {
+            self.conn.execute_batch(SCHEMA_V19)?;
+        }
+        self.schema_version()
+    }
+
+    /// Current schema version reported by SQLite.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    /// Insert a user, allocating the next immutable id in the hosting range.
+    pub fn add_user(
+        &mut self,
+        new: &NewUser,
+        password_hash: &str,
+        now: i64,
+        id_floor: i64,
+        user_root: &Path,
+    ) -> Result<User, StoreError> {
+        let tx = self.conn.transaction()?;
+        let stored: String =
+            tx.query_row("SELECT value FROM meta WHERE key = 'next_id'", [], |row| {
+                row.get(0)
+            })?;
+        let next: i64 = stored.parse().unwrap_or(hosting::ID_MIN);
+        let id = next.max(id_floor);
+        hosting::validate_id(id).map_err(|_| StoreError::IdExhausted)?;
+        let root = crate::names::home(user_root, &new.username)
+            .to_str()
+            .ok_or(StoreError::InvalidRoot)?
+            .to_string();
+        tx.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'next_id'",
+            params![(id + 1).to_string()],
+        )?;
+        let inserted = tx.execute(
+            "INSERT INTO users
+                 (id, username, display_name, email, password_hash, role, disabled, root,
+                  php, state, quota_mb, quota_inodes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, 'stopped', ?9, 0, ?10, ?10)",
+            params![
+                id,
+                new.username,
+                new.display_name,
+                new.email,
+                password_hash,
+                new.role,
+                root,
+                new.php,
+                new.quota_mb as i64,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateUsername(new.username.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        tx.commit()?;
+        self.user(id)?.ok_or(StoreError::NotFound(id))
+    }
+
+    /// Look up one hosting user by id.
+    pub fn user(&self, id: i64) -> Result<Option<User>, StoreError> {
+        let user = self
+            .conn
+            .query_row(
+                "SELECT id, username, display_name, email, role, disabled, root, php,
+                        state, quota_mb, quota_inodes, deleted_at, created_at,
+                        package_id
+                   FROM users WHERE id = ?1",
+                params![id],
+                row_to_user,
+            )
+            .optional()?;
+        Ok(user)
+    }
+
+    /// Look up one hosting user by login name (without password material).
+    pub fn user_by_login(&self, username: &str) -> Result<Option<User>, StoreError> {
+        let user = self
+            .conn
+            .query_row(
+                "SELECT id, username, display_name, email, role, disabled, root, php,
+                        state, quota_mb, quota_inodes, deleted_at, created_at,
+                        package_id
+                   FROM users WHERE username = ?1",
+                params![username],
+                row_to_user,
+            )
+            .optional()?;
+        Ok(user)
+    }
+
+    /// List all hosting users ordered by id.
+    pub fn users(&self) -> Result<Vec<User>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, username, display_name, email, role, disabled, root, php, state,
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id
+               FROM users ORDER BY username",
+        )?;
+        let rows = statement.query_map([], row_to_user)?;
+        let mut users = Vec::new();
+        for row in rows {
+            users.push(row?);
+        }
+        Ok(users)
+    }
+
+    /// List all packages ordered by name.
+    pub fn packages(&self) -> Result<Vec<Package>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
+               FROM packages ORDER BY name",
+        )?;
+        let rows = statement.query_map([], row_to_package)?;
+        let mut packages = Vec::new();
+        for row in rows {
+            packages.push(row?);
+        }
+        Ok(packages)
+    }
+
+    /// Look up one package by id.
+    pub fn package_by_id(&self, id: i64) -> Result<Option<Package>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
+               FROM packages WHERE id = ?1",
+                params![id],
+                row_to_package,
+            )
+            .optional()?)
+    }
+
+    /// Look up one package by name.
+    pub fn package_by_name(&self, name: &str) -> Result<Option<Package>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
+                    cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                    bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                    max_cron_jobs, default_php, created_at, updated_at
+               FROM packages WHERE name = ?1",
+                params![name],
+                row_to_package,
+            )
+            .optional()?)
+    }
+
+    /// Create a package.
+    pub fn add_package(&mut self, fields: &PackageFields, now: i64) -> Result<Package, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO packages
+                 (name, quota_mb, quota_inodes, bandwidth_mb,
+                  cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
+                  bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
+                  max_cron_jobs, default_php, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+            params![
+                fields.name,
+                fields.quota_mb as i64,
+                fields.quota_inodes as i64,
+                fields.bandwidth_mb as i64,
+                i64::from(fields.cpu_quota_percent),
+                fields.memory_limit_mb as i64,
+                i64::from(fields.io_weight),
+                i64::from(fields.max_processes),
+                i64::from(fields.bandwidth_rate_kbps),
+                i64::from(fields.max_domains),
+                i64::from(fields.max_databases),
+                i64::from(fields.max_ssh_keys),
+                i64::from(fields.max_cron_jobs),
+                fields.default_php,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicatePackageName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.package_by_id(id)?.ok_or(StoreError::NotFound(id))
+    }
+
+    /// Replace a package definition.
+    pub fn update_package(
+        &mut self,
+        id: i64,
+        fields: &PackageFields,
+        now: i64,
+    ) -> Result<Option<Package>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE packages
+                SET name = ?1, quota_mb = ?2, quota_inodes = ?3,
+                    bandwidth_mb = ?4, cpu_quota_percent = ?5,
+                    memory_limit_mb = ?6, io_weight = ?7, max_processes = ?8,
+                    bandwidth_rate_kbps = ?9, max_domains = ?10, max_databases = ?11,
+                    max_ssh_keys = ?12, max_cron_jobs = ?13, default_php = ?14,
+                    updated_at = ?15
+              WHERE id = ?16",
+            params![
+                fields.name,
+                fields.quota_mb as i64,
+                fields.quota_inodes as i64,
+                fields.bandwidth_mb as i64,
+                i64::from(fields.cpu_quota_percent),
+                fields.memory_limit_mb as i64,
+                i64::from(fields.io_weight),
+                i64::from(fields.max_processes),
+                i64::from(fields.bandwidth_rate_kbps),
+                i64::from(fields.max_domains),
+                i64::from(fields.max_databases),
+                i64::from(fields.max_ssh_keys),
+                i64::from(fields.max_cron_jobs),
+                fields.default_php,
+                now,
+                id
+            ],
+        );
+        match updated {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicatePackageName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.package_by_id(id)
+    }
+
+    /// Delete a package that is not assigned to any user.
+    pub fn remove_package(&mut self, id: i64) -> Result<bool, StoreError> {
+        let assigned: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE package_id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if assigned > 0 {
+            return Err(StoreError::PackageInUse(id));
+        }
+        let changed = self
+            .conn
+            .execute("DELETE FROM packages WHERE id = ?1", params![id])?;
+        Ok(changed == 1)
+    }
+
+    /// Read explicit per-user overrides (empty when none are stored).
+    pub fn user_overrides(&self, user_id: i64) -> Result<UserOverrides, StoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT quota_mb, quota_inodes, bandwidth_mb,
+                        cpu_quota_percent, memory_limit_mb, io_weight,
+                        max_processes, bandwidth_rate_kbps, max_domains,
+                        max_databases, max_ssh_keys, max_cron_jobs, php
+                   FROM user_overrides WHERE user_id = ?1",
+                params![user_id],
+                |row| {
+                    Ok(UserOverrides {
+                        quota_mb: row.get::<_, Option<i64>>(0)?.map(|v| v as u64),
+                        quota_inodes: row.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                        bandwidth_mb: row.get::<_, Option<i64>>(2)?.map(|v| v as u64),
+                        cpu_quota_percent: row.get::<_, Option<i64>>(3)?.map(|v| v as u32),
+                        memory_limit_mb: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                        io_weight: row.get::<_, Option<i64>>(5)?.map(|v| v as u32),
+                        max_processes: row.get::<_, Option<i64>>(6)?.map(|v| v as u32),
+                        bandwidth_rate_kbps: row.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+                        max_domains: row.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+                        max_databases: row.get::<_, Option<i64>>(9)?.map(|v| v as u32),
+                        max_ssh_keys: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+                        max_cron_jobs: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+                        php: row.get(12)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or_default())
+    }
+
+    /// Store package assignment, effective quota/inodes/PHP and overrides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_user_limits(
+        &mut self,
+        user_id: i64,
+        package_id: Option<i64>,
+        quota_mb: u64,
+        quota_inodes: u64,
+        php: &str,
+        overrides: &UserOverrides,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE users
+                SET package_id = ?1, quota_mb = ?2, quota_inodes = ?3, php = ?4,
+                    updated_at = ?5
+              WHERE id = ?6",
+            params![
+                package_id,
+                quota_mb as i64,
+                quota_inodes as i64,
+                php,
+                now,
+                user_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(user_id));
+        }
+        if overrides.is_empty() {
+            tx.execute(
+                "DELETE FROM user_overrides WHERE user_id = ?1",
+                params![user_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO user_overrides
+                     (user_id, quota_mb, quota_inodes, bandwidth_mb,
+                      cpu_quota_percent, memory_limit_mb, io_weight,
+                      max_processes, bandwidth_rate_kbps, max_domains,
+                      max_databases, max_ssh_keys, max_cron_jobs, php)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(user_id) DO UPDATE SET
+                     quota_mb = excluded.quota_mb,
+                     quota_inodes = excluded.quota_inodes,
+                     bandwidth_mb = excluded.bandwidth_mb,
+                     cpu_quota_percent = excluded.cpu_quota_percent,
+                     memory_limit_mb = excluded.memory_limit_mb,
+                     io_weight = excluded.io_weight,
+                     max_processes = excluded.max_processes,
+                     bandwidth_rate_kbps = excluded.bandwidth_rate_kbps,
+                     max_domains = excluded.max_domains,
+                     max_databases = excluded.max_databases,
+                     max_ssh_keys = excluded.max_ssh_keys,
+                     max_cron_jobs = excluded.max_cron_jobs,
+                     php = excluded.php",
+                params![
+                    user_id,
+                    overrides.quota_mb.map(|v| v as i64),
+                    overrides.quota_inodes.map(|v| v as i64),
+                    overrides.bandwidth_mb.map(|v| v as i64),
+                    overrides.cpu_quota_percent.map(i64::from),
+                    overrides.memory_limit_mb.map(|v| v as i64),
+                    overrides.io_weight.map(i64::from),
+                    overrides.max_processes.map(i64::from),
+                    overrides.bandwidth_rate_kbps.map(i64::from),
+                    overrides.max_domains.map(i64::from),
+                    overrides.max_databases.map(i64::from),
+                    overrides.max_ssh_keys.map(i64::from),
+                    overrides.max_cron_jobs.map(i64::from),
+                    overrides.php,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Update the optional human-friendly display name.
+    pub fn set_display_name(
+        &mut self,
+        username: &str,
+        display_name: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users SET display_name = ?1, updated_at = ?2 WHERE username = ?3",
+            params![display_name, now, username],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(0));
+        }
+        Ok(())
+    }
+
+    /// Update the optional normalized email address.
+    pub fn set_email(&mut self, username: &str, email: &str, now: i64) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users SET email = ?1, updated_at = ?2 WHERE username = ?3",
+            params![email, now, username],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(0));
+        }
+        Ok(())
+    }
+
+    /// Change a user's lifecycle state.
+    pub fn set_state(
+        &mut self,
+        id: i64,
+        state: hosting::State,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users
+                SET state = ?1,
+                    deleted_at = CASE WHEN ?1 = 'deleted' THEN ?2 ELSE NULL END,
+                    updated_at = ?2
+              WHERE id = ?3",
+            params![state.as_str(), now, id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(id));
+        }
+        Ok(())
+    }
+
+    /// Users whose retention period has expired.
+    pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<User>, StoreError> {
+        let cutoff = now - retention_days.max(0) * 86_400;
+        let mut statement = self.conn.prepare(
+            "SELECT id, username, display_name, email, role, disabled, root, php, state,
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id
+               FROM users
+              WHERE state = 'deleted' AND deleted_at <= ?1
+              ORDER BY deleted_at",
+        )?;
+        let rows = statement.query_map(params![cutoff], row_to_user)?;
+        let mut users = Vec::new();
+        for row in rows {
+            users.push(row?);
+        }
+        Ok(users)
+    }
+
+    /// Remove a purged user row. Ids are never reused.
+    pub fn remove(&mut self, id: i64) -> Result<bool, StoreError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM users WHERE id = ?1", params![id])?;
+        Ok(changed == 1)
+    }
+
+    /// Bind a hostname (with web path) to a user in the pending state.
+    pub fn add_domain(
+        &mut self,
+        host: &str,
+        user_id: i64,
+        web_path: &str,
+        php: &str,
+        token: &str,
+    ) -> Result<(), StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO domains (host, user_id, web_path, php, verify_token)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![host, user_id, web_path, php, token],
+        );
+        match inserted {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                Err(StoreError::DuplicateDomain(host.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Remove a hostname, returning the user that owned it.
+    pub fn remove_domain(&mut self, host: &str) -> Result<Option<i64>, StoreError> {
+        let owner: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT user_id FROM domains WHERE host = ?1",
+                params![host],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if owner.is_some() {
+            self.conn
+                .execute("DELETE FROM domains WHERE host = ?1", params![host])?;
+        }
+        Ok(owner)
+    }
+
+    /// User that owns a hostname, if any.
+    pub fn domain_owner(&self, host: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT user_id FROM domains WHERE host = ?1",
+                params![host],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Remove every hostname bound to a user; returns how many were removed.
+    pub fn remove_domains_for(&mut self, user_id: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM domains WHERE user_id = ?1", params![user_id])?)
+    }
+
+    /// Every hostname binding, ordered by host.
+    pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT host, user_id, web_path, php, verify_token, verify_status,
+                    verified_at, checked_at, failed_at
+               FROM domains ORDER BY host",
+        )?;
+        let rows = statement.query_map([], row_to_domain)?;
+        let mut domains = Vec::new();
+        for row in rows {
+            domains.push(row?);
+        }
+        Ok(domains)
+    }
+
+    /// Look up one binding.
+    pub fn domain(&self, host: &str) -> Result<Option<Domain>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT host, user_id, web_path, php, verify_token, verify_status,
+                        verified_at, checked_at, failed_at
+                   FROM domains WHERE host = ?1",
+                params![host],
+                row_to_domain,
+            )
+            .optional()?)
+    }
+
+    /// Update a domain's web path and PHP version.
+    pub fn update_domain(
+        &mut self,
+        host: &str,
+        user_id: i64,
+        web_path: &str,
+        php: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE domains SET web_path = ?1, php = ?2
+              WHERE host = ?3 AND user_id = ?4",
+            params![web_path, php, host, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Record a successful verification for display purposes.
+    pub fn mark_verified(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'verified', verified_at = ?2, checked_at = ?2,
+                    failed_at = NULL
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
+    }
+
+    /// Record a re-validation failure inside the grace window.
+    pub fn mark_failing(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'failing', checked_at = ?2,
+                    failed_at = COALESCE(failed_at, ?2)
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
+    }
+
+    /// Record a failed attempt; the binding returns to pending.
+    pub fn mark_checked(&mut self, host: &str, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE domains
+                SET verify_status = 'pending', verified_at = NULL, checked_at = ?2,
+                    failed_at = NULL
+              WHERE host = ?1",
+            params![host, now],
+        )?;
+        Ok(())
+    }
+
+    /// All databases for a user (including rows waiting to be dropped).
+    pub fn user_databases(&self, user_id: i64) -> Result<Vec<UserDatabase>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT d.id, d.user_id, d.name, d.state, d.created_at, d.password_user,
+                    COALESCE(s.version, 0), s.rotated_at
+               FROM databases d
+               LEFT JOIN database_secrets s ON s.database_id = d.id
+              WHERE d.user_id = ?1 ORDER BY d.id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_database)?;
+        let mut databases = Vec::new();
+        for row in rows {
+            databases.push(row?);
+        }
+        Ok(databases)
+    }
+
+    /// Whether any database row (active or deleting) uses this name.
+    pub fn database_name_exists(&self, name: &str) -> Result<bool, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM databases WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Look up one database row.
+    pub fn user_database(&self, id: i64) -> Result<Option<UserDatabase>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT d.id, d.user_id, d.name, d.state, d.created_at, d.password_user,
+                        COALESCE(s.version, 0), s.rotated_at
+                   FROM databases d
+                   LEFT JOIN database_secrets s ON s.database_id = d.id
+                  WHERE d.id = ?1",
+                params![id],
+                row_to_database,
+            )
+            .optional()?)
+    }
+
+    /// Request a new custom-named database for a user without a password user.
+    pub fn add_user_database(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        now: i64,
+    ) -> Result<UserDatabase, StoreError> {
+        self.add_user_database_with_secret(user_id, name, None, now)
+    }
+
+    /// Insert a database row and, optionally, its first sealed password secret.
+    pub fn add_user_database_with_secret(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        secret: Option<&secrets::SealedSecret>,
+        now: i64,
+    ) -> Result<UserDatabase, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let password_user = i64::from(secret.is_some());
+        let tx = self.conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO databases (user_id, name, state, password_user, created_at)
+             VALUES (?1, ?2, 'active', ?3, ?4)",
+            params![user_id, name, password_user, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateDatabaseName(name.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id: i64 = tx.query_row(
+            "SELECT id FROM databases WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        if let Some(secret) = secret {
+            tx.execute(
+                "INSERT INTO database_secrets
+                     (database_id, ciphertext, nonce, version, created_at, rotated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+                params![id, secret.ciphertext, secret.nonce, now],
+            )?;
+        }
+        tx.commit()?;
+        self.user_database(id)?.ok_or(StoreError::NotFound(user_id))
+    }
+
+    /// Read the sealed password secret for one database.
+    pub fn database_secret(&self, database_id: i64) -> Result<Option<DatabaseSecret>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT ciphertext, nonce, version, created_at, rotated_at
+                   FROM database_secrets WHERE database_id = ?1",
+                params![database_id],
+                |row| {
+                    Ok(DatabaseSecret {
+                        sealed: secrets::SealedSecret {
+                            ciphertext: row.get(0)?,
+                            nonce: row.get(1)?,
+                        },
+                        version: row.get::<_, i64>(2)? as u32,
+                        created_at: row.get(3)?,
+                        rotated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Enable a database's password account with a new version-1 secret.
+    pub fn enable_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        secret: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE databases SET password_user = 1
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO database_secrets
+                 (database_id, ciphertext, nonce, version, created_at, rotated_at)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4)
+             ON CONFLICT(database_id) DO UPDATE SET
+                 ciphertext = excluded.ciphertext,
+                 nonce = excluded.nonce,
+                 version = 1,
+                 created_at = excluded.created_at,
+                 rotated_at = excluded.rotated_at",
+            params![database_id, secret.ciphertext, secret.nonce, now],
+        )?;
+        tx.commit()?;
+        self.user_database(database_id)
+    }
+
+    /// Disable a database's password account and erase its stored secret.
+    pub fn disable_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE databases SET password_user = 0
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "DELETE FROM database_secrets WHERE database_id = ?1",
+            params![database_id],
+        )?;
+        tx.commit()?;
+        self.user_database(database_id)
+    }
+
+    /// Rotate a database's password secret, incrementing its version.
+    pub fn rotate_database_password(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        secret: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<Option<UserDatabase>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM databases
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active' AND password_user = 1",
+            params![database_id, user_id],
+            |row| row.get(0),
+        )?;
+        if owned == 0 {
+            return Ok(None);
+        }
+        let changed = tx.execute(
+            "UPDATE database_secrets
+                SET ciphertext = ?1, nonce = ?2, version = version + 1, rotated_at = ?3
+              WHERE database_id = ?4",
+            params![secret.ciphertext, secret.nonce, now, database_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        self.user_database(database_id)
+    }
+
+    /// Mark a database row for helper-driven deletion. Returns whether it was active.
+    pub fn mark_database_deleting(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE databases SET state = 'deleting'
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Remove a database row after the helper has dropped it.
+    pub fn remove_user_database(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM databases WHERE id = ?1 AND user_id = ?2",
+            params![database_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Remove all database rows for a user after their MariaDB databases are dropped.
+    pub fn remove_user_databases(&mut self, user_id: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM databases WHERE user_id = ?1", params![user_id])?)
+    }
+
+    /// Record backup metadata for an active user database.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_database_backup(
+        &mut self,
+        user_id: i64,
+        database_id: i64,
+        label: &str,
+        size_bytes: u64,
+        checksum_sha256: &str,
+        status: &str,
+        now: i64,
+    ) -> Result<Option<DatabaseBackup>, StoreError> {
+        let tx = self.conn.transaction()?;
+        let owned: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM databases
+              WHERE id = ?1 AND user_id = ?2 AND state = 'active'",
+            params![database_id, user_id],
+            |row| row.get(0),
+        )?;
+        if owned == 0 {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO database_backups
+                 (database_id, label, size_bytes, checksum_sha256, status,
+                  created_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![
+                database_id,
+                label,
+                size_bytes as i64,
+                checksum_sha256,
+                status,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(DatabaseBackup {
+            id,
+            database_id,
+            user_id,
+            label: label.to_string(),
+            size_bytes,
+            checksum_sha256: checksum_sha256.to_string(),
+            status: status.to_string(),
+            created_at: now,
+            completed_at: Some(now),
+        }))
+    }
+
+    /// All recorded backup metadata rows for one active user database.
+    pub fn database_backups(
+        &self,
+        user_id: i64,
+        database_id: i64,
+    ) -> Result<Vec<DatabaseBackup>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT b.id, b.database_id, d.user_id, b.label, b.size_bytes,
+                    b.checksum_sha256, b.status, b.created_at, b.completed_at
+               FROM database_backups b
+               JOIN databases d ON d.id = b.database_id
+              WHERE b.database_id = ?1 AND d.user_id = ?2
+              ORDER BY b.id DESC",
+        )?;
+        let rows = statement.query_map(params![database_id, user_id], row_to_backup)?;
+        let mut backups = Vec::new();
+        for row in rows {
+            backups.push(row?);
+        }
+        Ok(backups)
+    }
+
+    /// Delete one backup metadata row owned by the user.
+    pub fn remove_database_backup(
+        &self,
+        user_id: i64,
+        database_id: i64,
+        backup_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM database_backups
+              WHERE id = ?1 AND database_id = ?2
+                AND database_id IN (
+                    SELECT id FROM databases WHERE id = ?2 AND user_id = ?3 AND state = 'active'
+                )",
+            params![backup_id, database_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Whether a user has an active (pending/running) rename job.
+    pub fn active_rename_for_user(&self, user_id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs
+                  WHERE user_id = ?1 AND status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                params![user_id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// Request an admin-only rename maintenance job for a stopped user.
+    pub fn add_rename_job(
+        &mut self,
+        user_id: i64,
+        old_username: &str,
+        new_username: &str,
+        now: i64,
+    ) -> Result<RenameJob, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO rename_jobs (user_id, old_username, new_username, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![user_id, old_username, new_username, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::RenamePending(user_id));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.rename_job(id)?
+            .ok_or_else(|| StoreError::RenameConflict)
+    }
+
+    /// Look up one rename job.
+    pub fn rename_job(&self, id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs WHERE id = ?1",
+                params![id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// Latest rename job for a user, if any.
+    pub fn latest_rename_job(&self, user_id: i64) -> Result<Option<RenameJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, old_username, new_username, status, stage,
+                        backup_dir, error, created_at, updated_at, completed_at
+                   FROM rename_jobs WHERE user_id = ?1
+                  ORDER BY id DESC LIMIT 1",
+                params![user_id],
+                row_to_rename_job,
+            )
+            .optional()?)
+    }
+
+    /// All pending or running rename jobs, oldest first.
+    pub fn active_rename_jobs(&self) -> Result<Vec<RenameJob>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, old_username, new_username, status, stage,
+                    backup_dir, error, created_at, updated_at, completed_at
+               FROM rename_jobs
+              WHERE status IN ('pending', 'running')
+              ORDER BY id",
+        )?;
+        let rows = statement.query_map([], row_to_rename_job)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
+    /// Update the helper-managed progress fields of a rename job.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_rename_job(
+        &mut self,
+        id: i64,
+        status: &str,
+        stage: &str,
+        backup_dir: &str,
+        error: &str,
+        updated_at: i64,
+        completed_at: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE rename_jobs
+                SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
+                    updated_at = ?5, completed_at = ?6
+              WHERE id = ?7",
+            params![
+                status,
+                stage,
+                backup_dir,
+                error,
+                updated_at,
+                completed_at,
+                id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::RenameConflict);
+        }
+        Ok(())
+    }
+
+    /// Atomically switch the user, database names and secret AAD to the new
+    /// username; the helper marks cleanup progress separately.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_rename(
+        &mut self,
+        job_id: i64,
+        user_id: i64,
+        old_username: &str,
+        new_username: &str,
+        new_root: &str,
+        database_renames: &[(i64, String, Option<secrets::SealedSecret>)],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE users SET username = ?1, root = ?2, updated_at = ?3
+              WHERE id = ?4 AND username = ?5 AND state = 'stopped'",
+            params![new_username, new_root, now, user_id, old_username],
+        );
+        match updated {
+            Ok(1) => {}
+            Ok(_) => return Err(StoreError::RenameConflict),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateUsername(new_username.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        for (database_id, new_name, sealed) in database_renames {
+            let changed = tx.execute(
+                "UPDATE databases SET name = ?1 WHERE id = ?2 AND user_id = ?3",
+                params![new_name, database_id, user_id],
+            )?;
+            if changed != 1 {
+                return Err(StoreError::RenameConflict);
+            }
+            if let Some(sealed) = sealed {
+                let changed = tx.execute(
+                    "UPDATE database_secrets SET ciphertext = ?1, nonce = ?2
+                      WHERE database_id = ?3",
+                    params![sealed.ciphertext, sealed.nonce, database_id],
+                )?;
+                if changed != 1 {
+                    return Err(StoreError::RenameConflict);
+                }
+            }
+        }
+        let changed = tx.execute(
+            "UPDATE rename_jobs
+                SET status = 'running', stage = 'state_committed', updated_at = ?1
+              WHERE id = ?2 AND user_id = ?3 AND status IN ('pending', 'running')",
+            params![now, job_id, user_id],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::RenameConflict);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Queue one update job; only one pending/running job is allowed.
+    pub fn add_update_job(
+        &mut self,
+        target_version: &str,
+        now: i64,
+    ) -> Result<UpdateJob, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO update_jobs (target_version, requested_at) VALUES (?1, ?2)",
+            params![target_version, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::UpdateJobActive);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        Ok(UpdateJob {
+            id,
+            target_version: target_version.to_string(),
+            status: "pending".to_string(),
+            stage: String::new(),
+            backup_dir: String::new(),
+            error: String::new(),
+            requested_at: now,
+            started_at: None,
+            finished_at: None,
+        })
+    }
+
+    /// Latest update job, if any.
+    pub fn latest_update_job(&self) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at
+                   FROM update_jobs ORDER BY id DESC LIMIT 1",
+                [],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Pending or running update job, if any.
+    pub fn active_update_job(&self) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at
+                   FROM update_jobs
+                  WHERE status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                [],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Atomically claim a pending update job and return the updated row.
+    pub fn claim_update_job(&mut self, id: i64, now: i64) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_jobs
+                    SET status = 'running', stage = 'claimed', started_at = ?1
+                  WHERE id = ?2 AND status = 'pending'
+              RETURNING id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at",
+                params![now, id],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Finish an active update job and return the updated row, if it existed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_update_job(
+        &mut self,
+        id: i64,
+        status: &str,
+        stage: &str,
+        backup_dir: &str,
+        error: &str,
+        now: i64,
+    ) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_jobs
+                    SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
+                        finished_at = ?5
+                  WHERE id = ?6 AND status IN ('pending', 'running')
+              RETURNING id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at",
+                params![status, stage, backup_dir, error, now, id],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// List API token metadata for one user, oldest first.
+    pub fn api_tokens(&self, user_id: i64) -> Result<Vec<ApiToken>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at
+               FROM api_tokens WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_api_token)?;
+        let mut tokens = Vec::new();
+        for row in rows {
+            tokens.push(row?);
+        }
+        Ok(tokens)
+    }
+
+    /// Look up an API token by its secret hash.
+    pub fn api_token_by_hash(&self, token_hash: &[u8]) -> Result<Option<ApiToken>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, name, scopes, created_at, expires_at, last_used_at
+                   FROM api_tokens WHERE token_hash = ?1",
+                params![token_hash],
+                row_to_api_token,
+            )
+            .optional()?)
+    }
+
+    /// Insert a new API token row (hash only) and return its metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_api_token(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        token_hash: &[u8],
+        scopes: &str,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> Result<ApiToken, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO api_tokens
+                 (user_id, name, token_hash, scopes, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user_id, name, token_hash, scopes, now, expires_at],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateTokenName(name.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        Ok(ApiToken {
+            id,
+            user_id,
+            name: name.to_string(),
+            scopes: crate::tokens::parse_scopes(scopes),
+            created_at: now,
+            expires_at,
+            last_used_at: None,
+        })
+    }
+
+    /// Delete an API token owned by the user.
+    pub fn revoke_api_token(&mut self, user_id: i64, token_id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2",
+            params![token_id, user_id],
+        )? == 1)
+    }
+
+    /// Record successful token use.
+    pub fn touch_api_token(&mut self, token_id: i64, now: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
+            params![token_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Read persistent helper-run observability state.
+    pub fn helper_state(&self) -> Result<HelperState, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT last_started_at, last_finished_at, last_success_at, last_error,
+                        consecutive_failures, total_runs, total_failures
+                   FROM helper_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok(HelperState {
+                        last_started_at: row.get(0)?,
+                        last_finished_at: row.get(1)?,
+                        last_success_at: row.get(2)?,
+                        last_error: row.get(3)?,
+                        consecutive_failures: row.get(4)?,
+                        total_runs: row.get(5)?,
+                        total_failures: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// Record one helper invocation outcome for metrics.
+    pub fn record_helper_run(
+        &mut self,
+        started_at: i64,
+        finished_at: i64,
+        ok: bool,
+        error: &str,
+    ) -> Result<(), StoreError> {
+        let bounded: String = error.chars().take(512).collect();
+        self.conn.execute(
+            "UPDATE helper_state
+                SET last_started_at = ?1,
+                    last_finished_at = ?2,
+                    last_success_at = CASE WHEN ?3 THEN ?2 ELSE last_success_at END,
+                    last_error = CASE WHEN ?3 THEN '' ELSE ?4 END,
+                    consecutive_failures = CASE WHEN ?3 THEN 0 ELSE consecutive_failures + 1 END,
+                    total_runs = total_runs + 1,
+                    total_failures = total_failures + CASE WHEN ?3 THEN 0 ELSE 1 END
+              WHERE id = 1",
+            params![started_at, finished_at, ok, bounded],
+        )?;
+        Ok(())
+    }
+
+    /// Write a consistent SQLite snapshot of panel state to `path`.
+    pub fn snapshot_to(&self, path: &Path) -> Result<(), StoreError> {
+        let escaped = path
+            .to_str()
+            .ok_or(StoreError::InvalidRoot)?
+            .replace('\'', "\'\'");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        Ok(())
+    }
+
+    /// Read the incremental nginx bandwidth log cursor.
+    pub fn bandwidth_cursor(&self) -> Result<Option<BandwidthCursor>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, dev, inode, offset FROM bandwidth_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok(BandwidthCursor {
+                        path: row.get(0)?,
+                        dev: row.get(1)?,
+                        inode: row.get(2)?,
+                        offset: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Atomically add parsed bandwidth bytes and advance the log cursor.
+    pub fn apply_bandwidth_tally(
+        &mut self,
+        cursor: &BandwidthCursor,
+        usage: &[(i64, String, u64)],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        for (user_id, period, bytes) in usage {
+            if *bytes == 0 {
+                continue;
+            }
+            let bytes = (*bytes).min(i64::MAX as u64) as i64;
+            tx.execute(
+                "INSERT INTO bandwidth_usage (user_id, period, bytes, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(user_id, period) DO UPDATE SET
+                     bytes = bandwidth_usage.bytes + excluded.bytes,
+                     updated_at = excluded.updated_at",
+                params![user_id, period, bytes, now],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO bandwidth_state (id, path, dev, inode, offset, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                 path = excluded.path,
+                 dev = excluded.dev,
+                 inode = excluded.inode,
+                 offset = excluded.offset,
+                 updated_at = excluded.updated_at",
+            params![cursor.path, cursor.dev, cursor.inode, cursor.offset, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Read one user's usage and state for a UTC month.
+    pub fn bandwidth_record(
+        &self,
+        user_id: i64,
+        period: &str,
+    ) -> Result<Option<BandwidthRecord>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT u.id, COALESCE(b.bytes, 0), s.limited_at, s.warned_period
+                   FROM users u
+                   LEFT JOIN bandwidth_usage b
+                          ON b.user_id = u.id AND b.period = ?2
+                   LEFT JOIN bandwidth_user_state s ON s.user_id = u.id
+                  WHERE u.id = ?1",
+                params![user_id, period],
+                |row| {
+                    Ok(BandwidthRecord {
+                        user_id: row.get(0)?,
+                        bytes: row.get::<_, i64>(1)? as u64,
+                        limited_at: row.get(2)?,
+                        warned_period: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Read usage and state for every user for a UTC month.
+    pub fn bandwidth_records(&self, period: &str) -> Result<Vec<BandwidthRecord>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT u.id, COALESCE(b.bytes, 0), s.limited_at, s.warned_period
+               FROM users u
+               LEFT JOIN bandwidth_usage b
+                      ON b.user_id = u.id AND b.period = ?1
+               LEFT JOIN bandwidth_user_state s ON s.user_id = u.id
+              ORDER BY u.id",
+        )?;
+        let rows = statement.query_map(params![period], |row| {
+            Ok(BandwidthRecord {
+                user_id: row.get(0)?,
+                bytes: row.get::<_, i64>(1)? as u64,
+                limited_at: row.get(2)?,
+                warned_period: row.get(3)?,
+            })
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    /// Replace one user's warning/over-limit state (deletes an empty row).
+    pub fn set_bandwidth_state(
+        &mut self,
+        user_id: i64,
+        limited_at: Option<i64>,
+        warned_period: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if limited_at.is_none() && warned_period.is_none() {
+            self.conn.execute(
+                "DELETE FROM bandwidth_user_state WHERE user_id = ?1",
+                params![user_id],
+            )?;
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO bandwidth_user_state (user_id, limited_at, warned_period)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 limited_at = excluded.limited_at,
+                 warned_period = excluded.warned_period",
+            params![user_id, limited_at, warned_period],
+        )?;
+        Ok(())
+    }
+
+    /// Sum usage and count currently limited users for one UTC month.
+    pub fn bandwidth_summary(&self, period: &str) -> Result<(u64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT SUM(bytes) FROM bandwidth_usage WHERE period = ?1), 0),
+                    (SELECT COUNT(*) FROM bandwidth_user_state WHERE limited_at IS NOT NULL)",
+            params![period],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
+        )?)
+    }
+
+    /// Delete monthly bandwidth rows older than `before_period` (exclusive).
+    pub fn prune_bandwidth_usage(&mut self, before_period: &str) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM bandwidth_usage WHERE period < ?1",
+            params![before_period],
+        )?)
+    }
+
+    /// Latest audit entries, newest first.
+    pub fn audit_entries(&self, limit: u32) -> Result<Vec<AuditEntry>, StoreError> {
+        let limit = limit.clamp(1, 1000);
+        let mut statement = self.conn.prepare(
+            "SELECT id, ts, user_id, target_user_id, action, detail
+               FROM audit ORDER BY ts DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![i64::from(limit)], |row| {
+            Ok(AuditEntry {
+                id: row.get(0)?,
+                ts: row.get(1)?,
+                user_id: row.get(2)?,
+                target_user_id: row.get(3)?,
+                action: row.get(4)?,
+                detail: row.get(5)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
+    /// Count active and deleting databases.
+    pub fn database_counts(&self) -> Result<(i64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN state = 'deleting' THEN 1 ELSE 0 END), 0)
+               FROM databases",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// Count recorded backup metadata rows.
+    pub fn backup_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM database_backups", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// Count SSH keys.
+    pub fn key_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM user_keys", [], |row| row.get(0))?)
+    }
+
+    /// Count cron jobs.
+    pub fn cron_job_count(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM cron_jobs", [], |row| row.get(0))?)
+    }
+
+    /// All SSH keys for a user, ordered by id.
+    pub fn user_keys(&self, user_id: i64) -> Result<Vec<UserKey>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, public_key, fingerprint, created_at
+               FROM user_keys WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_key)?;
+        let mut keys = Vec::new();
+        for row in rows {
+            keys.push(row?);
+        }
+        Ok(keys)
+    }
+
+    /// Install one validated SSH key for a user.
+    pub fn add_user_key(
+        &mut self,
+        user_id: i64,
+        name: &str,
+        public_key: &str,
+        fingerprint: &str,
+        now: i64,
+    ) -> Result<UserKey, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO user_keys
+                 (user_id, name, public_key, fingerprint, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user_id, name, public_key, fingerprint, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                let name_taken: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT 1 FROM user_keys WHERE user_id = ?1 AND name = ?2",
+                        params![user_id, name],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if name_taken.is_some() {
+                    return Err(StoreError::DuplicateKeyName(name.to_string()));
+                }
+                return Err(StoreError::DuplicateKey(fingerprint.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM user_keys WHERE user_id = ?1 AND name = ?2",
+            params![user_id, name],
+            |row| row.get(0),
+        )?;
+        Ok(UserKey {
+            id,
+            user_id,
+            name: name.to_string(),
+            public_key: public_key.to_string(),
+            fingerprint: fingerprint.to_string(),
+            created_at: now,
+        })
+    }
+
+    /// Remove one key from a user. Returns whether a row was removed.
+    pub fn remove_user_key(&mut self, user_id: i64, key_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM user_keys WHERE user_id = ?1 AND id = ?2",
+            params![user_id, key_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// All cron jobs for a user, ordered by id.
+    pub fn cron_jobs(&self, user_id: i64) -> Result<Vec<CronJob>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, schedule, command, enabled, timeout_seconds,
+                    memory_mb, created_at, updated_at
+               FROM cron_jobs WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_cron)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
+    /// Look up one cron job for a user.
+    pub fn cron_job(&self, user_id: i64, job_id: i64) -> Result<Option<CronJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, schedule, command, enabled, timeout_seconds,
+                        memory_mb, created_at, updated_at
+                   FROM cron_jobs WHERE user_id = ?1 AND id = ?2",
+                params![user_id, job_id],
+                row_to_cron,
+            )
+            .optional()?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Add a validated cron job.
+    pub fn add_cron_job(
+        &mut self,
+        user_id: i64,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+        timeout_seconds: u32,
+        memory_mb: u32,
+        now: i64,
+    ) -> Result<CronJob, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        self.conn.execute(
+            "INSERT INTO cron_jobs
+                 (user_id, schedule, command, enabled, timeout_seconds, memory_mb,
+                  created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                user_id,
+                schedule,
+                command,
+                enabled as i64,
+                timeout_seconds as i64,
+                memory_mb as i64,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.cron_job(user_id, id)?
+            .ok_or(StoreError::NotFound(user_id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Update a user's cron job, returning the updated row.
+    pub fn update_cron_job(
+        &mut self,
+        user_id: i64,
+        job_id: i64,
+        schedule: &str,
+        command: &str,
+        enabled: bool,
+        timeout_seconds: u32,
+        memory_mb: u32,
+        now: i64,
+    ) -> Result<Option<CronJob>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE cron_jobs
+                SET schedule = ?1, command = ?2, enabled = ?3,
+                    timeout_seconds = ?4, memory_mb = ?5, updated_at = ?6
+              WHERE id = ?7 AND user_id = ?8",
+            params![
+                schedule,
+                command,
+                enabled as i64,
+                timeout_seconds as i64,
+                memory_mb as i64,
+                now,
+                job_id,
+                user_id
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.cron_job(user_id, job_id)
+    }
+
+    /// Remove a cron job from a user. Returns whether a row was removed.
+    pub fn remove_cron_job(&mut self, user_id: i64, job_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM cron_jobs WHERE id = ?1 AND user_id = ?2",
+            params![job_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+}
+
+fn row_to_package(row: &Row<'_>) -> rusqlite::Result<Package> {
+    Ok(Package {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        quota_mb: row.get::<_, i64>(2)? as u64,
+        quota_inodes: row.get::<_, i64>(3)? as u64,
+        bandwidth_mb: row.get::<_, i64>(4)? as u64,
+        cpu_quota_percent: row.get::<_, i64>(5)? as u32,
+        memory_limit_mb: row.get::<_, i64>(6)? as u64,
+        io_weight: row.get::<_, i64>(7)? as u32,
+        max_processes: row.get::<_, i64>(8)? as u32,
+        bandwidth_rate_kbps: row.get::<_, i64>(9)? as u32,
+        max_domains: row.get::<_, i64>(10)? as u32,
+        max_databases: row.get::<_, i64>(11)? as u32,
+        max_ssh_keys: row.get::<_, i64>(12)? as u32,
+        max_cron_jobs: row.get::<_, i64>(13)? as u32,
+        default_php: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+    })
+}
+
+pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        display_name: row.get(2)?,
+        email: row.get(3)?,
+        role: row.get(4)?,
+        disabled: row.get::<_, i64>(5)? != 0,
+        root: row.get(6)?,
+        php: row.get(7)?,
+        state: row.get(8)?,
+        quota_mb: row.get::<_, i64>(9)? as u64,
+        quota_inodes: row.get::<_, i64>(10)? as u64,
+        deleted_at: row.get(11)?,
+        created_at: row.get(12)?,
+        package_id: row.get(13)?,
+    })
+}
+
+fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
+    Ok(Domain {
+        host: row.get(0)?,
+        user_id: row.get(1)?,
+        web_path: row.get(2)?,
+        php: row.get(3)?,
+        token: row.get(4)?,
+        status: row.get(5)?,
+        verified_at: row.get(6)?,
+        checked_at: row.get(7)?,
+        failed_at: row.get(8)?,
+    })
+}
+
+fn row_to_database(row: &Row<'_>) -> rusqlite::Result<UserDatabase> {
+    Ok(UserDatabase {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        state: row.get(3)?,
+        created_at: row.get(4)?,
+        password_user: row.get::<_, i64>(5)? != 0,
+        password_version: row.get::<_, i64>(6)? as u32,
+        password_rotated_at: row.get(7)?,
+    })
+}
+
+fn row_to_rename_job(row: &Row<'_>) -> rusqlite::Result<RenameJob> {
+    Ok(RenameJob {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        old_username: row.get(2)?,
+        new_username: row.get(3)?,
+        status: row.get(4)?,
+        stage: row.get(5)?,
+        backup_dir: row.get(6)?,
+        error: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+        completed_at: row.get(10)?,
+    })
+}
+
+fn row_to_update_job(row: &Row<'_>) -> rusqlite::Result<UpdateJob> {
+    Ok(UpdateJob {
+        id: row.get(0)?,
+        target_version: row.get(1)?,
+        status: row.get(2)?,
+        stage: row.get(3)?,
+        backup_dir: row.get(4)?,
+        error: row.get(5)?,
+        requested_at: row.get(6)?,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+    })
+}
+
+fn row_to_api_token(row: &Row<'_>) -> rusqlite::Result<ApiToken> {
+    let scopes: String = row.get(3)?;
+    Ok(ApiToken {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        scopes: crate::tokens::parse_scopes(&scopes),
+        created_at: row.get(4)?,
+        expires_at: row.get(5)?,
+        last_used_at: row.get(6)?,
+    })
+}
+
+fn row_to_backup(row: &Row<'_>) -> rusqlite::Result<DatabaseBackup> {
+    Ok(DatabaseBackup {
+        id: row.get(0)?,
+        database_id: row.get(1)?,
+        user_id: row.get(2)?,
+        label: row.get(3)?,
+        size_bytes: row.get::<_, i64>(4)? as u64,
+        checksum_sha256: row.get(5)?,
+        status: row.get(6)?,
+        created_at: row.get(7)?,
+        completed_at: row.get(8)?,
+    })
+}
+
+fn row_to_key(row: &Row<'_>) -> rusqlite::Result<UserKey> {
+    Ok(UserKey {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        public_key: row.get(3)?,
+        fingerprint: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
+fn row_to_cron(row: &Row<'_>) -> rusqlite::Result<CronJob> {
+    Ok(CronJob {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        schedule: row.get(2)?,
+        command: row.get(3)?,
+        enabled: row.get::<_, i64>(4)? != 0,
+        timeout_seconds: row.get::<_, i64>(5)? as u32,
+        memory_mb: row.get::<_, i64>(6)? as u32,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+#[cfg(test)]
+#[path = "store/tests.rs"]
+mod tests;

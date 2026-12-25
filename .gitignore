@@ -1,0 +1,12 @@
+/target
+/var
+*.db
+*.db-wal
+*.db-shm
+
+fuzz/target
+fuzz/artifacts
+fuzz/Cargo.lock
+
+web/node_modules
+web/dist

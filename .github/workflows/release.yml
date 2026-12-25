@@ -1,0 +1,129 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: build static WebUI
+        run: npm ci && npm run check
+        working-directory: web
+      - name: package static WebUI
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          tar -C web/dist -czf "r3panel-web-${version}.tar.gz" .
+          sha256sum "r3panel-web-${version}.tar.gz" > "r3panel-web-${version}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r3panel-web
+          path: |
+            r3panel-web-*.tar.gz
+            r3panel-web-*.tar.gz.sha256
+
+  build:
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            cross: false
+          - target: aarch64-unknown-linux-musl
+            cross: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: r3panel-web
+          path: web-package
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - if: ${{ !matrix.cross }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - if: ${{ !matrix.cross }}
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - if: ${{ matrix.cross }}
+        uses: taiki-e/install-action@cross
+      - if: ${{ matrix.cross }}
+        run: cross build --release --locked --target ${{ matrix.target }}
+      - name: package
+        run: |
+          mkdir -p "package/r3panel-${{ matrix.target }}"
+          for bin in r3panel r3panel-helper; do
+            path="target/${{ matrix.target }}/release/$bin"
+            strip "$path" 2>/dev/null || llvm-strip "$path" 2>/dev/null || true
+            cp "$path" "$bin-${{ matrix.target }}"
+            sha256sum "$bin-${{ matrix.target }}" > "$bin-${{ matrix.target }}.sha256"
+            cp "$path" "package/r3panel-${{ matrix.target }}/$bin"
+          done
+          mkdir -p "package/r3panel-${{ matrix.target }}/scripts" "package/r3panel-${{ matrix.target }}/web"
+          cp scripts/install.sh scripts/uninstall.sh scripts/update.sh \
+            scripts/acme-deploy.sh scripts/adminer-wrapper.php \
+            scripts/release-key.pub.pem \
+            "package/r3panel-${{ matrix.target }}/scripts/"
+          tar -xzf web-package/r3panel-web-*.tar.gz -C "package/r3panel-${{ matrix.target }}/web"
+          tar -C package -czf "r3panel-${{ matrix.target }}.tar.gz" "r3panel-${{ matrix.target }}"
+          sha256sum "r3panel-${{ matrix.target }}.tar.gz" > "r3panel-${{ matrix.target }}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r3panel-${{ matrix.target }}
+          path: |
+            r3panel-${{ matrix.target }}
+            r3panel-${{ matrix.target }}.sha256
+            r3panel-helper-${{ matrix.target }}
+            r3panel-helper-${{ matrix.target }}.sha256
+            r3panel-${{ matrix.target }}.tar.gz
+            r3panel-${{ matrix.target }}.tar.gz.sha256
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksum and sign release artifacts
+        env:
+          R3PANEL_RELEASE_SIGNING_KEY: ${{ secrets.R3PANEL_RELEASE_SIGNING_KEY }}
+        run: |
+          test -n "$R3PANEL_RELEASE_SIGNING_KEY" || {
+            echo "missing R3PANEL_RELEASE_SIGNING_KEY repository secret" >&2
+            exit 1
+          }
+          cd dist
+          rm -f SHA256SUMS SHA256SUMS.sig
+          find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort |             while IFS= read -r file; do sha256sum "$file"; done > SHA256SUMS
+          key="$RUNNER_TEMP/r3panel-release-signing-key.pem"
+          printf '%s\n' "$R3PANEL_RELEASE_SIGNING_KEY" > "$key"
+          chmod 0600 "$key"
+          trap 'rm -f "$key"' EXIT
+          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS -out SHA256SUMS.sig
+          rm -f "$key"
+          trap - EXIT
+          openssl pkeyutl -verify -pubin -inkey "$GITHUB_WORKSPACE/scripts/release-key.pub.pem" \
+            -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: true

@@ -1,0 +1,368 @@
+.files-page {
+  position: relative;
+}
+
+.files-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.files-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.files-toolbar-row {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.files-breadcrumb {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 15px;
+  color: var(--text-muted);
+}
+
+.files-breadcrumb a {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.files-breadcrumb a:hover {
+  text-decoration: underline;
+}
+
+.files-breadcrumb b {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.files-breadcrumb-home {
+  width: 15px;
+  height: 15px;
+}
+
+.files-separator {
+  color: var(--text-muted);
+}
+
+.files-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-tool {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.file-tool:hover {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  text-decoration: none;
+}
+
+.file-tool svg {
+  width: 16px;
+  height: 16px;
+}
+
+.file-input-hidden {
+  display: none;
+}
+
+.files-searchbar {
+  display: flex;
+  width: min(320px, 100%);
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.files-searchbar:focus-within {
+  border-color: var(--primary);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.files-search-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  color: var(--text-muted);
+}
+
+.files-searchbar input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  outline: none;
+}
+
+.files-sort-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.files-sort-link:hover {
+  color: var(--text);
+}
+
+.files-size-head {
+  text-align: right;
+}
+
+.file-name-cell {
+  display: inline-flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 7px;
+  max-width: 100%;
+}
+
+.file-kind-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  margin-top: 2px;
+  color: var(--primary);
+}
+
+.file-link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.file-mtime-cell {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.file-size-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.file-action {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.file-action:hover {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.file-action-danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.file-action svg {
+  width: 15px;
+  height: 15px;
+}
+
+.file-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.file-viewer-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.file-viewer-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.file-viewer-name strong {
+  overflow-wrap: anywhere;
+}
+
+.file-viewer-folder {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.file-editor {
+  width: 100%;
+  min-height: calc(100vh - 17rem);
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.file-editor:focus {
+  border-color: var(--primary);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.file-editor-readonly {
+  background: var(--surface-muted);
+}
+
+.file-preview-image-wrap {
+  display: flex;
+  min-height: 200px;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.file-preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
+}
+
+.file-preview-media {
+  width: 100%;
+  max-height: 70vh;
+  border-radius: 8px;
+  background: #000;
+}
+
+.file-preview-audio {
+  width: 100%;
+}
+
+.file-preview-frame {
+  width: 100%;
+  height: min(75vh, 800px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.files-message {
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-muted);
+}
+
+.files-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  background: rgba(30, 41, 39, 0.72);
+  color: #ffffff;
+  text-align: center;
+  pointer-events: none;
+}
+
+.files-drop-overlay strong {
+  font-size: 20px;
+}
+
+.upload-status {
+  font-weight: 700;
+}
+
+.upload-status-done {
+  color: var(--good);
+}
+
+.upload-status-failed {
+  color: var(--danger);
+}
+
+.upload-status-uploading {
+  color: var(--primary);
+}
+
+.btn-icon {
+  width: 13px;
+  height: 13px;
+}
+
+@media (max-width: 700px) {
+  .files-toolbar {
+    align-items: stretch;
+  }
+
+  .files-searchbar {
+    width: 100%;
+  }
+
+  .files-table .file-size-cell,
+  .files-table .files-size-head {
+    text-align: left;
+  }
+}

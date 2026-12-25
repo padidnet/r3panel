@@ -1,0 +1,2842 @@
+//! r3panel-helper: privileged, one-shot system convergence.
+//!
+//! Installed in `libexec`, root-owned, never setuid, started only by systemd:
+//! a path unit for queue activity and a timer for purges. It has no network
+//! listener and no free-form command interface. The queue names tenant ids; the
+//! desired state is read from the panel database.
+//!
+//! `reconcile` drains the queue, converges each tenant, reloads nginx/php-fpm
+//! when routing changed, and purges expired tenants. `purge` does the last part
+//! alone.
+
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+#[path = "bandwidth.rs"]
+mod bandwidth_tally;
+mod safe_fs;
+mod verified;
+
+use safe_fs::Dir;
+
+use r3panel::{
+    auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
+    packages, plan, queue, quota, secrets, store, txt, update_job,
+};
+
+const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
+
+const USAGE: &str = "\
+r3panel-helper <command>
+
+Commands:
+  boot        recreate per-user runtime directories/readiness before nginx/fpm
+  reconcile   converge users named in the queue, run a pending update job,
+              then purge expired ones
+  drain       converge the user queue once without update handling
+  purge       remove users whose retention period expired
+  version     print the version
+
+Options:
+  --config PATH   configuration file (default /etc/r3panel/r3panel.conf)
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if !effective_uid_is_root() {
+        eprintln!("r3panel-helper: must be started by systemd as root");
+        return ExitCode::from(77);
+    }
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("r3panel-helper: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Vec<String>) -> Result<(), String> {
+    let mut config_path = PathBuf::from(config::DEFAULT_PATH);
+    let mut command = None;
+    let mut iter = args.into_iter();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--config" => {
+                config_path = PathBuf::from(iter.next().ok_or("--config needs a path")?);
+            }
+            other if command.is_none() => command = Some(other.to_string()),
+            other => return Err(format!("unexpected argument `{other}`")),
+        }
+    }
+
+    let command = command.ok_or("missing command")?;
+    if command == "version" {
+        println!("r3panel-helper {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    safe_fs::require_supported()?;
+    let config = config::Config::load(&config_path).map_err(|error| error.to_string())?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database).map_err(|error| error.to_string())?;
+    store.migrate().map_err(|error| error.to_string())?;
+    let mut runner = Runner::root(
+        &config.mysql_bin,
+        &config.mysqldump_bin,
+        &config.crontab_bin,
+        &config.chpasswd_bin,
+    );
+
+    let started_at = now();
+    if command == "reconcile" {
+        let reconcile_result = reconcile(&config, &mut store, &mut runner);
+        if reconcile_result.is_ok() {
+            if let Some(job) = claim_update_job(&config, &mut store)? {
+                drop(store);
+                drop(runner);
+                return run_update_job(&config, &job);
+            }
+        }
+        let finished_at = now();
+        let ok = reconcile_result.is_ok();
+        let error = reconcile_result.as_ref().err().cloned().unwrap_or_default();
+        if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
+            eprintln!("r3panel-helper: failed to record helper state: {record_error}");
+        }
+        return reconcile_result;
+    }
+    let command_result = match command.as_str() {
+        "boot" => boot(&config, &store, &mut runner),
+        "drain" => reconcile(&config, &mut store, &mut runner),
+        "purge" => purge(&config, &mut store, &mut runner),
+        other => Err(format!("unknown command `{other}`")),
+    };
+    let finished_at = now();
+    let ok = command_result.is_ok();
+    let error = command_result.as_ref().err().cloned().unwrap_or_default();
+    if let Err(record_error) = store.record_helper_run(started_at, finished_at, ok, &error) {
+        eprintln!("r3panel-helper: failed to record helper state: {record_error}");
+    }
+    command_result
+}
+
+/// Claim the pending update job named by the queue marker. The marker has no
+/// command payload; target version and state come from SQLite.
+fn claim_update_job(
+    config: &config::Config,
+    store: &mut store::Store,
+) -> Result<Option<store::UpdateJob>, String> {
+    if !queue::update_requested(&config.run_dir).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let Some(job) = store
+        .active_update_job()
+        .map_err(|error| error.to_string())?
+    else {
+        queue::remove_update_request(&config.run_dir)
+            .map_err(|error| format!("remove stale update marker: {error}"))?;
+        return Ok(None);
+    };
+    let version = update_job::validate_version(&job.target_version)?;
+    let started = now();
+    let Some(claimed) = store
+        .claim_update_job(job.id, started)
+        .map_err(|error| error.to_string())?
+    else {
+        queue::remove_update_request(&config.run_dir)
+            .map_err(|error| format!("remove stale update marker: {error}"))?;
+        return Ok(None);
+    };
+    if let Err(error) = store.audit(
+        None,
+        None,
+        "update.helper.start",
+        &format!("job {} version {version}", job.id),
+        started,
+    ) {
+        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
+        return match control::fail_update_job(
+            store,
+            config,
+            &job,
+            "claim_failed",
+            &detail,
+            started,
+            true,
+            true,
+        ) {
+            Ok(()) => Err(detail),
+            Err(cleanup) => Err(format!("{detail}; cleanup: {cleanup}")),
+        };
+    }
+    queue::remove_update_request(&config.run_dir)
+        .map_err(|error| format!("remove update marker: {error}"))?;
+    Ok(Some(claimed))
+}
+
+fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(), String> {
+    let status = Command::new(UPDATE_BIN)
+        .arg("--helper-job")
+        .arg(job.id.to_string())
+        .arg("--version")
+        .arg(&job.target_version)
+        .status();
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => {
+            let detail = format!("update worker exited with {status}");
+            record_orphaned_update_failure(config, job, "worker_failed", &detail)?;
+            Err(format!("update job {}: {detail}", job.id))
+        }
+        Err(error) => {
+            let detail = format!("could not launch updater: {error}");
+            record_orphaned_update_failure(config, job, "spawn_failed", &detail)?;
+            Err(format!("update job {}: {detail}", job.id))
+        }
+    }
+}
+
+/// Record a failed state only when the worker did not already finish the job.
+/// This fallback runs without an open long-lived handle because an update may
+/// have migrated or restored the state database.
+fn record_orphaned_update_failure(
+    config: &config::Config,
+    job: &store::UpdateJob,
+    stage: &str,
+    error: &str,
+) -> Result<(), String> {
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)
+        .map_err(|error| format!("reopen state to record update failure: {error}"))?;
+    control::fail_update_job(&mut store, config, job, stage, error, now(), false, false)
+        .map_err(|error| format!("record update failure: {error}"))
+}
+
+/// Execute privileged commands. `mock` records commands instead of running
+/// them, which lets the reconciler be tested without root.
+struct Runner {
+    mock: bool,
+    mock_output: Option<(String, String)>,
+    #[cfg(test)]
+    fail_on: Option<String>,
+    mysql: String,
+    mysqldump: String,
+    crontab: String,
+    chpasswd: String,
+    log: Vec<String>,
+}
+
+impl Runner {
+    fn is_mock(&self) -> bool {
+        self.mock
+    }
+
+    fn group_gid(&mut self, name: &str) -> Result<u32, String> {
+        if self.mock {
+            return Ok(0);
+        }
+        let output = self
+            .output("getent", &["group".into(), name.into()])?
+            .ok_or_else(|| format!("group {name} does not exist"))?;
+        let gid = output
+            .trim()
+            .split(':')
+            .nth(2)
+            .ok_or_else(|| format!("malformed group entry for {name}"))?;
+        gid.parse()
+            .map_err(|_| format!("malformed gid for group {name}"))
+    }
+
+    fn root(mysql: &str, mysqldump: &str, crontab: &str, chpasswd: &str) -> Self {
+        Self {
+            mock: false,
+            mock_output: None,
+            #[cfg(test)]
+            fail_on: None,
+            mysql: mysql.to_string(),
+            mysqldump: mysqldump.to_string(),
+            crontab: crontab.to_string(),
+            chpasswd: chpasswd.to_string(),
+            log: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn mock() -> Self {
+        Self {
+            mock: true,
+            mock_output: None,
+            fail_on: None,
+            mysql: "mysql".to_string(),
+            mysqldump: "mysqldump".to_string(),
+            crontab: "crontab".to_string(),
+            chpasswd: "chpasswd".to_string(),
+            log: Vec::new(),
+        }
+    }
+
+    fn exec(&mut self, program: &str, args: &[String]) -> Result<(), String> {
+        let line = format!("{program} {}", args.join(" "));
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok(());
+        }
+        let status = Command::new(program)
+            .args(args)
+            .status()
+            .map_err(|error| format!("{line}: {error}"))?;
+        if !status.success() {
+            return Err(format!("{line}: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn exec_ok(&mut self, program: &str, args: &[String]) {
+        if let Err(error) = self.exec(program, args) {
+            eprintln!("warning: {error}");
+        }
+    }
+
+    fn output(&mut self, program: &str, args: &[String]) -> Result<Option<String>, String> {
+        if self.mock {
+            self.log.push(format!("{program} {}", args.join(" ")));
+            if let Some((expected, output)) = &self.mock_output {
+                if expected == program {
+                    return Ok(Some(output.clone()));
+                }
+            }
+            return Ok(None);
+        }
+        let output = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|error| format!("{program}: {error}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+    }
+
+    fn sql(&mut self, sql: &str) -> Result<(), String> {
+        self.run_mysql(sql, sql)
+    }
+
+    /// Execute SQL carrying a password, logging a redacted copy.
+    fn sql_secret(&mut self, sql: &str, secret: &str) -> Result<(), String> {
+        let logged = if secret.is_empty() {
+            sql.to_string()
+        } else {
+            sql.replace(secret, "<redacted>")
+        };
+        self.run_mysql(sql, &logged)
+    }
+
+    fn run_mysql(&mut self, sql: &str, logged: &str) -> Result<(), String> {
+        let line = format!("mysql << {logged}");
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok(());
+        }
+        let mut child = Command::new(&self.mysql)
+            .args(["--protocol=socket", "-uroot"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("mysql: {error}"))?;
+        child
+            .stdin
+            .as_mut()
+            .ok_or("mysql: no stdin")?
+            .write_all(sql.as_bytes())
+            .map_err(|error| format!("mysql: {error}"))?;
+        let status = child.wait().map_err(|error| format!("mysql: {error}"))?;
+        if !status.success() {
+            return Err(format!("mysql: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn mysql_scalar(&mut self, sql: &str) -> Result<String, String> {
+        let line = format!("mysql -N -B -e {sql}");
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok("0".to_string());
+        }
+        let output = Command::new(&self.mysql)
+            .args(["--protocol=socket", "-uroot", "-N", "-B", "-e", sql])
+            .output()
+            .map_err(|error| format!("mysql: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("mysql: exited {}", output.status));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn dump_database(&mut self, database: &str, path: &Path) -> Result<(), String> {
+        let args = vec![
+            "--protocol=socket".to_string(),
+            "-uroot".to_string(),
+            "--single-transaction".to_string(),
+            "--routines".to_string(),
+            "--triggers".to_string(),
+            "--events".to_string(),
+            format!("--result-file={}", path.display()),
+            database.to_string(),
+        ];
+        self.exec(&self.mysqldump.clone(), &args)
+    }
+
+    fn sql_file(&mut self, database: Option<&str>, path: &Path) -> Result<(), String> {
+        let mut args = vec!["--protocol=socket".to_string(), "-uroot".to_string()];
+        if let Some(database) = database {
+            args.push(database.to_string());
+        }
+        let line = format!("mysql {} < {}", args.join(" "), path.display());
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Err(format!("mock failure: {line}"));
+                }
+            }
+            return Ok(());
+        }
+        let input = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let status = Command::new(&self.mysql)
+            .args(&args)
+            .stdin(Stdio::from(input))
+            .status()
+            .map_err(|error| format!("mysql: {error}"))?;
+        if !status.success() {
+            return Err(format!("mysql: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn chpasswd(&mut self, user: &str, password: &str) -> Result<(), String> {
+        let logged = format!("chpasswd << {user}:<redacted>");
+        self.log.push(logged.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if logged.contains(needle) {
+                    return Err(format!("mock failure: {logged}"));
+                }
+            }
+            return Ok(());
+        }
+        let mut child = Command::new(&self.chpasswd)
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("chpasswd: {error}"))?;
+        child
+            .stdin
+            .as_mut()
+            .ok_or("chpasswd: no stdin")?
+            .write_all(format!("{user}:{password}\n").as_bytes())
+            .map_err(|error| format!("chpasswd: {error}"))?;
+        let status = child.wait().map_err(|error| format!("chpasswd: {error}"))?;
+        if !status.success() {
+            return Err(format!("chpasswd: exited {status}"));
+        }
+        Ok(())
+    }
+
+    fn crontab_remove(&mut self, user: &str) {
+        let args = vec!["-u".to_string(), user.to_string(), "-r".to_string()];
+        let command = format!("{} {}", self.crontab, args.join(" "));
+        self.log.push(command.clone());
+        if self.mock {
+            return;
+        }
+        match Command::new(&self.crontab).args(&args).output() {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if !stderr.contains("no crontab for") {
+                    eprintln!(
+                        "warning: {command}: exited {}: {}",
+                        output.status,
+                        stderr.trim()
+                    );
+                }
+            }
+            Err(error) => eprintln!("warning: {command}: {error}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RenameDatabase {
+    id: i64,
+    old_name: String,
+    new_name: String,
+    password_user: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RenameManifest {
+    user_id: i64,
+    old_username: String,
+    new_username: String,
+    old_root: String,
+    new_root: String,
+    databases: Vec<RenameDatabase>,
+}
+
+impl RenameManifest {
+    fn from_job(
+        config: &config::Config,
+        store: &store::Store,
+        job: &store::RenameJob,
+    ) -> Result<Self, String> {
+        let user = store
+            .user(job.user_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("user {} does not exist", job.user_id))?;
+        if user.state != "stopped" {
+            return Err("user must be stopped before rename".to_string());
+        }
+        if user.username != job.old_username {
+            return Err(format!(
+                "rename job {} expects username {}, found {}",
+                job.id, job.old_username, user.username
+            ));
+        }
+        let new_username =
+            hosting::validate_username(&job.new_username).map_err(|error| error.to_string())?;
+        let old_root = names::home(&config.user_root, &user.username);
+        if Path::new(&user.root) != old_root.as_path() {
+            return Err(format!(
+                "user {} root {} does not match derived {}",
+                user.id,
+                user.root,
+                old_root.display()
+            ));
+        }
+        let new_root = names::home(&config.user_root, &new_username);
+        let prefix = format!("{}_", user.username);
+        let mut databases = Vec::new();
+        for database in store
+            .user_databases(user.id)
+            .map_err(|error| error.to_string())?
+        {
+            if database.state != "active" {
+                return Err(format!(
+                    "database {} {} is not active",
+                    database.id, database.name
+                ));
+            }
+            let suffix = database.name.strip_prefix(&prefix).ok_or_else(|| {
+                format!(
+                    "database {} name {} does not match prefix {}",
+                    database.id, database.name, prefix
+                )
+            })?;
+            let new_name = format!("{new_username}_{suffix}");
+            if new_name.len() > databases::MAX_NAME {
+                return Err(format!(
+                    "renamed database {new_name} exceeds {} bytes",
+                    databases::MAX_NAME
+                ));
+            }
+            databases.push(RenameDatabase {
+                id: database.id,
+                old_name: database.name,
+                new_name,
+                password_user: database.password_user,
+            });
+        }
+        Ok(Self {
+            user_id: user.id,
+            old_username: user.username,
+            new_username,
+            old_root: old_root.to_string_lossy().into_owned(),
+            new_root: new_root.to_string_lossy().into_owned(),
+            databases,
+        })
+    }
+
+    fn to_json(&self) -> String {
+        json!({
+            "user_id": self.user_id,
+            "old_username": self.old_username,
+            "new_username": self.new_username,
+            "old_root": self.old_root,
+            "new_root": self.new_root,
+            "databases": self.databases.iter().map(|database| json!({
+                "id": database.id,
+                "old_name": database.old_name,
+                "new_name": database.new_name,
+                "password_user": database.password_user,
+            })).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    fn from_json(text: &str) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_str(text).map_err(|error| format!("manifest: {error}"))?;
+        let user_id = value
+            .get("user_id")
+            .and_then(Value::as_i64)
+            .ok_or("manifest: missing user_id")?;
+        let text_field = |key: &str| -> Result<String, String> {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("manifest: missing {key}"))
+        };
+        let old_username = text_field("old_username")?;
+        let new_username = text_field("new_username")?;
+        let old_root = text_field("old_root")?;
+        let new_root = text_field("new_root")?;
+        let mut databases = Vec::new();
+        for entry in value
+            .get("databases")
+            .and_then(Value::as_array)
+            .ok_or("manifest: missing databases")?
+        {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or("manifest: bad database id")?;
+            let old_name = entry
+                .get("old_name")
+                .and_then(Value::as_str)
+                .ok_or("manifest: bad database old_name")?
+                .to_string();
+            let new_name = entry
+                .get("new_name")
+                .and_then(Value::as_str)
+                .ok_or("manifest: bad database new_name")?
+                .to_string();
+            let password_user = entry
+                .get("password_user")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            databases.push(RenameDatabase {
+                id,
+                old_name,
+                new_name,
+                password_user,
+            });
+        }
+        Ok(Self {
+            user_id,
+            old_username,
+            new_username,
+            old_root,
+            new_root,
+            databases,
+        })
+    }
+}
+
+fn root_owner() -> Option<(u32, u32)> {
+    if cfg!(test) {
+        None
+    } else {
+        Some((0, 0))
+    }
+}
+
+fn process_renames(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<bool, String> {
+    let jobs = store
+        .active_rename_jobs()
+        .map_err(|error| error.to_string())?;
+    let mut changed = false;
+    for job in jobs {
+        changed = true;
+        match job.status.as_str() {
+            "pending" => {
+                // execute_rename records its own progress/failure state before
+                // returning an error; do not overwrite it with this stale job.
+                execute_rename(config, store, runner, &job)?;
+            }
+            "running" => {
+                let manifest = read_manifest(&job.backup_dir)?;
+                if job.stage == "state_committed" {
+                    if let Err(error) = cleanup_committed_rename(
+                        config,
+                        store,
+                        runner,
+                        &manifest,
+                        Path::new(&job.backup_dir),
+                        job.id,
+                    ) {
+                        update_rename_job(
+                            store,
+                            job.id,
+                            "running",
+                            "state_committed",
+                            &job.backup_dir,
+                            &format!("cleanup: {error}"),
+                            None,
+                        )?;
+                        return Err(format!("rename job {} cleanup: {error}", job.id));
+                    }
+                } else {
+                    let error = format!(
+                        "helper restarted during rename at stage {}; rolling back",
+                        job.stage
+                    );
+                    if let Err(rollback_error) = rollback_rename(config, runner, &manifest) {
+                        let message = format!("{error}; rollback failed: {rollback_error}");
+                        update_rename_job(
+                            store,
+                            job.id,
+                            "running",
+                            &job.stage,
+                            &job.backup_dir,
+                            &message,
+                            None,
+                        )?;
+                        return Err(message);
+                    }
+                    update_rename_job(
+                        store,
+                        job.id,
+                        "failed",
+                        "rolled_back",
+                        &job.backup_dir,
+                        &error,
+                        Some(now()),
+                    )?;
+                }
+            }
+            other => return Err(format!("rename job {} has unknown status {other}", job.id)),
+        }
+    }
+    Ok(changed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_rename_job(
+    store: &mut store::Store,
+    id: i64,
+    status: &str,
+    stage: &str,
+    backup_dir: &str,
+    error: &str,
+    completed_at: Option<i64>,
+) -> Result<(), String> {
+    store
+        .update_rename_job(id, status, stage, backup_dir, error, now(), completed_at)
+        .map_err(|error| error.to_string())
+}
+
+fn read_manifest(backup_dir: &str) -> Result<RenameManifest, String> {
+    let path = Path::new(backup_dir).join("manifest.json");
+    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    RenameManifest::from_json(&text)
+}
+
+fn execute_rename(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+) -> Result<(), String> {
+    let manifest = match preflight_rename(config, store, runner, job) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            update_rename_job(
+                store,
+                job.id,
+                "failed",
+                "rolled_back",
+                "",
+                &format!("preflight: {error}"),
+                Some(now()),
+            )?;
+            return Ok(());
+        }
+    };
+    let backup_dir = match create_rename_backup(config, store, runner, &manifest, job.id) {
+        Ok(path) => path,
+        Err(error) => {
+            update_rename_job(
+                store,
+                job.id,
+                "failed",
+                "rolled_back",
+                "",
+                &format!("backup: {error}"),
+                Some(now()),
+            )?;
+            return Ok(());
+        }
+    };
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "backed_up",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    let result = rename_steps(config, store, runner, job, &manifest, &backup_dir);
+    if let Err(error) = result {
+        let current = store
+            .rename_job(job.id)
+            .map_err(|error| error.to_string())?
+            .ok_or("rename job disappeared")?;
+        if current.stage == "state_committed" {
+            let message = format!("rename committed but cleanup failed: {error}");
+            update_rename_job(
+                store,
+                job.id,
+                "running",
+                "state_committed",
+                &backup_dir_text,
+                &message,
+                None,
+            )?;
+            return Err(message);
+        }
+        match rollback_rename(config, runner, &manifest) {
+            Ok(()) => {
+                update_rename_job(
+                    store,
+                    job.id,
+                    "failed",
+                    "rolled_back",
+                    &backup_dir_text,
+                    &format!("rename failed and rolled back: {error}"),
+                    Some(now()),
+                )?;
+                Ok(())
+            }
+            Err(rollback_error) => {
+                let message = format!("rename failed: {error}; rollback failed: {rollback_error}");
+                update_rename_job(
+                    store,
+                    job.id,
+                    "running",
+                    &current.stage,
+                    &backup_dir_text,
+                    &message,
+                    None,
+                )?;
+                Err(message)
+            }
+        }
+    } else {
+        Ok(())
+    }
+}
+
+fn preflight_rename(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+) -> Result<RenameManifest, String> {
+    let manifest = RenameManifest::from_job(config, store, job)?;
+    if store
+        .user_by_login(&manifest.new_username)
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err(format!("username {} already exists", manifest.new_username));
+    }
+    if runner
+        .output("getent", &["passwd".into(), manifest.new_username.clone()])?
+        .is_some()
+    {
+        return Err(format!("OS user {} already exists", manifest.new_username));
+    }
+    if runner
+        .output("getent", &["group".into(), manifest.new_username.clone()])?
+        .is_some()
+    {
+        return Err(format!("OS group {} already exists", manifest.new_username));
+    }
+    if !runner.is_mock() {
+        let old_passwd = runner
+            .output("getent", &["passwd".into(), manifest.old_username.clone()])?
+            .ok_or_else(|| format!("OS user {} does not exist", manifest.old_username))?;
+        let fields: Vec<&str> = old_passwd.trim().split(':').collect();
+        let uid: u32 = fields
+            .get(2)
+            .ok_or("malformed passwd entry")?
+            .parse()
+            .map_err(|_| "malformed passwd uid")?;
+        if i64::from(uid) != manifest.user_id {
+            return Err(format!(
+                "OS user {} uid {uid} does not match {}",
+                manifest.old_username, manifest.user_id
+            ));
+        }
+        if runner
+            .output("getent", &["group".into(), manifest.old_username.clone()])?
+            .is_none()
+        {
+            return Err(format!("OS group {} does not exist", manifest.old_username));
+        }
+    }
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if !old_home.is_dir() {
+        return Err(format!("home {} is missing", old_home.display()));
+    }
+    if new_home.exists() {
+        return Err(format!("home {} already exists", new_home.display()));
+    }
+    let mut database_names = Vec::new();
+    let mut accounts = vec![format!("'{}'", manifest.new_username)];
+    for database in &manifest.databases {
+        databases::validate_stored_name(&manifest.old_username, &database.old_name)
+            .map_err(|error| error.to_string())?;
+        databases::validate_stored_name(&manifest.new_username, &database.new_name)
+            .map_err(|error| error.to_string())?;
+        database_names.push(format!("'{}'", database.new_name));
+        if database.password_user {
+            accounts.push(format!(
+                "'{}'",
+                names::database_password_user(&database.new_name)
+            ));
+        }
+    }
+    if !database_names.is_empty() {
+        let existing = runner.mysql_scalar(&format!(
+            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ({})",
+            database_names.join(",")
+        ))?;
+        if existing.trim() != "0" {
+            return Err("target MariaDB database name already exists".to_string());
+        }
+    }
+    let existing = runner.mysql_scalar(&format!(
+        "SELECT COUNT(*) FROM mysql.user WHERE Host='localhost' AND User IN ({})",
+        accounts.join(",")
+    ))?;
+    if existing.trim() != "0" {
+        return Err("target MariaDB account name already exists".to_string());
+    }
+    Ok(manifest)
+}
+
+fn create_rename_backup(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    job_id: i64,
+) -> Result<PathBuf, String> {
+    let owner = root_owner();
+    let state = Dir::open(&config.state_dir)?;
+    let parent = state.ensure_child("rename-backups", 0o700, owner)?;
+    let base = format!("{job_id}-{}-{}", manifest.user_id, now());
+    let mut name = base.clone();
+    let mut attempt = 0;
+    while parent.child(&name).is_ok() {
+        attempt += 1;
+        if attempt > 100 {
+            return Err("could not allocate a rename backup directory".to_string());
+        }
+        name = format!("{base}-{attempt}");
+    }
+    parent.ensure_child(&name, 0o700, owner)?;
+    let backup_dir = config.state_dir.join("rename-backups").join(&name);
+    let directory = Dir::open(&backup_dir)?;
+    directory.write("manifest.json", manifest.to_json().as_bytes(), 0o600, owner)?;
+    let snapshot = backup_dir.join("state.db");
+    store
+        .snapshot_to(&snapshot)
+        .map_err(|error| format!("state snapshot: {error}"))?;
+    fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("{}: {error}", snapshot.display()))?;
+    let old_keys = names::authorized_keys_file(&config.authorized_keys_dir, &manifest.old_username);
+    copy_private_file(&old_keys, &backup_dir.join("authorized_keys"))?;
+    copy_private_file(
+        &secrets::SecretKey::path(&config.state_dir),
+        &backup_dir.join("secrets.key"),
+    )?;
+    runner.exec(
+        "cp",
+        &[
+            "-a".into(),
+            manifest.old_root.clone(),
+            backup_dir.join("home").display().to_string(),
+        ],
+    )?;
+    for database in &manifest.databases {
+        let path = backup_dir.join(format!("db-{}.sql", database.id));
+        runner.dump_database(&database.old_name, &path)?;
+    }
+    Ok(backup_dir)
+}
+
+fn copy_private_file(source: &Path, destination: &Path) -> Result<(), String> {
+    match fs::copy(source, destination) {
+        Ok(_) => {
+            fs::set_permissions(destination, fs::Permissions::from_mode(0o600))
+                .map_err(|error| format!("{}: {error}", destination.display()))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", source.display())),
+    }
+}
+
+fn stop_old_file_services(runner: &mut Runner, username: &str) -> Result<(), String> {
+    runner.exec(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::files_socket_unit(username),
+        ],
+    )?;
+    runner.exec_ok(
+        "systemctl",
+        &["stop".into(), names::files_proxy_service(username)],
+    );
+    runner.exec(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::dufs_service(username),
+        ],
+    )?;
+    Ok(())
+}
+
+fn rename_os_account(runner: &mut Runner, manifest: &RenameManifest) -> Result<(), String> {
+    runner.exec(
+        "groupmod",
+        &[
+            "-n".into(),
+            manifest.new_username.clone(),
+            manifest.old_username.clone(),
+        ],
+    )?;
+    runner.exec(
+        "usermod",
+        &[
+            "-l".into(),
+            manifest.new_username.clone(),
+            "-d".into(),
+            manifest.new_root.clone(),
+            manifest.old_username.clone(),
+        ],
+    )?;
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if old_home.exists() {
+        fs::rename(&old_home, &new_home).map_err(|error| {
+            format!(
+                "rename {} -> {}: {error}",
+                old_home.display(),
+                new_home.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn prepare_databases(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+) -> Result<Vec<(i64, String, Option<secrets::SealedSecret>)>, String> {
+    let key = if manifest
+        .databases
+        .iter()
+        .any(|database| database.password_user)
+    {
+        Some(secrets::SecretKey::load(&config.state_dir).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    runner.sql(&plan::database_account_sql(&manifest.new_username))?;
+    let mut renames = Vec::new();
+    for database in &manifest.databases {
+        runner.sql(&plan::database_create_empty_sql(
+            &database.new_name,
+            &config.db_charset,
+            &config.db_collation,
+        ))?;
+        let dump = backup_dir.join(format!("db-{}.sql", database.id));
+        runner.sql_file(Some(&database.new_name), &dump)?;
+        runner.sql(&plan::database_grant_sql(
+            &manifest.new_username,
+            &database.new_name,
+        ))?;
+        let sealed = if database.password_user {
+            let secret = store
+                .database_secret(database.id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("database {} secret is missing", database.id))?;
+            let key = key.as_ref().ok_or("database secret key is missing")?;
+            let password = key
+                .open(&database.old_name, &secret.sealed)
+                .map_err(|error| format!("database {}: {error}", database.id))?;
+            let sealed = key
+                .seal(&database.new_name, &password)
+                .map_err(|error| error.to_string())?;
+            runner.sql_secret(
+                &plan::database_password_upsert_sql(&database.new_name, &password),
+                &password,
+            )?;
+            Some(sealed)
+        } else {
+            None
+        };
+        renames.push((database.id, database.new_name.clone(), sealed));
+    }
+    Ok(renames)
+}
+
+fn rename_steps(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    job: &store::RenameJob,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+) -> Result<(), String> {
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    stop_old_file_services(runner, &manifest.old_username)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "services_stopped",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    rename_os_account(runner, manifest)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "os_renamed",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    let renames = prepare_databases(config, store, runner, manifest, backup_dir)?;
+    update_rename_job(
+        store,
+        job.id,
+        "running",
+        "databases_ready",
+        &backup_dir_text,
+        "",
+        None,
+    )?;
+    store
+        .commit_rename(
+            job.id,
+            manifest.user_id,
+            &manifest.old_username,
+            &manifest.new_username,
+            &manifest.new_root,
+            &renames,
+            now(),
+        )
+        .map_err(|error| error.to_string())?;
+    cleanup_committed_rename(config, store, runner, manifest, backup_dir, job.id)
+}
+
+fn cleanup_committed_rename(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+    backup_dir: &Path,
+    job_id: i64,
+) -> Result<(), String> {
+    let new_user = store
+        .user_by_login(&manifest.new_username)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("renamed user {} is missing", manifest.new_username))?;
+    remove_authorized_keys(config, &manifest.old_username)?;
+    runner.crontab_remove(&names::unix_user(&manifest.old_username));
+    write_authorized_keys(config, runner, store, &new_user)?;
+    remove_all_pools(config, runner, &manifest.old_username)?;
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_tree(&manifest.old_username)?;
+    for database in &manifest.databases {
+        runner.sql(&plan::database_password_drop_sql(&database.old_name))?;
+        runner.sql(&plan::database_drop_sql(&database.old_name))?;
+    }
+    runner.sql(&plan::database_account_drop_sql(&manifest.old_username))?;
+    sync_slices(config, store, runner)?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(&manifest.new_username),
+        ],
+    )?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(&manifest.new_username),
+        ],
+    )?;
+    let backup_dir_text = backup_dir.to_string_lossy().into_owned();
+    update_rename_job(
+        store,
+        job_id,
+        "completed",
+        "completed",
+        &backup_dir_text,
+        "",
+        Some(now()),
+    )
+}
+
+fn rollback_rename(
+    _config: &config::Config,
+    runner: &mut Runner,
+    manifest: &RenameManifest,
+) -> Result<(), String> {
+    for database in &manifest.databases {
+        runner.sql(&plan::database_password_drop_sql(&database.new_name))?;
+        runner.sql(&plan::database_drop_sql(&database.new_name))?;
+    }
+    runner.sql(&plan::database_account_drop_sql(&manifest.new_username))?;
+    let old_home = PathBuf::from(&manifest.old_root);
+    let new_home = PathBuf::from(&manifest.new_root);
+    if runner.is_mock() {
+        runner.exec(
+            "usermod",
+            &[
+                "-l".into(),
+                manifest.old_username.clone(),
+                "-d".into(),
+                manifest.old_root.clone(),
+                manifest.new_username.clone(),
+            ],
+        )?;
+        runner.exec(
+            "groupmod",
+            &[
+                "-n".into(),
+                manifest.old_username.clone(),
+                manifest.new_username.clone(),
+            ],
+        )?;
+    } else {
+        let new_passwd =
+            runner.output("getent", &["passwd".into(), manifest.new_username.clone()])?;
+        let old_passwd =
+            runner.output("getent", &["passwd".into(), manifest.old_username.clone()])?;
+        if new_passwd.is_some() && old_passwd.is_none() {
+            runner.exec(
+                "usermod",
+                &[
+                    "-l".into(),
+                    manifest.old_username.clone(),
+                    "-d".into(),
+                    manifest.old_root.clone(),
+                    manifest.new_username.clone(),
+                ],
+            )?;
+        }
+        let new_group =
+            runner.output("getent", &["group".into(), manifest.new_username.clone()])?;
+        let old_group =
+            runner.output("getent", &["group".into(), manifest.old_username.clone()])?;
+        if new_group.is_some() && old_group.is_none() {
+            runner.exec(
+                "groupmod",
+                &[
+                    "-n".into(),
+                    manifest.old_username.clone(),
+                    manifest.new_username.clone(),
+                ],
+            )?;
+        }
+    }
+    if new_home.exists() && !old_home.exists() {
+        fs::rename(&new_home, &old_home).map_err(|error| {
+            format!(
+                "rollback {} -> {}: {error}",
+                new_home.display(),
+                old_home.display()
+            )
+        })?;
+    }
+    disable_files(runner, &manifest.new_username);
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(&manifest.old_username),
+        ],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(&manifest.old_username),
+        ],
+    );
+    Ok(())
+}
+
+fn sync_os_passwords(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let path = os_password::dir(&config.run_dir);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return Err(format!("{} is not a safe directory", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let run = Dir::open(&config.run_dir)?;
+    let directory = run.child(os_password::DIR)?;
+    let names = directory.entry_names()?;
+    if !config.ssh_password_auth {
+        for name in names {
+            directory.remove_file(&name)?;
+        }
+        return Ok(());
+    }
+    for name in names {
+        if name.starts_with('.') {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Ok(user_id) = name.parse::<i64>() else {
+            directory.remove_file(&name)?;
+            continue;
+        };
+        if hosting::validate_id(user_id).is_err() {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Some(user) = store.user(user_id).map_err(|error| error.to_string())? else {
+            directory.remove_file(&name)?;
+            continue;
+        };
+        if matches!(user.state.as_str(), "deleted" | "deleting") {
+            directory.remove_file(&name)?;
+            continue;
+        }
+        let Some(bytes) = directory.read_private(&name, auth::MAX_PASSWORD)? else {
+            continue;
+        };
+        let password = String::from_utf8(bytes)
+            .map_err(|_| format!("OS password file {name} is not UTF-8"))?;
+        if password.is_empty()
+            || password
+                .bytes()
+                .any(|byte| byte == 0 || byte == b'\n' || byte == b'\r')
+        {
+            return Err(format!("OS password file {name} is malformed"));
+        }
+        runner.chpasswd(&names::unix_user(&user.username), &password)?;
+        directory.remove_file(&name)?;
+    }
+    Ok(())
+}
+
+/// Recreate volatile per-user runtime state after boot (before php-fpm/nginx).
+fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> Result<(), String> {
+    let web_gid = if runner.is_mock() {
+        None
+    } else {
+        Some(runner.group_gid(names::WEB_GROUP)?)
+    };
+    let now = now();
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state != "running" {
+            continue;
+        }
+        derived_root(config, &user)?;
+        ensure_run_dir(config, &user, web_gid)?;
+        let home = Dir::open(&names::home(&config.user_root, &user.username))?;
+        ensure_web_dirs(config, store, &user, &home, web_gid)?;
+        bandwidth_tally::sync_marker_for_user(config, store, &user, now)?;
+        write_ready(config, &user)?;
+    }
+    // /run is volatile: recreate per-job cron wrappers and the root include.
+    sync_cron_schedule(config, store, runner)
+}
+
+/// Drain the queue, converge every requested tenant, then purge expired ones.
+fn reconcile(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let mut verified = verified::Verified::open(&config.verified_db)?;
+    let mut routing_changed = process_renames(config, store, runner)?;
+    sync_slices(config, store, runner)?;
+    loop {
+        let ids = queue::pending(&config.run_dir).map_err(|error| error.to_string())?;
+        if ids.is_empty() {
+            break;
+        }
+        for id in ids {
+            let user = store.user(id).map_err(|error| error.to_string())?;
+            if let Some(user) = user {
+                match converge(config, store, runner, &user) {
+                    Ok(changed) => routing_changed |= changed,
+                    Err(error) => {
+                        eprintln!("user {id}: {error}");
+                        let _ = store.set_state(id, hosting::State::Error, now());
+                    }
+                }
+            }
+            queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
+        }
+        verify_domains(config, store, runner, &mut verified)?;
+        sync_sshd(config, store, runner)?;
+        let map_changed = sync_map(config, store, &verified)?;
+        if routing_changed || map_changed {
+            reload_nginx(config, runner)?;
+            routing_changed = false;
+        }
+    }
+    sync_os_passwords(config, store, runner)?;
+    verify_domains(config, store, runner, &mut verified)?;
+    sync_sshd(config, store, runner)?;
+    let map_changed = sync_map(config, store, &verified)?;
+    if routing_changed || map_changed {
+        reload_nginx(config, runner)?;
+    }
+    sync_slices(config, store, runner)?;
+    bandwidth_tally::sync(config, store, now())?;
+    purge(config, store, runner)?;
+    sync_cron_schedule(config, store, runner)?;
+    sync_slices(config, store, runner)
+}
+
+/// Converge one tenant to its desired state. Returns whether routing changed.
+fn converge(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<bool, String> {
+    let root = derived_root(config, user)?;
+    match user.state.as_str() {
+        "starting" | "running" => {
+            provision(config, store, runner, user, &root)?;
+            Ok(true)
+        }
+        "stopping" | "stopped" => {
+            remove_ready(config, user)?;
+            bandwidth_tally::remove_marker(config, &user.username)?;
+            remove_all_pools(config, runner, &user.username)?;
+            let web_gid = if runner.is_mock() {
+                None
+            } else {
+                Some(runner.group_gid(names::WEB_GROUP)?)
+            };
+            let home_path = names::home(&config.user_root, &user.username);
+            if home_path.is_dir() {
+                let home = Dir::open(&home_path)?;
+                ensure_web_dirs(config, store, user, &home, web_gid)?;
+            }
+            write_authorized_keys(config, runner, store, user)?;
+            runner.sql(&plan::database_account_sql(&user.username))?;
+            sync_databases(config, store, runner, user)?;
+            clear_crontab(config, runner, &user.username)?;
+            if user.state == "stopping" {
+                let now = now();
+                audit(store, Some(user.id), "helper.stop", "", now)?;
+                store
+                    .set_state(user.id, hosting::State::Stopped, now)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(true)
+        }
+        "deleting" => {
+            delete(config, store, runner, user, &root)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn derived_root(config: &config::Config, user: &store::User) -> Result<PathBuf, String> {
+    let root = names::home(&config.user_root, &user.username);
+    if Path::new(&user.root) != root.as_path() {
+        return Err(format!(
+            "user {} root {} does not match derived {}",
+            user.id,
+            user.root,
+            root.display()
+        ));
+    }
+    Ok(root)
+}
+
+fn audit(
+    store: &mut store::Store,
+    tenant_id: Option<i64>,
+    action: &str,
+    detail: &str,
+    now: i64,
+) -> Result<(), String> {
+    store
+        .audit(None, tenant_id, action, detail, now)
+        .map_err(|error| error.to_string())
+}
+
+fn provision(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+    root: &Path,
+) -> Result<(), String> {
+    let web_gid = if runner.is_mock() {
+        None
+    } else {
+        Some(runner.group_gid(names::WEB_GROUP)?)
+    };
+    // Validate stored cron rows before mutating the host; the root schedule is
+    // rendered globally after the queue drains.
+    let _ = validated_user_cron(store, user)?;
+    remove_ready(config, user)?;
+    ensure_user(runner, user, root, config.ssh_password_auth)?;
+    let home = ensure_tree(config, user, web_gid)?;
+    ensure_web_dirs(config, store, user, &home, web_gid)?;
+    ensure_run_dir(config, user, web_gid)?;
+    ensure_quota(config, runner, user, root)?;
+    runner.sql(&plan::database_account_sql(&user.username))?;
+    sync_databases(config, store, runner, user)?;
+    sync_pools(config, store, runner, user)?;
+    write_authorized_keys(config, runner, store, user)?;
+    let now = now();
+    bandwidth_tally::sync_marker_for_user(config, store, user, now)?;
+    write_ready(config, user)?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::dufs_service(&user.username),
+        ],
+    )?;
+    runner.exec(
+        "systemctl",
+        &[
+            "enable".into(),
+            "--now".into(),
+            names::files_socket_unit(&user.username),
+        ],
+    )?;
+    audit(store, Some(user.id), "helper.provision", "", now)?;
+    store
+        .set_state(user.id, hosting::State::Running, now)
+        .map_err(|error| error.to_string())
+}
+
+fn ensure_user(
+    runner: &mut Runner,
+    account: &store::User,
+    root: &Path,
+    ssh_password_auth: bool,
+) -> Result<(), String> {
+    let user = names::unix_user(&account.username);
+    let entry = runner.output("getent", &["passwd".into(), user.clone()])?;
+    if let Some(entry) = entry {
+        let fields: Vec<&str> = entry.trim().split(':').collect();
+        if fields.len() < 4 {
+            return Err(format!("malformed passwd entry for {user}"));
+        }
+        let uid: u32 = fields[2]
+            .parse()
+            .map_err(|_| format!("malformed uid for {user}"))?;
+        let gid: u32 = fields[3]
+            .parse()
+            .map_err(|_| format!("malformed gid for {user}"))?;
+        if uid != account.id as u32 || gid != account.id as u32 {
+            return Err(format!(
+                "existing account {user} has uid/gid {uid}/{gid}, expected {0}/{0}",
+                account.id
+            ));
+        }
+        if ssh_password_auth {
+            return Ok(());
+        }
+        return unlock_ssh_account(runner, &user);
+    }
+    runner.exec(
+        "groupadd",
+        &[
+            "--system".into(),
+            "--gid".into(),
+            account.id.to_string(),
+            user.clone(),
+        ],
+    )?;
+    runner.exec(
+        "useradd",
+        &[
+            "--system".into(),
+            "--uid".into(),
+            account.id.to_string(),
+            "--gid".into(),
+            account.id.to_string(),
+            "--home-dir".into(),
+            root.display().to_string(),
+            "--no-create-home".into(),
+            "--shell".into(),
+            "/usr/sbin/nologin".into(),
+            user.clone(),
+        ],
+    )?;
+    unlock_ssh_account(runner, &user)
+}
+
+/// Newly created accounts must not carry a locked password marker: OpenSSH
+/// rejects locked accounts even for public-key authentication. `*` allows key
+/// login until `chpasswd` installs the synced OS password (or keeps the
+/// account key-only when SSH password authentication is disabled).
+fn unlock_ssh_account(runner: &mut Runner, user: &str) -> Result<(), String> {
+    runner.exec(
+        "usermod",
+        &["--password".into(), "*".into(), user.to_string()],
+    )
+}
+
+fn ensure_run_dir(
+    config: &config::Config,
+    user: &store::User,
+    web_gid: Option<u32>,
+) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    let owner = web_gid.map(|gid| (user.id as u32, gid));
+    let mode = if web_gid.is_some() { 0o510 } else { 0o750 };
+    let dir = run.ensure_child(&user.username, mode, owner)?;
+    let backend_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
+    dir.ensure_child("dufs", 0o700, backend_owner)?;
+    Ok(())
+}
+
+fn ensure_tree(
+    config: &config::Config,
+    user: &store::User,
+    web_gid: Option<u32>,
+) -> Result<Dir, String> {
+    let anchor = Dir::open(&config.user_root)?;
+    let home_owner = web_gid.map(|gid| (user.id as u32, gid));
+    let home_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
+    let home = anchor.ensure_child(&user.username, home_mode, home_owner)?;
+    let own_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
+    home.ensure_child("tmp", 0o700, own_owner)?;
+    home.ensure_child("public_html", home_mode, home_owner)?;
+    let logs = home.ensure_child("logs", 0o700, own_owner)?;
+    logs.ensure_child("cron", 0o700, own_owner)?;
+    Ok(home)
+}
+
+fn ensure_web_dirs(
+    _config: &config::Config,
+    store: &store::Store,
+    user: &store::User,
+    home: &Dir,
+    web_gid: Option<u32>,
+) -> Result<(), String> {
+    let owner = web_gid.map(|gid| (user.id as u32, gid));
+    let mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
+    for domain in store
+        .domains()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|domain| domain.user_id == user.id)
+    {
+        let path = domains::normalize_web_path(&domain.web_path)
+            .map_err(|error| format!("domain {}: {error}", domain.host))?;
+        ensure_relative_dir(home, &path, mode, owner)
+            .map_err(|error| format!("domain {} web_path {path}: {error}", domain.host))?;
+    }
+    Ok(())
+}
+
+fn ensure_relative_dir(
+    home: &Dir,
+    path: &str,
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> Result<(), String> {
+    let components: Vec<&str> = path.split('/').collect();
+    if components.is_empty() || components.iter().any(|part| part.is_empty()) {
+        return Err("empty path component".to_string());
+    }
+    let mut current: Option<Dir> = None;
+    for component in components {
+        let child = match current.as_ref() {
+            Some(parent) => parent.ensure_child(component, mode, owner)?,
+            None => home.ensure_child(component, mode, owner)?,
+        };
+        current = Some(child);
+    }
+    Ok(())
+}
+
+fn ensure_quota(
+    config: &config::Config,
+    runner: &mut Runner,
+    user: &store::User,
+    root: &Path,
+) -> Result<(), String> {
+    if user.quota_mb == 0 || config.quota_backend == "none" {
+        return Ok(());
+    }
+    let mount = &config.user_root;
+    let backend = match config.quota_backend.as_str() {
+        "xfs" => plan::QuotaBackend::Xfs,
+        "ext4" => plan::QuotaBackend::Ext4,
+        _ => {
+            let output = runner.output(
+                "stat",
+                &[
+                    "-f".into(),
+                    "-c".into(),
+                    "%T".into(),
+                    mount.display().to_string(),
+                ],
+            )?;
+            match output.as_deref().map(str::trim) {
+                Some("xfs") => plan::QuotaBackend::Xfs,
+                Some("ext2/ext3") | Some("ext4") => plan::QuotaBackend::Ext4,
+                other => {
+                    return Err(format!(
+                        "unsupported filesystem for quotas: {}",
+                        other.unwrap_or("unknown")
+                    ))
+                }
+            }
+        }
+    };
+    let quota = quota::validate(user.quota_mb).map_err(|error| error.to_string())?;
+    for command in plan::quota_commands(backend, mount, root, user.id, quota) {
+        let (program, args) = command.split_first().ok_or("empty quota command")?;
+        runner.exec(program, args)?;
+    }
+    Ok(())
+}
+
+fn write_pool(config: &config::Config, user: &store::User, php: &str) -> Result<bool, String> {
+    let path = plan::pool_path(config, php, &user.username);
+    let content = plan::pool_config(user, php, config);
+    if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+        return Ok(false);
+    }
+    let directory = path.parent().ok_or("pool path has no parent")?;
+    if !directory.is_dir() {
+        return Err(format!("pool directory {} is missing", directory.display()));
+    }
+    trusted_directory(directory, !cfg!(test))?;
+    let temporary = path.with_extension("conf.tmp");
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(true)
+}
+
+fn sync_pools(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<(), String> {
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    if !config.php_versions.iter().any(|php| php == &user.php) {
+        return Err(format!("user PHP version {} is not configured", user.php));
+    }
+    for domain in domains.iter().filter(|domain| domain.user_id == user.id) {
+        if !config.php_versions.iter().any(|php| php == &domain.php) {
+            return Err(format!(
+                "domain {} PHP version {} is not configured",
+                domain.host, domain.php
+            ));
+        }
+    }
+    let mut changed = Vec::new();
+    for php in &config.php_versions {
+        let wanted = php.as_str() == user.php
+            || domains
+                .iter()
+                .any(|domain| domain.user_id == user.id && domain.php == *php);
+        let path = plan::pool_path(config, php, &user.username);
+        if wanted {
+            if write_pool(config, user, php)? {
+                changed.push(php);
+            }
+        } else if path.exists() {
+            trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            changed.push(php);
+        }
+    }
+    for php in changed {
+        validate_and_reload_fpm(config, runner, php)?;
+    }
+    Ok(())
+}
+
+fn remove_all_pools(
+    config: &config::Config,
+    runner: &mut Runner,
+    username: &str,
+) -> Result<(), String> {
+    for php in &config.php_versions {
+        let path = plan::pool_path(config, php, username);
+        if path.exists() {
+            trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            validate_and_reload_fpm(config, runner, php)?;
+        }
+    }
+    Ok(())
+}
+
+fn trusted_directory(directory: &Path, strict: bool) -> Result<(), String> {
+    if !strict {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    if !metadata.file_type().is_dir()
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err(format!(
+            "directory {} must be root-owned and not group/other writable",
+            directory.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_and_reload_fpm(
+    config: &config::Config,
+    runner: &mut Runner,
+    php: &str,
+) -> Result<(), String> {
+    let binary = config.php_fpm_bin.replace("{version}", php);
+    let service = config.php_fpm_service.replace("{version}", php);
+    runner.exec(&binary, &["-t".into()])?;
+    runner.exec("systemctl", &["reload".into(), service])
+}
+
+/// Query the verification record for a binding.
+fn txt_record_matches(
+    config: &config::Config,
+    runner: &mut Runner,
+    domain: &store::Domain,
+) -> bool {
+    let name = domains::verification_name(&domain.host);
+    let expected = format!("r3panel-verify={}", domain.token);
+    match runner.output(&config.dns_txt_bin, &["+short".into(), "TXT".into(), name]) {
+        Ok(Some(output)) => txt::txt_matches(&output, &expected),
+        Ok(None) => false,
+        Err(error) => {
+            eprintln!("verify {}: {error}", domain.host);
+            false
+        }
+    }
+}
+
+/// Check pending hostnames and periodically re-validate verified ones.
+///
+/// A failed re-validation keeps the host routed for a grace period, so a
+/// transient resolver failure cannot take a working site offline. Only a
+/// sustained failure removes the proof and the routing entry.
+fn verify_domains(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    verified: &mut verified::Verified,
+) -> Result<(), String> {
+    let now = now();
+    let reverify_secs = config.domain_reverify_days.saturating_mul(86_400);
+    let grace_secs = config.domain_reverify_grace_hours.saturating_mul(3_600);
+    let mut present = Vec::new();
+    let domains = store.domains().map_err(|error| error.to_string())?;
+
+    for domain in domains {
+        present.push(domain.host.clone());
+
+        if let Some(entry) = verified.get(&domain.host)? {
+            if entry.tenant_id == domain.user_id && entry.token == domain.token {
+                let due = now.saturating_sub(entry.verified_at) >= reverify_secs;
+                if !due {
+                    if domain.status != "verified" {
+                        store
+                            .mark_verified(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    continue;
+                }
+                if let Some(checked) = entry.checked_at {
+                    if now.saturating_sub(checked) < config.domain_verify_interval {
+                        continue;
+                    }
+                }
+                if txt_record_matches(config, runner, &domain) {
+                    if domain.status != "verified" {
+                        audit(
+                            store,
+                            Some(domain.user_id),
+                            "domain.verified",
+                            &domain.host,
+                            now,
+                        )?;
+                    }
+                    verified.upsert_success(&domain.host, domain.user_id, &domain.token, now)?;
+                    store
+                        .mark_verified(&domain.host, now)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    let failed_at = verified.mark_failure(&domain.host, now)?;
+                    let elapsed = now.saturating_sub(failed_at);
+                    if elapsed >= grace_secs {
+                        audit(
+                            store,
+                            Some(domain.user_id),
+                            "domain.revoked",
+                            &domain.host,
+                            now,
+                        )?;
+                        verified.remove(&domain.host)?;
+                        store
+                            .mark_checked(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
+                        eprintln!(
+                            "revalidation expired for {}; removed from routing",
+                            domain.host
+                        );
+                    } else {
+                        if domain.status != "failing" {
+                            audit(
+                                store,
+                                Some(domain.user_id),
+                                "domain.failing",
+                                &domain.host,
+                                now,
+                            )?;
+                        }
+                        store
+                            .mark_failing(&domain.host, now)
+                            .map_err(|error| error.to_string())?;
+                        eprintln!(
+                            "revalidation failed for {}; {}s of grace remaining",
+                            domain.host,
+                            grace_secs - elapsed
+                        );
+                    }
+                }
+                continue;
+            }
+            audit(
+                store,
+                Some(domain.user_id),
+                "domain.revoked",
+                &domain.host,
+                now,
+            )?;
+            verified.remove(&domain.host)?;
+        }
+
+        if let Some(checked) = domain.checked_at {
+            if now.saturating_sub(checked) < config.domain_verify_interval {
+                continue;
+            }
+        }
+        if txt_record_matches(config, runner, &domain) {
+            if domain.status != "verified" {
+                audit(
+                    store,
+                    Some(domain.user_id),
+                    "domain.verified",
+                    &domain.host,
+                    now,
+                )?;
+            }
+            verified.upsert_success(&domain.host, domain.user_id, &domain.token, now)?;
+            store
+                .mark_verified(&domain.host, now)
+                .map_err(|error| error.to_string())?;
+        } else {
+            verified.remove(&domain.host)?;
+            store
+                .mark_checked(&domain.host, now)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+
+    verified.retain(&present)
+}
+
+/// Regenerate the routing map from the database. Only root does this; targets
+/// are derived from the tenant id and only DNS-verified hosts are included.
+fn sync_map(
+    config: &config::Config,
+    store: &store::Store,
+    verified: &verified::Verified,
+) -> Result<bool, String> {
+    trusted_directory(
+        config.nginx_map.parent().ok_or("map path has no parent")?,
+        !cfg!(test),
+    )?;
+    let users: std::collections::HashMap<i64, store::User> = store
+        .users()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|user| (user.id, user))
+        .collect();
+    let mut rates = std::collections::HashMap::new();
+    for user in users.values() {
+        let effective = user_effective_limits(store, user)?;
+        rates.insert(user.id, effective.bandwidth_rate_kbps);
+    }
+    let mut rows = Vec::new();
+    for domain in store.domains().map_err(|error| error.to_string())? {
+        if let Some(entry) = verified.get(&domain.host)? {
+            if entry.tenant_id == domain.user_id && entry.token == domain.token {
+                let Some(owner) = users.get(&domain.user_id) else {
+                    continue;
+                };
+                let socket =
+                    names::domain_socket(&config.run_dir, &owner.username, &domain.php, &owner.php);
+                let rate_bytes = u64::from(rates.get(&owner.id).copied().unwrap_or(0)) * 1024;
+                rows.push((
+                    domain.host,
+                    owner.username.clone(),
+                    domain.web_path.clone(),
+                    socket.display().to_string(),
+                    rate_bytes,
+                ));
+            }
+        }
+    }
+    let content = map::render_checked(&rows, config).map_err(|error| error.to_string())?;
+    let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
+    if current == content {
+        return Ok(false);
+    }
+    map::write(&config.nginx_map, &content)
+        .map_err(|error| format!("{}: {error}", config.nginx_map.display()))?;
+    Ok(true)
+}
+
+fn user_effective_limits(
+    store: &store::Store,
+    user: &store::User,
+) -> Result<packages::EffectiveLimits, String> {
+    let package = match user.package_id {
+        Some(id) => store.package_by_id(id).map_err(|error| error.to_string())?,
+        None => None,
+    };
+    let overrides = store
+        .user_overrides(user.id)
+        .map_err(|error| error.to_string())?;
+    Ok(packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    ))
+}
+
+fn sync_slices(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    trusted_directory(&config.systemd_unit_dir, !cfg!(test))?;
+    let mut desired_slice = std::collections::BTreeMap::new();
+    let mut desired_unit = std::collections::BTreeMap::new();
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state == "deleted" {
+            continue;
+        }
+        let uid = u32::try_from(user.id)
+            .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+        let effective = user_effective_limits(store, &user)?;
+        if let Some(content) = plan::slice_dropin(&effective) {
+            desired_slice.insert(
+                plan::slice_dropin_dir(uid),
+                (uid, content, effective.clone()),
+            );
+        }
+        let content = plan::unit_slice_dropin(uid);
+        for unit in [
+            names::dufs_service(&user.username),
+            names::files_proxy_service(&user.username),
+        ] {
+            desired_unit.insert(plan::unit_dropin_dir(&unit), (unit, content.clone()));
+        }
+    }
+
+    let mut changed = false;
+    let mut restart = std::collections::BTreeSet::new();
+    let mut changed_slice_runtime: std::collections::BTreeMap<
+        u32,
+        Option<packages::EffectiveLimits>,
+    > = std::collections::BTreeMap::new();
+    for (dir, (uid, content, effective)) in &desired_slice {
+        if write_resource_dropin(config, dir, content)? {
+            changed = true;
+            changed_slice_runtime.insert(*uid, Some(effective.clone()));
+        }
+    }
+    for (dir, (unit, content)) in &desired_unit {
+        if write_resource_dropin(config, dir, content)? {
+            changed = true;
+            restart.insert(unit.clone());
+        }
+    }
+
+    for entry in fs::read_dir(&config.systemd_unit_dir)
+        .map_err(|error| format!("{}: {error}", config.systemd_unit_dir.display()))?
+    {
+        let entry = entry.map_err(|error| format!("unit dir: {error}"))?;
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+        if name.starts_with("r3panel-user-") && name.ends_with(".slice") {
+            if remove_owned_file(&path)? {
+                changed = true;
+            }
+            continue;
+        }
+        let stale = if is_slice_dropin_dir(name) {
+            !desired_slice.contains_key(name)
+        } else if is_unit_dropin_dir(name) {
+            !desired_unit.contains_key(name)
+        } else {
+            false
+        };
+        if !stale {
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        if !metadata.file_type().is_dir() {
+            continue;
+        }
+        trusted_directory(&path, !cfg!(test))?;
+        let removed_conf = remove_owned_file(&path.join(plan::RESOURCE_DROPIN))?;
+        let removed_tmp = remove_owned_file(&path.join(plan::RESOURCE_DROPIN_TMP))?;
+        if removed_conf || removed_tmp {
+            changed = true;
+        }
+        if removed_conf {
+            if let Some(uid) = slice_dropin_uid(name) {
+                changed_slice_runtime.insert(uid, None);
+            }
+        }
+        let _ = fs::remove_dir(&path);
+    }
+
+    if !changed {
+        return Ok(());
+    }
+    runner.exec("systemctl", &["daemon-reload".to_string()])?;
+    for unit in restart {
+        runner.exec_ok("systemctl", &["try-restart".into(), unit]);
+    }
+    for (uid, limits) in changed_slice_runtime {
+        let unit = format!("user-{uid}.slice");
+        let active = runner
+            .output(
+                "systemctl",
+                &["is-active".into(), "--quiet".into(), unit.clone()],
+            )
+            .map(|output| output.is_some())
+            .unwrap_or(false);
+        if !active {
+            continue;
+        }
+        let mut args = vec!["set-property".to_string(), "--runtime".to_string(), unit];
+        args.extend(runtime_slice_properties(limits.as_ref()));
+        runner.exec_ok("systemctl", &args);
+    }
+    Ok(())
+}
+
+fn slice_dropin_uid(name: &str) -> Option<u32> {
+    name.strip_prefix("user-")?
+        .strip_suffix(".slice.d")?
+        .parse()
+        .ok()
+}
+
+fn runtime_slice_properties(limits: Option<&packages::EffectiveLimits>) -> Vec<String> {
+    let quota = limits
+        .filter(|limits| limits.cpu_quota_percent > 0)
+        .map(|limits| format!("CPUQuota={}%", limits.cpu_quota_percent))
+        .unwrap_or_else(|| "CPUQuota=".to_string());
+    let memory = limits
+        .filter(|limits| limits.memory_limit_mb > 0)
+        .map(|limits| format!("MemoryMax={}M", limits.memory_limit_mb))
+        .unwrap_or_else(|| "MemoryMax=infinity".to_string());
+    let swap = if limits.is_some_and(|limits| limits.memory_limit_mb > 0) {
+        "MemorySwapMax=0".to_string()
+    } else {
+        "MemorySwapMax=infinity".to_string()
+    };
+    let io = limits
+        .filter(|limits| limits.io_weight > 0)
+        .map(|limits| format!("IOWeight={}", limits.io_weight))
+        .unwrap_or_else(|| "IOWeight=".to_string());
+    let tasks = limits
+        .filter(|limits| limits.max_processes > 0)
+        .map(|limits| format!("TasksMax={}", limits.max_processes))
+        .unwrap_or_else(|| "TasksMax=infinity".to_string());
+    vec![quota, memory, swap, io, tasks]
+}
+
+fn is_slice_dropin_dir(name: &str) -> bool {
+    let Some(id) = name
+        .strip_prefix("user-")
+        .and_then(|rest| rest.strip_suffix(".slice.d"))
+    else {
+        return false;
+    };
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_unit_dropin_dir(name: &str) -> bool {
+    (name.starts_with("r3panel-dufs@") || name.starts_with("r3panel-files@"))
+        && name.ends_with(".service.d")
+}
+
+fn remove_owned_file(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_dir() {
+                return Err(format!("{}: expected a generated file", path.display()));
+            }
+            fs::remove_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn write_resource_dropin(
+    config: &config::Config,
+    dir_name: &str,
+    content: &str,
+) -> Result<bool, String> {
+    let dir = config.systemd_unit_dir.join(dir_name);
+    if !dir.is_dir() {
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+                    .map_err(|error| format!("{}: {error}", dir.display()))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    trusted_directory(&dir, !cfg!(test))?;
+    let path = dir.join(plan::RESOURCE_DROPIN);
+    match fs::read_to_string(&path) {
+        Ok(current) if current == content => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    let temporary = dir.join(plan::RESOURCE_DROPIN_TMP);
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(true)
+}
+
+fn reload_nginx(config: &config::Config, runner: &mut Runner) -> Result<(), String> {
+    runner.exec(&config.nginx_bin, &["-t".into()])?;
+    runner.exec(
+        "systemctl",
+        &["reload".into(), config.nginx_service.clone()],
+    )
+}
+
+fn write_ready(config: &config::Config, user: &store::User) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    let dir = run.child(&user.username)?;
+    dir.write("ready", b"", 0o644, None)
+}
+
+fn remove_ready(config: &config::Config, user: &store::User) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_in_child(&user.username, "ready")
+}
+
+fn remove_run_dir(config: &config::Config, username: &str) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_tree(username)
+}
+
+fn clear_crontab(
+    config: &config::Config,
+    runner: &mut Runner,
+    username: &str,
+) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    run.remove_in_child(username, "cron").map(|_| ()).ok();
+    runner.crontab_remove(&names::unix_user(username));
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CronSpec {
+    id: i64,
+    schedule: String,
+    command: String,
+    timeout_seconds: u32,
+    memory_mb: u32,
+}
+
+fn validated_user_cron(store: &store::Store, user: &store::User) -> Result<Vec<CronSpec>, String> {
+    let mut specs = Vec::new();
+    for job in store
+        .cron_jobs(user.id)
+        .map_err(|error| error.to_string())?
+    {
+        if !job.enabled {
+            continue;
+        }
+        let schedule = cron::validate_schedule(&job.schedule)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        let command = cron::validate_command(&job.command)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        let timeout_seconds = cron::validate_timeout(job.timeout_seconds)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        let memory_mb = cron::validate_memory(job.memory_mb)
+            .map_err(|error| format!("cron job {}: {error}", job.id))?;
+        specs.push(CronSpec {
+            id: job.id,
+            schedule,
+            command,
+            timeout_seconds,
+            memory_mb,
+        });
+    }
+    Ok(specs)
+}
+
+fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .ok_or_else(|| format!("{} has no valid filename", path.display()))?;
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    let temporary = parent.join(format!(".{file_name}.tmp"));
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn sync_cron_schedule(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let include = &config.cron_include;
+    let parent = include
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", include.display()))?;
+    let parent_meta =
+        fs::symlink_metadata(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    if !parent_meta.file_type().is_dir() || parent_meta.file_type().is_symlink() {
+        return Err(format!("{} must be a directory", parent.display()));
+    }
+    trusted_directory(parent, !cfg!(test))?;
+    let existed = match fs::symlink_metadata(include) {
+        Ok(meta) if meta.file_type().is_file() => true,
+        Ok(_) => {
+            return Err(format!(
+                "{} must be a regular file, not a symlink or directory",
+                include.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("{}: {error}", include.display())),
+    };
+
+    let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    let mut jobs = Vec::new();
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state != "running" {
+            continue;
+        }
+        let uid = u32::try_from(user.id)
+            .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+        let specs = validated_user_cron(store, &user)?;
+        let run = Dir::open(&config.run_dir)?;
+        let dir = match run.child(&user.username) {
+            Ok(dir) => dir,
+            Err(_) if specs.is_empty() => continue,
+            Err(error) => return Err(error),
+        };
+        let existing_cron = dir.child("cron").ok();
+        if specs.is_empty() && existing_cron.is_none() {
+            continue;
+        }
+        let home_path = names::home(&config.user_root, &user.username);
+        let own_owner = if runner.is_mock() {
+            None
+        } else {
+            Some((uid, uid))
+        };
+        if !specs.is_empty() {
+            let home = Dir::open(&home_path)?;
+            let logs = home.ensure_child("logs", 0o700, own_owner)?;
+            let _ = logs.ensure_child("cron", 0o700, own_owner)?;
+        }
+        let cron_dir = match existing_cron {
+            Some(cron_dir) => cron_dir,
+            None => dir.ensure_child("cron", 0o711, root_owner)?,
+        };
+        let mut desired = std::collections::BTreeSet::new();
+        for spec in specs {
+            let log_path = home_path
+                .join("logs/cron")
+                .join(format!("{}.log", spec.id))
+                .display()
+                .to_string();
+            let script = cron::render_job_script(
+                spec.id,
+                &spec.command,
+                &log_path,
+                &config.cron_timeout_bin,
+                spec.timeout_seconds,
+                spec.memory_mb,
+            );
+            let name = spec.id.to_string();
+            desired.insert(name.clone());
+            if cron_dir.read_optional(&name, 16 * 1024)?.as_deref() != Some(script.as_bytes()) {
+                let temporary = format!("{name}.tmp");
+                cron_dir.write(&temporary, script.as_bytes(), 0o644, root_owner)?;
+                cron_dir.rename(&temporary, &name)?;
+            }
+            jobs.push(cron::ScheduledJob {
+                schedule: spec.schedule,
+                uid,
+                job_id: spec.id,
+                username: user.username.clone(),
+                home: home_path.display().to_string(),
+                wrapper: names::run_dir(&config.run_dir, &user.username)
+                    .join("cron")
+                    .join(&name)
+                    .display()
+                    .to_string(),
+            });
+        }
+        for name in cron_dir.entry_names()? {
+            if !desired.contains(&name) {
+                cron_dir.remove_file(&name)?;
+            }
+        }
+    }
+
+    let content = cron::render_schedule_file(&jobs, &config.systemd_run_bin);
+    write_cron_include(include, &content)?;
+    if !existed {
+        // Migration from v0.6.0 and earlier: clear per-user crontabs now that
+        // the root-owned dispatcher include owns scheduling.
+        for user in store.users().map_err(|error| error.to_string())? {
+            if user.state != "deleted" {
+                runner.crontab_remove(&names::unix_user(&user.username));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sync_databases(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<(), String> {
+    let rows = store
+        .user_databases(user.id)
+        .map_err(|error| error.to_string())?;
+    let mut active = Vec::new();
+    let mut dropped = false;
+    for database in rows {
+        let name = databases::validate_stored_name(&user.username, &database.name)
+            .map_err(|error| format!("database {}: {error}", database.id))?;
+        match database.state.as_str() {
+            "active" => active.push((name, database.id, database.password_user)),
+            "deleting" => {
+                runner.sql(&plan::database_password_drop_sql(&name))?;
+                runner.sql(&plan::database_drop_sql(&name))?;
+                store
+                    .remove_user_database(user.id, database.id)
+                    .map_err(|error| error.to_string())?;
+                dropped = true;
+            }
+            other => {
+                return Err(format!(
+                    "database {} has unknown state {other}",
+                    database.id
+                ))
+            }
+        }
+    }
+    if dropped {
+        runner.sql(&plan::database_revoke_all_sql(&user.username))?;
+    }
+    let key = if active.iter().any(|(_, _, password_user)| *password_user) {
+        Some(
+            secrets::SecretKey::load(&config.state_dir)
+                .map_err(|error| format!("database secret key: {error}"))?,
+        )
+    } else {
+        None
+    };
+    for (name, database_id, password_user) in active {
+        runner.sql(&plan::database_create_sql(
+            &user.username,
+            &name,
+            &config.db_charset,
+            &config.db_collation,
+        ))?;
+        if password_user {
+            let secret = store
+                .database_secret(database_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("database {database_id}: password secret is missing"))?;
+            let key = key.as_ref().ok_or("database secret key is missing")?;
+            let password = key
+                .open(&name, &secret.sealed)
+                .map_err(|error| format!("database {database_id}: {error}"))?;
+            runner.sql_secret(
+                &plan::database_password_upsert_sql(&name, &password),
+                &password,
+            )?;
+        } else {
+            runner.sql(&plan::database_password_drop_sql(&name))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_authorized_keys(
+    config: &config::Config,
+    runner: &Runner,
+    store: &store::Store,
+    user: &store::User,
+) -> Result<(), String> {
+    trusted_directory(&config.authorized_keys_dir, !cfg!(test))?;
+    let directory = Dir::open(&config.authorized_keys_dir)?;
+    let keys = store
+        .user_keys(user.id)
+        .map_err(|error| error.to_string())?;
+    let mut content = String::new();
+    for key in keys {
+        let parsed = keys::parse_public_key(&key.public_key)
+            .map_err(|error| format!("user key {}: {error}", key.id))?;
+        if parsed.fingerprint != key.fingerprint {
+            return Err(format!(
+                "user key {} fingerprint does not match its public key",
+                key.id
+            ));
+        }
+        content.push_str(&parsed.canonical);
+        content.push('\n');
+    }
+    let owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    directory.write(
+        &names::unix_user(&user.username),
+        content.as_bytes(),
+        0o644,
+        owner,
+    )
+}
+
+fn remove_authorized_keys(config: &config::Config, username: &str) -> Result<(), String> {
+    match fs::symlink_metadata(&config.authorized_keys_dir) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} is not a directory",
+                config.authorized_keys_dir.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", config.authorized_keys_dir.display())),
+    }
+    let directory = Dir::open(&config.authorized_keys_dir)?;
+    directory.remove_file(&names::unix_user(username))
+}
+
+fn sync_sshd(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+) -> Result<bool, String> {
+    let usernames: Vec<String> = store
+        .users()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|user| !matches!(user.state.as_str(), "deleted" | "deleting"))
+        .map(|user| user.username)
+        .collect();
+    let content = plan::sshd_config(&usernames, config)?;
+    let current = fs::read_to_string(&config.sshd_config).unwrap_or_default();
+    if current == content {
+        return Ok(false);
+    }
+    let parent = config
+        .sshd_config
+        .parent()
+        .ok_or("sshd config path has no parent")?;
+    if !parent.is_dir() {
+        return Err(format!(
+            "sshd config directory {} is missing",
+            parent.display()
+        ));
+    }
+    trusted_directory(parent, !cfg!(test))?;
+    let temporary = PathBuf::from(format!("{}.tmp", config.sshd_config.display()));
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, &config.sshd_config)
+        .map_err(|error| format!("{}: {error}", config.sshd_config.display()))?;
+    if let Err(error) = runner.exec(&config.sshd_bin, &["-t".into()]) {
+        if current.is_empty() {
+            let _ = fs::remove_file(&config.sshd_config);
+        } else {
+            let _ = fs::write(&config.sshd_config, current);
+        }
+        return Err(error);
+    }
+    runner.exec("systemctl", &["reload".into(), config.sshd_service.clone()])?;
+    Ok(true)
+}
+
+fn disable_files(runner: &mut Runner, username: &str) {
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::files_socket_unit(username),
+        ],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &["stop".into(), names::files_proxy_service(username)],
+    );
+    runner.exec_ok(
+        "systemctl",
+        &[
+            "disable".into(),
+            "--now".into(),
+            names::dufs_service(username),
+        ],
+    );
+}
+
+fn delete(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+    root: &Path,
+) -> Result<(), String> {
+    runner.crontab_remove(&names::unix_user(&user.username));
+    disable_files(runner, &user.username);
+    remove_authorized_keys(config, &user.username)?;
+
+    remove_all_pools(config, runner, &user.username)?;
+
+    let database_rows = store
+        .user_databases(user.id)
+        .map_err(|error| error.to_string())?;
+    for database in &database_rows {
+        let name = databases::validate_stored_name(&user.username, &database.name)
+            .map_err(|error| format!("database {}: {error}", database.id))?;
+        runner.sql(&plan::database_password_drop_sql(&name))?;
+        runner.sql(&plan::database_drop_sql(&name))?;
+    }
+    store
+        .remove_user_databases(user.id)
+        .map_err(|error| error.to_string())?;
+    runner.sql(&plan::database_account_drop_sql(&user.username))?;
+
+    let tree = root.to_path_buf();
+    if tree.exists() {
+        let trash = config.user_root.join(".trash");
+        fs::create_dir_all(&trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("{}: {error}", trash.display()))?;
+        let destination = trash.join(&user.username);
+        if destination.exists() {
+            fs::remove_dir_all(&destination)
+                .map_err(|error| format!("{}: {error}", destination.display()))?;
+        }
+        fs::rename(&tree, &destination).map_err(|error| format!("{}: {error}", tree.display()))?;
+    }
+
+    remove_run_dir(config, &user.username)?;
+    let now = now();
+    audit(store, Some(user.id), "helper.delete", "", now)?;
+    store
+        .set_state(user.id, hosting::State::Deleted, now)
+        .map_err(|error| error.to_string())
+}
+
+/// Remove users whose retention period expired.
+fn purge(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let expired = store
+        .expired(now(), config.retention_days)
+        .map_err(|error| error.to_string())?;
+    for user in expired {
+        let trash = config.user_root.join(".trash").join(&user.username);
+        if trash.exists() {
+            if let Err(error) = fs::remove_dir_all(&trash) {
+                eprintln!("user {}: purge {}: {error}", user.id, trash.display());
+                continue;
+            }
+        }
+        let unix_name = names::unix_user(&user.username);
+        runner.crontab_remove(&unix_name);
+        remove_authorized_keys(config, &user.username)?;
+        let database_rows = store
+            .user_databases(user.id)
+            .map_err(|error| error.to_string())?;
+        for database in &database_rows {
+            if let Ok(name) = databases::validate_stored_name(&user.username, &database.name) {
+                runner.sql(&plan::database_password_drop_sql(&name))?;
+                runner.sql(&plan::database_drop_sql(&name))?;
+            }
+        }
+        runner.sql(&plan::database_account_drop_sql(&user.username))?;
+        store
+            .remove_user_databases(user.id)
+            .map_err(|error| error.to_string())?;
+        if runner
+            .output("getent", &["passwd".into(), unix_name.clone()])?
+            .is_some()
+        {
+            runner.exec("userdel", std::slice::from_ref(&unix_name))?;
+        }
+        if runner
+            .output("getent", &["group".into(), unix_name.clone()])?
+            .is_some()
+        {
+            runner.exec("groupdel", std::slice::from_ref(&unix_name))?;
+        }
+        let now = now();
+        audit(store, Some(user.id), "helper.purge", "", now)?;
+        store.remove(user.id).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+/// Effective uid, read from `/proc/self/status` to avoid `unsafe` libc calls.
+fn effective_uid_is_root() -> bool {
+    let status = match fs::read_to_string("/proc/self/status") {
+        Ok(status) => status,
+        Err(_) => return false,
+    };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut fields = rest.split_whitespace();
+            let _real = fields.next();
+            return fields.next() == Some("0");
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
