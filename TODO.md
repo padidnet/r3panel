@@ -619,3 +619,10 @@ each item is a concrete change, not a framework.
       form/query line from Adminer data pages; grid + pagination card only.
 - [x] Placed Add row button beside the existing breadcrumb search field.
 - [x] Docs/parity/integration/version updated to 0.9.27.
+- [x] CI run `51770665441` passed on main `20b0241`; release workflow
+      `51771151222` published signed **v0.9.27**. Installed root-owned wrapper
+      `0644` (`c5ed2251…`) and `adminer.css` `0644` (`f4d15280…`) then ran
+      `r3panel update 0.9.27` on `botsaz-pizza` (job 27 completed, backup
+      `/var/backups/r3panel/updates/20261225T103540Z-0.9.26-to-0.9.27`).
+      Verified health, config/PIDs unchanged, ACME active, old toolbar/search
+      markers gone from served wrapper/CSS, breadcrumb add-row marker present.
