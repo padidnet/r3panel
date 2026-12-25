@@ -502,3 +502,10 @@ each item is a concrete change, not a framework.
 - [x] Sidebar table list entries given borders/background shading and stronger
       active/hover visibility.
 - [x] Docs/parity/integration updated; version bumped 0.9.20.
+- [x] CI run `51746926918` passed on main `8fdb89b`; release workflow
+      `51747360768` published signed **v0.9.20**. Installed root-owned wrapper
+      `0644` (`a4f2ff89…`) and `adminer.css` `0644` (`fc4ff317…`) then ran
+      `r3panel update 0.9.20` on `botsaz-pizza` (job 20 completed, backup
+      `/var/backups/r3panel/updates/20261225T073010Z-0.9.19-to-0.9.20`).
+      Verified health, config/PIDs unchanged, ACME active and live served
+      Adminer v0.9.20 markers.
