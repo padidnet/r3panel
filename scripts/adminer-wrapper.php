@@ -126,6 +126,7 @@ function adminer_object()
         {
             $script = __DIR__ . '/adminer.js';
             $version = is_file($script) ? (string) filemtime($script) : '1';
+            echo \Adminer\script('window.AdminerThemeConfig = { showDonationNote: false };');
             echo \Adminer\script_src('adminer.js?v=' . rawurlencode($version), true);
             return true;
         }

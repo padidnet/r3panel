@@ -1283,23 +1283,26 @@ fn adminer_theme_is_self_hosted_and_wired() {
         !update.contains("ADMINER_THEME_COMMIT") && !update.contains("ADMINER_THEME_JS_SHA"),
         "updater must not pin the theme; main artifacts are validated by CI"
     );
-    for needle in [
-        "adminer.js?v=",
-        "application/javascript",
-        "script_src",
-        "window.AdminerThemeConfig",
+    for needle in ["adminer.js?v=", "application/javascript", "script_src"] {
+        assert!(
+            wrapper.contains(needle),
+            "r3panel Adminer wrapper marker missing: {needle}"
+        );
+    }
+    assert!(
+        wrapper.contains("window.AdminerThemeConfig = { showDonationNote: false }"),
+        "r3panel Adminer wrapper must opt out of the generic theme donation note"
+    );
+    for forbidden in [
+        "r3panel_adminer_theme_config",
+        "brand",
+        "tokens",
+        "darkTokens",
     ] {
-        if needle == "window.AdminerThemeConfig" {
-            assert!(
-                !wrapper.contains(needle) && !wrapper.contains("r3panel_adminer_theme_config"),
-                "r3panel wrapper must not apply a project-specific branding patch"
-            );
-        } else {
-            assert!(
-                wrapper.contains(needle),
-                "r3panel Adminer wrapper marker missing: {needle}"
-            );
-        }
+        assert!(
+            !wrapper.contains(forbidden),
+            "r3panel wrapper must not apply a project-specific branding/token patch: {forbidden}"
+        );
     }
     assert!(release.contains("scripts/adminer-wrapper.php"));
     assert!(!release.contains("scripts/adminer.js"));

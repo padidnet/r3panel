@@ -3,6 +3,15 @@
 All notable changes to r3panel are recorded here. Releases are published from
 tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
+## Unreleased
+
+### Changed
+
+- The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false }`
+  before loading the external theme, hiding the account-menu Adminer donation note
+  in official r3panel usage while keeping the theme generic and its branding/token
+  configuration untouched.
+
 ## v0.9.31 — 2026-12-25
 
 ### Changed

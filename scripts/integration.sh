@@ -348,6 +348,7 @@ grep -qi "^content-security-policy:.*'nonce-" /tmp/adminer.headers
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/adminer.headers
 grep -q "value=\"$SHOP_USER\"" /tmp/adminer.html
 grep -q "adminer.js?v=" /tmp/adminer.html
+grep -q "showDonationNote" /tmp/adminer.html
 grep -q "href='adminer.css?v=" /tmp/adminer.html
 grep -q "file=dark.css" /tmp/adminer.html
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
