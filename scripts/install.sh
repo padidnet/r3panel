@@ -1,9 +1,9 @@
 #!/bin/sh
 # r3panel POSIX installer.
 #
-# Installs r3panel, embedded units/configuration/Adminer wrapper, pinned
-# upstream Dufs/Adminer downloads with SHA-256 verification, a self-signed
-# HTTPS panel endpoint on :8443, and records everything it creates in
+# Installs r3panel, embedded units/configuration/Adminer wrapper, the latest
+# upstream Dufs/Adminer releases with GitHub release digest verification, a
+# self-signed HTTPS panel endpoint on :8443, and records everything it creates in
 # /etc/r3panel/install-manifest for scripts/uninstall.sh.
 #
 # Usage: ./scripts/install.sh [--bin-dir DIR] [--no-packages]
@@ -33,9 +33,9 @@ Options:
   --key FILE        install an operator TLS private key (requires --cert)
   --help, -h        show this help
 
-Defaults: installs required apt packages, downloads pinned Adminer and Dufs
-with verified SHA-256 checksums, writes all embedded configs and units, and
-serves the panel over HTTPS on :8443 with a self-signed certificate when
+Defaults: installs required apt packages, resolves and downloads the latest
+Adminer and Dufs releases with verified GitHub release asset digests, writes
+all embedded configs and units, and serves the panel over HTTPS on :8443 with a self-signed certificate when
 --cert/--key are not supplied.
 USAGE
 }
@@ -178,7 +178,7 @@ for cmd in install systemctl useradd groupadd usermod getent sha256sum tar opens
     command -v "$cmd" >/dev/null 2>&1 || fail "required command $cmd is missing"
 done
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-    fail "curl or wget is required for pinned downloads"
+    fail "curl or wget is required for upstream downloads"
 fi
 
 if [ -z "$BIN_DIR" ]; then
@@ -280,7 +280,7 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 # Binaries and the pinned release trust anchor for r3panel-update.
-stage "downloading pinned upstream assets"
+stage "downloading latest upstream assets"
 DL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/r3panel-install.XXXXXX")
 install -m 0755 "$BIN_DIR/r3panel" /usr/local/bin/r3panel
 record file /usr/local/bin/r3panel
@@ -296,14 +296,14 @@ record file /usr/local/sbin/r3panel-acme-deploy
 install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 record file /etc/r3panel/release-key.pub.pem
 
-# Pinned upstream downloads: Dufs and Adminer.
+# Latest upstream downloads: Dufs and Adminer, resolved from GitHub Releases.
 download() {
     url=$1
     dest=$2
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$url" -o "$dest"
+        curl -fsSL --retry 3 --retry-delay 1 -H 'User-Agent: r3panel-installer' "$url" -o "$dest"
     else
-        wget -qO "$dest" "$url"
+        wget -qO "$dest" --header='User-Agent: r3panel-installer' "$url"
     fi
 }
 verify_sha() {
@@ -312,34 +312,67 @@ verify_sha() {
     actual=$(sha256sum "$file" | awk '{print $1}')
     [ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $file"
 }
+release_tag() {
+    tr -d '[:space:]' < "$1" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p'
+}
+release_asset_digest() {
+    json=$1
+    asset=$2
+    tr -d '[:space:]' < "$json" | awk -v asset="$asset" '
+        {
+            needle = "\"name\":\"" asset "\""
+            pos = index($0, needle)
+            if (pos == 0) exit 1
+            rest = substr($0, pos + length(needle))
+            nextpos = index(rest, "\"name\":")
+            if (nextpos > 0) rest = substr(rest, 1, nextpos - 1)
+            dpos = index(rest, "\"digest\":\"sha256:")
+            if (dpos == 0) exit 1
+            rest = substr(rest, dpos + length("\"digest\":\"sha256:"))
+            hash = substr(rest, 1, 64)
+            if (length(hash) == 64 && hash ~ /^[0-9a-f]+$/) print hash
+        }
+    '
+}
 
-DUFS_VERSION=0.47.0
+DUFS_RELEASE_JSON="$DL_TMP/dufs-release.json"
+download "https://api.github.com/repos/sigoden/dufs/releases/latest" "$DUFS_RELEASE_JSON"
+DUFS_TAG=$(release_tag "$DUFS_RELEASE_JSON") || DUFS_TAG=
+[ -n "$DUFS_TAG" ] || fail "could not resolve the latest Dufs release"
+DUFS_VERSION=${DUFS_TAG#v}
 case "$(uname -m)" in
     x86_64)
         DUFS_ASSET="dufs-v${DUFS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-        DUFS_TAR_SHA=c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4
-        DUFS_BIN_SHA=25d56e3feecf14face7b3216abcfafdf327800177a74b1e47e3e4e06df1483d7
         ;;
     aarch64|arm64)
         DUFS_ASSET="dufs-v${DUFS_VERSION}-aarch64-unknown-linux-musl.tar.gz"
-        DUFS_TAR_SHA=faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a
-        DUFS_BIN_SHA=c9b6d24f7c81e73813b80c38ece3d8d2d13383bf353ecbf7811582f061716f5a
         ;;
     *) fail "unsupported architecture $(uname -m)" ;;
 esac
-download "https://github.com/sigoden/dufs/releases/download/v${DUFS_VERSION}/${DUFS_ASSET}" "$DL_TMP/$DUFS_ASSET"
+DUFS_TAR_SHA=$(release_asset_digest "$DUFS_RELEASE_JSON" "$DUFS_ASSET") || DUFS_TAR_SHA=
+[ -n "$DUFS_TAR_SHA" ] || fail "latest Dufs release $DUFS_TAG has no SHA-256 digest for $DUFS_ASSET"
+download "https://github.com/sigoden/dufs/releases/download/${DUFS_TAG}/${DUFS_ASSET}" "$DL_TMP/$DUFS_ASSET"
 verify_sha "$DUFS_TAR_SHA" "$DL_TMP/$DUFS_ASSET"
 mkdir "$DL_TMP/dufs"
-tar -xzf "$DL_TMP/$DUFS_ASSET" -C "$DL_TMP/dufs" dufs
+tar --no-same-owner -xzf "$DL_TMP/$DUFS_ASSET" -C "$DL_TMP/dufs" dufs
 [ -f "$DL_TMP/dufs/dufs" ] && [ ! -L "$DL_TMP/dufs/dufs" ] || fail "Dufs archive did not contain a regular binary"
-verify_sha "$DUFS_BIN_SHA" "$DL_TMP/dufs/dufs"
+[ -s "$DL_TMP/dufs/dufs" ] || fail "Dufs binary is empty"
+"$DL_TMP/dufs/dufs" --version >/dev/null 2>&1 || fail "downloaded Dufs binary cannot run on this host"
 install -m 0755 "$DL_TMP/dufs/dufs" /usr/bin/dufs
 record file /usr/bin/dufs
 
-ADMINER_VERSION=6.3.2
-ADMINER_SHA=ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3
-download "https://github.com/vrana/adminer/releases/download/v${ADMINER_VERSION}/adminer-${ADMINER_VERSION}.php" "$DL_TMP/adminer.php"
+ADMINER_RELEASE_JSON="$DL_TMP/adminer-release.json"
+download "https://api.github.com/repos/vrana/adminer/releases/latest" "$ADMINER_RELEASE_JSON"
+ADMINER_TAG=$(release_tag "$ADMINER_RELEASE_JSON") || ADMINER_TAG=
+[ -n "$ADMINER_TAG" ] || fail "could not resolve the latest Adminer release"
+ADMINER_VERSION=${ADMINER_TAG#v}
+ADMINER_ASSET="adminer-${ADMINER_VERSION}.php"
+ADMINER_SHA=$(release_asset_digest "$ADMINER_RELEASE_JSON" "$ADMINER_ASSET") || ADMINER_SHA=
+[ -n "$ADMINER_SHA" ] || fail "latest Adminer release $ADMINER_TAG has no SHA-256 digest for $ADMINER_ASSET"
+download "https://github.com/vrana/adminer/releases/download/${ADMINER_TAG}/${ADMINER_ASSET}" "$DL_TMP/adminer.php"
 verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
+[ -s "$DL_TMP/adminer.php" ] || fail "downloaded Adminer file is empty"
+grep -q 'Adminer' "$DL_TMP/adminer.php" || fail "downloaded Adminer file is invalid"
 install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
 record file /usr/share/r3panel/adminer.php
 install -m 0644 -o root -g root "$SCRIPT_DIR/adminer-wrapper.php" /usr/share/r3panel/index.php

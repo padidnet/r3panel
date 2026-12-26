@@ -18,14 +18,14 @@ sudo ./scripts/install.sh
 It installs the required apt packages on Debian/Ubuntu (nginx, MariaDB, cron,
 OpenSSH, curl/wget/tar/unzip/openssl, dig and default PHP FPM/CLI/MySQL
 packages), creates the `r3panel` system user and `r3panel-web` group, installs
-both binaries, embeds all configuration/units, and downloads the pinned
-upstream assets at install time with verified SHA-256 checksums:
+both binaries, embeds all configuration/units, and resolves the latest upstream
+releases at install time from GitHub Releases, verifying each downloaded asset
+against the SHA-256 digest published in the release metadata:
 
-| Asset | Pinned version | SHA-256 |
+| Asset | Version | Integrity |
 |---|---|---|
-| Adminer | 6.3.2 | `ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3` |
-| Dufs x86_64 tarball | 0.47.0 | `c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4` |
-| Dufs aarch64 tarball | 0.47.0 | `faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a` |
+| Adminer | latest release | GitHub release asset SHA-256 digest |
+| Dufs x86_64/aarch64 | latest release | GitHub release asset SHA-256 digest |
 
 The downloaded binaries/files are installed root-owned (`/usr/bin/dufs`,
 `/usr/share/r3panel/adminer.php`, `/usr/share/r3panel/index.php`,
@@ -852,8 +852,10 @@ Upgrading older RC data requires recreating/migrating accounts.
 Adminer is provided root-owned and served through the user's own PHP-FPM pool,
 after the panel API authorizes the panel session/Basic credentials and account
 ownership. `scripts/install.sh` embeds the root-owned `index.php` wrapper and downloads
-the pinned upstream Adminer 6.3.2 file, verifying SHA-256 and installing it
-root-owned `0644` at `/usr/share/r3panel/adminer.php`.
+the latest upstream Adminer release, verifying its GitHub release asset SHA-256
+digest and installing it root-owned `0644` at `/usr/share/r3panel/adminer.php`.
+`r3panel-update` refreshes the same file atomically from the latest release on
+each update without restarting hosted services.
 
 Inside the dedicated panel HTTPS server block, include the API, Adminer and
 file routes:
@@ -995,8 +997,9 @@ Dufs gives each user a minimal web file manager and WebDAV endpoint. It runs
 natively as the user uid/gid, so uploaded files are owned by the user and the
 kernel enforces isolation. The full user home `/home/<username>` is served.
 
-`scripts/install.sh` downloads and SHA-256-verifies Dufs 0.47.0, installs it root-owned
-at `/usr/bin/dufs`, writes the embedded Dufs/files units and `files.env`, and
+`scripts/install.sh` downloads the latest Dufs release, verifies its GitHub release
+asset SHA-256 digest, installs it root-owned at `/usr/bin/dufs`, writes the
+embedded Dufs/files units and `files.env`, and
 includes `files.conf` in the dedicated `:8443` panel HTTPS server. Never include
 `files.conf` in a hosted site block. Each provisioned user gets two runtime
 sockets under `/run/r3panel/<username>`:

@@ -927,7 +927,7 @@ scheduler/daemon (time-zone/overlap/missed-run edge cases), and keeping the old
 
 ## ADR-045 — Root-owned Adminer wrapper performs passwordless login
 
-`/usr/share/r3panel/index.php` is a root-owned wrapper around the pinned
+`/usr/share/r3panel/index.php` is a root-owned wrapper around the installed
 Adminer file. nginx derives `R3PANEL_DB_USER=<username>` from the authenticated
 URL; the wrapper pins Adminer's credentials to `localhost` / that account /
 empty password, overrides `login()` to accept only that identity, and
@@ -980,11 +980,12 @@ for shadow authentication.
 
 ## ADR-049 — Adminer is fetched and verified, not vendored
 
-The upstream Adminer 6.3.2 single PHP file is about 4,846 lines / 576 KB and is
-third-party code, so it is not tracked in this repository. `scripts/install.sh`
-installs the thin root-owned `scripts/adminer-wrapper.php` and downloads the
-pinned upstream release URL, verifies its SHA-256, and installs it root-owned
-`/usr/share/r3panel/adminer.php`. The visual theme lives in the isolated public
+The upstream Adminer single PHP file is third-party code, so it is not tracked
+in this repository. `scripts/install.sh` installs the thin root-owned
+`scripts/adminer-wrapper.php`, resolves the latest upstream release from GitHub,
+verifies the release asset SHA-256 digest, and installs it root-owned
+`/usr/share/r3panel/adminer.php`; the signed updater refreshes it atomically
+to the latest verified release without restarting hosted services. The visual theme lives in the isolated public
 SolidJS repo `padidnet/adminer-r3panel-theme`: a generic darker dark-slate theme
 with neutral defaults and its own UI primitives. Its CI typechecks/builds,
 syntax-checks JS, validates CSS and auto-publishes rebuilt `adminer.js` +
@@ -1015,15 +1016,17 @@ third-party Adminer themes.
 
 ## ADR-050 — Dufs is fetched and verified, not vendored
 
-Like Adminer, Dufs is an external root-owned dependency. `scripts/install.sh` pins
-Dufs 0.47.0 for x86_64 and aarch64, downloads the upstream release tarball,
-verifies both tarball and extracted binary SHA-256, and installs it
-root-owned `0755` (default `/usr/bin/dufs`). Deployment therefore needs network
+Like Adminer, Dufs is an external root-owned dependency. `scripts/install.sh`
+resolves the latest release for x86_64 or aarch64, downloads the upstream release
+tarball, verifies its GitHub release asset SHA-256 digest, and installs it
+root-owned `0755` (default `/usr/bin/dufs`); the signed updater refreshes the
+binary atomically without restarting Dufs/files units. Deployment therefore needs network
 or a local cache/mirror; runtime services remain local. No third-party Dufs
 theme is downloaded; the WebUI Files page uses the Dufs HTTP API natively and
 Dufs's upstream built-in UI remains available as an unmodified fallback.
-Rejected: vendoring the binary in Git (large opaque blob), unpinned latest
-download (supply-chain drift), and enabling Dufs `--auth` just for UI access.
+Rejected: vendoring the binary in Git (large opaque blob), pinning stale older
+releases (security updates), unverified downloads (supply-chain risk), and
+enabling Dufs `--auth` just for UI access.
 
 ## ADR-051 — Boot convergence, per-domain PHP, bounded cron, integration CI
 

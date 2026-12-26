@@ -1,9 +1,10 @@
 #!/bin/sh
 # r3panel safe control-plane updater.
 #
-# Replaces only the r3panel/helper binaries, the static WebUI and the updater
-# itself, then runs r3panel init against the live panel state. It never touches
-# nginx, php-fpm, MariaDB, cron, sshd, Dufs/files units, hosted sites,
+# Replaces the r3panel/helper binaries, updater, static WebUI, Adminer wrapper/
+theme, and latest Adminer/Dufs upstream files, then runs r3panel init against
+the live panel state. It never touches nginx, php-fpm, MariaDB, cron, sshd,
+Dufs/files units, hosted sites,
 # r3panel.conf, systemd unit files or nginx configuration.
 #
 # Every release artifact is verified against a SHA256SUMS file signed by the
@@ -26,9 +27,12 @@ UPDATER_PATH=/usr/local/sbin/r3panel-update
 WEB_ROOT=/usr/share/r3panel
 WEB_PATH=$WEB_ROOT/web
 ADMINER_WRAPPER_PATH=$WEB_ROOT/index.php
+ADMINER_PHP_PATH=$WEB_ROOT/adminer.php
 ADMINER_JS_PATH=$WEB_ROOT/adminer.js
 ADMINER_CSS_PATH=$WEB_ROOT/adminer.css
+DUFS_BIN_PATH=/usr/bin/dufs
 ADMINER_THEME_DIR=
+UPSTREAM_DIR=
 ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme
 ADMINER_THEME_BRANCH=main
 BACKUP_ROOT=/var/backups/r3panel/updates
@@ -172,7 +176,31 @@ download_file() {
     url=$1
     dest=$2
     curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 \
-        -o "$dest" "$url" || fail "download failed: $url"
+        -H 'User-Agent: r3panel-updater' -o "$dest" "$url" || fail "download failed: $url"
+}
+
+release_tag() {
+    tr -d '[:space:]' < "$1" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p'
+}
+
+release_asset_digest() {
+    json=$1
+    asset=$2
+    tr -d '[:space:]' < "$json" | awk -v asset="$asset" '
+        {
+            needle = "\"name\":\"" asset "\""
+            pos = index($0, needle)
+            if (pos == 0) exit 1
+            rest = substr($0, pos + length(needle))
+            nextpos = index(rest, "\"name\":")
+            if (nextpos > 0) rest = substr(rest, 1, nextpos - 1)
+            dpos = index(rest, "\"digest\":\"sha256:")
+            if (dpos == 0) exit 1
+            rest = substr(rest, dpos + length("\"digest\":\"sha256:"))
+            hash = substr(rest, 1, 64)
+            if (length(hash) == 64 && hash ~ /^[0-9a-f]+$/) print hash
+        }
+    '
 }
 
 install_atomic() {
@@ -287,8 +315,10 @@ update_manifest() {
     [ -f "$MANIFEST" ] && [ ! -L "$MANIFEST" ] || return 1
     record_manifest "file|$UPDATER_PATH" || return 1
     record_manifest "file|$ADMINER_WRAPPER_PATH" || return 1
+    record_manifest "file|$ADMINER_PHP_PATH" || return 1
     record_manifest "file|$ADMINER_JS_PATH" || return 1
     record_manifest "file|$ADMINER_CSS_PATH" || return 1
+    record_manifest "file|$DUFS_BIN_PATH" || return 1
     record_manifest "dir|$WEB_PATH" || return 1
     record_manifest "data_dir|/var/backups/r3panel" || return 1
     (cd "$NEW_ROOT/web" && find . -type d -print) | LC_ALL=C sort > "$STAGE/manifest-dirs.$$" || return 1
@@ -349,8 +379,8 @@ record_job_result() {
 
 load_environment() {
     [ "$(id -u)" -eq 0 ] || fail "run as root"
-    for tool in awk curl flock grep install mktemp openssl sha256sum stat \
-        systemctl tar uname; do
+    for tool in awk curl flock grep install mktemp openssl sed sha256sum stat \
+        systemctl tar tr uname; do
         command -v "$tool" >/dev/null 2>&1 || fail "required command $tool is missing"
     done
     root_owned_regular "$CONFIG_PATH" || fail "config $CONFIG_PATH must be a root-owned, non-symlink, non-group/world-writable file"
@@ -520,6 +550,53 @@ prepare_adminer_theme() {
         || fail "downloaded Adminer theme CSS is invalid"
 }
 
+prepare_upstream_assets() {
+    stage "downloading latest Adminer and Dufs releases"
+    UPSTREAM_DIR="$STAGE/upstream"
+    install -d -m 0700 -o root -g root "$UPSTREAM_DIR" \
+        || fail "cannot create upstream staging directory"
+
+    dufs_json="$UPSTREAM_DIR/dufs-release.json"
+    download_file "https://api.github.com/repos/sigoden/dufs/releases/latest" "$dufs_json"
+    dufs_tag=$(release_tag "$dufs_json") || dufs_tag=
+    [ -n "$dufs_tag" ] || fail "could not resolve the latest Dufs release"
+    dufs_version=${dufs_tag#v}
+    case "$(uname -m)" in
+        x86_64) dufs_asset="dufs-v${dufs_version}-x86_64-unknown-linux-musl.tar.gz" ;;
+        aarch64|arm64) dufs_asset="dufs-v${dufs_version}-aarch64-unknown-linux-musl.tar.gz" ;;
+        *) fail "unsupported architecture $(uname -m)" ;;
+    esac
+    dufs_sha=$(release_asset_digest "$dufs_json" "$dufs_asset") || dufs_sha=
+    [ -n "$dufs_sha" ] || fail "latest Dufs release $dufs_tag has no SHA-256 digest for $dufs_asset"
+    download_file "https://github.com/sigoden/dufs/releases/download/${dufs_tag}/${dufs_asset}" \
+        "$UPSTREAM_DIR/$dufs_asset"
+    actual_sha=$(sha256sum "$UPSTREAM_DIR/$dufs_asset" | awk '{ print $1 }')
+    [ "$actual_sha" = "$dufs_sha" ] || fail "SHA-256 mismatch for $dufs_asset"
+    install -d -m 0700 "$UPSTREAM_DIR/dufs" || fail "cannot stage Dufs binary"
+    tar --no-same-owner -xzf "$UPSTREAM_DIR/$dufs_asset" -C "$UPSTREAM_DIR/dufs" dufs \
+        || fail "cannot extract Dufs release"
+    [ -f "$UPSTREAM_DIR/dufs/dufs" ] && [ ! -L "$UPSTREAM_DIR/dufs/dufs" ] \
+        || fail "Dufs archive did not contain a regular binary"
+    [ -s "$UPSTREAM_DIR/dufs/dufs" ] || fail "Dufs binary is empty"
+    "$UPSTREAM_DIR/dufs/dufs" --version >/dev/null 2>&1 \
+        || fail "downloaded Dufs binary cannot run on this host"
+
+    adminer_json="$UPSTREAM_DIR/adminer-release.json"
+    download_file "https://api.github.com/repos/vrana/adminer/releases/latest" "$adminer_json"
+    adminer_tag=$(release_tag "$adminer_json") || adminer_tag=
+    [ -n "$adminer_tag" ] || fail "could not resolve the latest Adminer release"
+    adminer_version=${adminer_tag#v}
+    adminer_asset="adminer-${adminer_version}.php"
+    adminer_sha=$(release_asset_digest "$adminer_json" "$adminer_asset") || adminer_sha=
+    [ -n "$adminer_sha" ] || fail "latest Adminer release $adminer_tag has no SHA-256 digest for $adminer_asset"
+    download_file "https://github.com/vrana/adminer/releases/download/${adminer_tag}/${adminer_asset}" \
+        "$UPSTREAM_DIR/adminer.php"
+    actual_sha=$(sha256sum "$UPSTREAM_DIR/adminer.php" | awk '{ print $1 }')
+    [ "$actual_sha" = "$adminer_sha" ] || fail "SHA-256 mismatch for $adminer_asset"
+    [ -s "$UPSTREAM_DIR/adminer.php" ] || fail "downloaded Adminer file is empty"
+    grep -q 'Adminer' "$UPSTREAM_DIR/adminer.php" || fail "downloaded Adminer file is invalid"
+}
+
 validate_staged_release() {
     new_line=$("$NEW_ROOT/r3panel" version 2>/dev/null) || fail "staged r3panel binary cannot run on this host"
     NEW_VERSION=${new_line#r3panel }
@@ -542,6 +619,7 @@ prepare_release() {
     verify_release_artifacts
     extract_release_package
     prepare_adminer_theme
+    prepare_upstream_assets
     validate_staged_release
 }
 
@@ -611,15 +689,18 @@ copy_backup_control_files() {
         HAD_UPDATER=1
     fi
     for adminer_backup in \
-        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH" \
-        "adminer.js:$ADMINER_JS_PATH" \
-        "adminer.css:$ADMINER_CSS_PATH"; do
+        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH:0644" \
+        "adminer.php:$ADMINER_PHP_PATH:0644" \
+        "adminer.js:$ADMINER_JS_PATH:0644" \
+        "adminer.css:$ADMINER_CSS_PATH:0644" \
+        "dufs:$DUFS_BIN_PATH:0755"; do
         adminer_name=${adminer_backup%%:*}
-        adminer_source=${adminer_backup#*:}
+        adminer_rest=${adminer_backup#*:}
+        adminer_source=${adminer_rest%:*}
         if [ -e "$adminer_source" ]; then
-            [ ! -L "$adminer_source" ] || fail "refusing symlinked Adminer asset $adminer_source"
+            [ ! -L "$adminer_source" ] || fail "refusing symlinked upstream asset $adminer_source"
             cp -a "$adminer_source" "$BACKUP_DIR/$adminer_name" \
-                || fail "cannot back up Adminer asset $adminer_source"
+                || fail "cannot back up upstream asset $adminer_source"
         fi
     done
     HAD_WEB=0
@@ -775,13 +856,17 @@ restore_metadata_backup() {
 
 restore_adminer_assets() {
     for adminer_restore in \
-        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH" \
-        "adminer.js:$ADMINER_JS_PATH" \
-        "adminer.css:$ADMINER_CSS_PATH"; do
+        "adminer-wrapper.php:$ADMINER_WRAPPER_PATH:0644" \
+        "adminer.php:$ADMINER_PHP_PATH:0644" \
+        "adminer.js:$ADMINER_JS_PATH:0644" \
+        "adminer.css:$ADMINER_CSS_PATH:0644" \
+        "dufs:$DUFS_BIN_PATH:0755"; do
         adminer_name=${adminer_restore%%:*}
-        adminer_target=${adminer_restore#*:}
+        adminer_rest=${adminer_restore#*:}
+        adminer_mode=${adminer_rest##*:}
+        adminer_target=${adminer_rest%:*}
         if [ -f "$BACKUP_DIR/$adminer_name" ] && [ ! -L "$BACKUP_DIR/$adminer_name" ]; then
-            install_atomic "$BACKUP_DIR/$adminer_name" "$adminer_target" 0644 || return 1
+            install_atomic "$BACKUP_DIR/$adminer_name" "$adminer_target" "$adminer_mode" || return 1
         fi
     done
     return 0
@@ -971,6 +1056,10 @@ activate_release_files() {
     install_atomic "$NEW_ROOT/r3panel-helper" "$HELPER_PATH" 0755 || fail "cannot install helper binary"
     install_atomic "$NEW_ROOT/scripts/update.sh" "$UPDATER_PATH" 0755 || fail "cannot install updater"
     install_atomic "$NEW_ROOT/scripts/adminer-wrapper.php" "$ADMINER_WRAPPER_PATH" 0644 || fail "cannot install Adminer wrapper"
+    [ -f "$UPSTREAM_DIR/adminer.php" ] && [ ! -L "$UPSTREAM_DIR/adminer.php" ] || fail "Adminer was not staged"
+    install_atomic "$UPSTREAM_DIR/adminer.php" "$ADMINER_PHP_PATH" 0644 || fail "cannot install Adminer"
+    [ -f "$UPSTREAM_DIR/dufs/dufs" ] && [ ! -L "$UPSTREAM_DIR/dufs/dufs" ] || fail "Dufs was not staged"
+    install_atomic "$UPSTREAM_DIR/dufs/dufs" "$DUFS_BIN_PATH" 0755 || fail "cannot install Dufs"
     [ -f "$ADMINER_THEME_DIR/adminer.js" ] || fail "Adminer theme JS was not staged"
     [ -f "$ADMINER_THEME_DIR/adminer.css" ] || fail "Adminer theme CSS was not staged"
     install_atomic "$ADMINER_THEME_DIR/adminer.js" "$ADMINER_JS_PATH" 0644 || fail "cannot install Adminer theme JS"
@@ -1035,7 +1124,7 @@ main_update() {
         echo "  target    : $NEW_VERSION"
         echo "  package   : $PKG_BASENAME (sha256 $PKG_SHA)"
         echo "  signature : verified with $TRUSTED_KEY_PATH"
-        echo "  touched   : r3panel/helper binaries, updater, $WEB_PATH, $ADMINER_WRAPPER_PATH/$ADMINER_JS_PATH/$ADMINER_CSS_PATH"
+        echo "  touched   : r3panel/helper binaries, updater, $WEB_PATH, $ADMINER_WRAPPER_PATH/$ADMINER_PHP_PATH/$ADMINER_JS_PATH/$ADMINER_CSS_PATH, $DUFS_BIN_PATH"
         echo "  quiesced  : r3panel.service, r3panel-queue.path, r3panel-helper.timer/service"
         echo "  untouched : nginx, php-fpm, MariaDB, cron, sshd, Dufs/files and hosted sites"
         echo "dry-run: no files, state or services changed"
@@ -1103,11 +1192,12 @@ Options:
   --help, -h          show this help
 
 What is replaced: /usr/local/bin/r3panel, /usr/local/libexec/r3panel-helper,
-/usr/local/sbin/r3panel-update, /usr/share/r3panel/web and the root-owned Adminer
+/usr/local/sbin/r3panel-update, /usr/share/r3panel/web, the root-owned Adminer
 wrapper/theme assets (index.php, adminer.js, adminer.css; the theme is downloaded
-from the latest validated main branch of its public repository). The operator-owned
-r3panel.conf, nginx config, systemd units and hosted-site services are never
-modified or restarted. Backups are kept root-only under /var/backups/r3panel.
+from the latest validated main branch of its public repository), the latest
+verified upstream Adminer PHP file and the latest verified Dufs binary. The
+operator-owned r3panel.conf, nginx config, systemd units and hosted-site services
+are never modified or restarted. Backups are kept root-only under /var/backups/r3panel.
 USAGE
 }
 

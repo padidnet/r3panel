@@ -964,8 +964,10 @@ test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"
 test -f "$UPDATE_SUCCESS_BACKUP/web.tar.gz"
 test -f "$UPDATE_SUCCESS_BACKUP/adminer-wrapper.php"
+test -f "$UPDATE_SUCCESS_BACKUP/adminer.php"
 test -f "$UPDATE_SUCCESS_BACKUP/adminer.js"
 test -f "$UPDATE_SUCCESS_BACKUP/adminer.css"
+test -f "$UPDATE_SUCCESS_BACKUP/dufs"
 test -f "$UPDATE_SUCCESS_BACKUP/state/state.db"
 grep -q '^file|/usr/local/sbin/r3panel-update$' /etc/r3panel/install-manifest
 grep -q '^data_dir|/var/backups/r3panel$' /etc/r3panel/install-manifest
@@ -976,6 +978,9 @@ test "$(stat -c '%U:%G %a' /usr/share/r3panel/adminer.js)" = "root:root 644"
 grep -q '^file|/usr/share/r3panel/adminer.js$' /etc/r3panel/install-manifest
 grep -q '^file|/usr/share/r3panel/adminer.css$' /etc/r3panel/install-manifest
 grep -q '^file|/usr/share/r3panel/index.php$' /etc/r3panel/install-manifest
+grep -q '^file|/usr/share/r3panel/adminer.php$' /etc/r3panel/install-manifest
+grep -q '^file|/usr/bin/dufs$' /etc/r3panel/install-manifest
+grep -q '^file|/usr/bin/dufs$' /etc/r3panel/install-manifest
 
 if R3PANEL_UPDATE_HEALTH_TIMEOUT=3 "$UPDATE_TOOL" \
     --package "$UPDATE_TEST/fail/$UPDATE_PKG_NAME" \

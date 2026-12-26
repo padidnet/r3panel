@@ -171,12 +171,13 @@ returns. The systemd path unit starts the root `r3panel-helper`, which drains
 tenant work, atomically claims the job, closes its database handle and runs
 the fixed-argv root worker `/usr/local/sbin/r3panel-update --helper-job <id>
 --version <version>`. The worker verifies the signed release manifest against
-the pinned Ed25519 key, replaces only the panel/helper/updater binaries and
-static WebUI, backs up state and binaries under `/var/backups/r3panel`,
-preflights migrations on a state copy, restarts only the r3panel control-plane
-units, checks `/v1/health`, records the job result and rolls back automatically
-on failure. nginx, PHP-FPM, MariaDB, cron, sshd, Dufs/files and hosted sites
-are never restarted. Direct `r3panel-update` remains available for root-only
+the pinned Ed25519 key, replaces only the panel/helper/updater binaries, static
+WebUI and root-owned Adminer wrapper/theme plus the latest digest-verified
+Adminer and Dufs files, backs up state and binaries under
+`/var/backups/r3panel`, preflights migrations on a state copy, restarts only
+the r3panel control-plane units, checks `/v1/health`, records the job result
+and rolls back automatically on failure. nginx, PHP-FPM, MariaDB, cron, sshd,
+Dufs/files units and hosted sites are never restarted. Direct `r3panel-update` remains available for root-only
 offline packages, dry runs and explicit rollback. See
 [docs/deployment.md](docs/deployment.md#18-safe-updates).
 

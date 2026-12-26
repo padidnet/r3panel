@@ -1361,6 +1361,39 @@ fn adminer_wrapper_blocks_panel_managed_actions_server_side() {
 }
 
 #[test]
+fn upstream_adminer_and_dufs_track_latest_verified_releases() {
+    let install = include_str!("../scripts/install.sh");
+    let update = include_str!("../scripts/update.sh");
+    for (name, script) in [("installer", install), ("updater", update)] {
+        for needle in [
+            "https://api.github.com/repos/sigoden/dufs/releases/latest",
+            "https://api.github.com/repos/vrana/adminer/releases/latest",
+            "release_asset_digest",
+            "\\\"digest\\\":\\\"sha256:",
+            "/usr/bin/dufs",
+            "adminer.php",
+        ] {
+            assert!(
+                script.contains(needle),
+                "{name} missing latest upstream dependency marker: {needle}"
+            );
+        }
+        for forbidden in [
+            "DUFS_VERSION=0.",
+            "ADMINER_VERSION=6.",
+            "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3",
+            "c715c44b195f6133ca0f47e6fdc8d6015ec64b7fd9ac8e1c578ca23a92206aa4",
+            "faf1c961ad47c5d636b14956b6279e1278453517cd5d3c274d21d522b495800a",
+        ] {
+            assert!(
+                !script.contains(forbidden),
+                "{name} still pins an older upstream dependency: {forbidden}"
+            );
+        }
+    }
+}
+
+#[test]
 fn update_script_is_wired_for_signed_safe_updates() {
     let install = include_str!("../scripts/install.sh");
     let update = include_str!("../scripts/update.sh");

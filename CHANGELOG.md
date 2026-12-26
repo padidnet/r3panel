@@ -11,6 +11,11 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   before loading the external theme, hiding the account-menu Adminer donation note and
   the database-creation `+` action in official r3panel usage while keeping the theme
   generic and its branding/token configuration untouched.
+- Adminer and Dufs are resolved from their latest GitHub Releases at install and
+  update time and verified against the release asset SHA-256 digests; the pinned
+  upstream Adminer 6.3.2 / Dufs 0.47.0 versions were removed so security updates
+  are picked up automatically. The updater replaces Adminer/Dufs atomically without
+  restarting hosted services.
 
 ## v0.9.31 — 2026-12-25
 
