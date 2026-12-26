@@ -7,10 +7,10 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Changed
 
-- The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false }`
-  before loading the external theme, hiding the account-menu Adminer donation note and
-  the database-creation `+` action in official r3panel usage while keeping the theme
-  generic and its branding/token configuration untouched.
+- The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false, showLogout: false }`
+  before loading the external theme, hiding the account-menu Adminer donation note,
+  the database-creation `+` action, and the Adminer logout action in official r3panel
+  usage while keeping the theme generic and its branding/token configuration untouched.
 - Adminer and Dufs are resolved from their latest GitHub Releases at install and
   update time and verified against the release asset SHA-256 digests; the pinned
   upstream Adminer 6.3.2 / Dufs 0.47.0 versions were removed so security updates
