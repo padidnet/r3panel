@@ -7,10 +7,10 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Changed
 
-- The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false }`
-  before loading the external theme, hiding the account-menu Adminer donation note
-  in official r3panel usage while keeping the theme generic and its branding/token
-  configuration untouched.
+- The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false }`
+  before loading the external theme, hiding the account-menu Adminer donation note and
+  the database-creation `+` action in official r3panel usage while keeping the theme
+  generic and its branding/token configuration untouched.
 
 ## v0.9.31 — 2026-12-25
 

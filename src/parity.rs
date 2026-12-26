@@ -1290,8 +1290,10 @@ fn adminer_theme_is_self_hosted_and_wired() {
         );
     }
     assert!(
-        wrapper.contains("window.AdminerThemeConfig = { showDonationNote: false }"),
-        "r3panel Adminer wrapper must opt out of the generic theme donation note"
+        wrapper.contains(
+            "window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false }"
+        ),
+        "r3panel Adminer wrapper must opt out of generic theme donation and database-creation actions"
     );
     for forbidden in [
         "r3panel_adminer_theme_config",
