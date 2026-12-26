@@ -230,6 +230,93 @@ fn login_sessions_and_csrf() {
 }
 
 #[test]
+fn multi_account_sessions_use_separate_cookies_and_selector() {
+    let mut fixture = fixture("multi-session");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (admin_cookie, _) = login(app, "admin", "correct horse battery");
+
+    let alice_body = json!({
+        "username": "alice",
+        "password": "correct horse battery"
+    })
+    .to_string();
+    let mut alice_login = request("POST", "/v1/auth/login", Some(&alice_body));
+    alice_login
+        .headers
+        .push(("cookie".to_string(), admin_cookie.clone()));
+    let alice_response = app.handle(alice_login);
+    assert_eq!(alice_response.status, 200, "{}", alice_response.body);
+    let alice_value: Value = serde_json::from_str(&alice_response.body).unwrap();
+    let alice_csrf = alice_value["csrf"].as_str().unwrap().to_string();
+    let alice_cookie = alice_response
+        .set_cookie
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(alice_cookie.starts_with("__Host-r3panel-a-alice="));
+    let jar = format!("{admin_cookie}; {alice_cookie}");
+
+    let mut me_alice = authed("GET", "/v1/auth/me", &jar, "", None);
+    me_alice
+        .headers
+        .push(("x-r3panel-account".to_string(), "alice".to_string()));
+    let response = app.handle(me_alice);
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(value(&response)["user"]["username"], json!("alice"));
+
+    let mut me_admin = authed("GET", "/v1/auth/me", &jar, "", None);
+    me_admin
+        .headers
+        .push(("x-r3panel-account".to_string(), "admin".to_string()));
+    let response = app.handle(me_admin);
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(value(&response)["user"]["role"], json!("root"));
+
+    let mut unknown = authed("GET", "/v1/auth/me", &admin_cookie, "", None);
+    unknown
+        .headers
+        .push(("x-r3panel-account".to_string(), "nobody".to_string()));
+    assert_eq!(app.handle(unknown).status, 401);
+
+    // Browser Adminer/Files navigation sends no selector header; auth_request
+    // chooses the saved session matching the tenant in X-Original-URI.
+    let mut files = request("GET", "/v1/files/authorize", None);
+    files.headers.push(("cookie".to_string(), jar.clone()));
+    files
+        .headers
+        .push(("x-original-uri".to_string(), "/files/alice/".to_string()));
+    files
+        .headers
+        .push(("x-original-method".to_string(), "GET".to_string()));
+    assert_eq!(app.handle(files).status, 204);
+
+    let mut logout = authed("POST", "/v1/auth/logout", &jar, &alice_csrf, None);
+    logout
+        .headers
+        .push(("x-r3panel-account".to_string(), "alice".to_string()));
+    let response = app.handle(logout);
+    assert_eq!(response.status, 200, "{}", response.body);
+    let expired = response.set_cookie.unwrap();
+    assert!(expired.starts_with("__Host-r3panel-a-alice=;"));
+    assert!(expired.contains("Max-Age=0"));
+
+    let mut alice_me = authed("GET", "/v1/auth/me", &jar, "", None);
+    alice_me
+        .headers
+        .push(("x-r3panel-account".to_string(), "alice".to_string()));
+    assert_eq!(app.handle(alice_me).status, 401);
+    let mut admin_me = authed("GET", "/v1/auth/me", &jar, "", None);
+    admin_me
+        .headers
+        .push(("x-r3panel-account".to_string(), "admin".to_string()));
+    assert_eq!(app.handle(admin_me).status, 200);
+}
+
+#[test]
 #[allow(clippy::cognitive_complexity)]
 fn user_provisioning_is_root_only_idempotent_and_self_scoped() {
     let mut fixture = fixture("users");

@@ -56,12 +56,27 @@ enum RouteAccess {
     Scope(tokens::Scope),
 }
 
+/// Which saved-account session cookie the current browser request selected.
+enum AccountSelection {
+    Absent,
+    Invalid,
+    Name(String),
+}
+
+/// Result of probing the browser's multi-account session cookie jar.
+enum CookieCandidates {
+    None,
+    Authorized(User),
+    Unauthorized(User),
+}
+
 /// An authenticated request.
 struct Auth {
     user: User,
     csrf: Vec<u8>,
     token_hash: Vec<u8>,
     api_token: Option<store::ApiToken>,
+    session_cookie: Option<String>,
 }
 
 /// API failure with a client-safe shape.
@@ -286,6 +301,10 @@ impl App {
             PasswordOutcome::Valid(user) => *user,
         };
 
+        let existing_primary = match cookie(request, auth::SESSION_COOKIE) {
+            Some(existing) => self.session_user_if_valid(existing)?,
+            None => None,
+        };
         let token = auth::new_token().map_err(ApiError::internal)?;
         let csrf = auth::new_csrf().map_err(ApiError::internal)?;
         let token_hash = auth::token_hash(&token);
@@ -302,11 +321,16 @@ impl App {
         self.store
             .audit(Some(user.id), None, "login", "", now)
             .map_err(ApiError::internal)?;
+        let cookie = if existing_primary.is_some() {
+            account_session_cookie(&user.username, &token)
+        } else {
+            session_cookie(&token)
+        };
         Ok(Response::json(
             200,
             json!({ "user": present::user(&user), "csrf": auth::hex(&csrf) }),
         )
-        .cookie(session_cookie(&token)))
+        .cookie(cookie))
     }
 
     fn attempt_password(
@@ -359,12 +383,23 @@ impl App {
 
     /// Authenticate an `auth_request` call with a session cookie, scoped API
     /// token (Bearer or Basic password) or HTTP Basic panel password.
-    fn authorize_request_user(&mut self, request: &Request) -> Result<User, ApiError> {
+    ///
+    /// For browser navigations to `/adminer/<username>/` or `/files/<username>/`
+    /// there is no per-tab selector header, so prefer a saved session cookie for
+    /// that tenant, then the legacy primary session, then any other account
+    /// cookie that is authorized to act on the tenant (for example a root
+    /// account managing a user's files).
+    fn authorize_request_user(
+        &mut self,
+        request: &Request,
+        preferred_username: Option<&str>,
+    ) -> Result<User, ApiError> {
+        let mut fallback_cookie_user: Option<User> = None;
         if request.header("cookie").is_some() {
-            match self.authenticate(request) {
-                Ok(auth) => return Ok(auth.user),
-                Err(error) if error.status == 401 => {}
-                Err(error) => return Err(error),
+            match self.cookie_candidate_auth(request, preferred_username)? {
+                CookieCandidates::Authorized(user) => return Ok(user),
+                CookieCandidates::Unauthorized(user) => fallback_cookie_user = Some(user),
+                CookieCandidates::None => {}
             }
         }
         if let Some(raw) = request_bearer_token(request) {
@@ -375,6 +410,9 @@ impl App {
             };
         }
         let Some(header) = request.header("authorization") else {
+            if let Some(user) = fallback_cookie_user {
+                return Ok(user);
+            }
             return Err(ApiError::unauthenticated_basic());
         };
         let ip = client_ip(request);
@@ -429,7 +467,11 @@ impl App {
         self.store
             .audit(Some(auth.user.id), None, "logout", "", now)
             .map_err(ApiError::internal)?;
-        Ok(Response::json(200, json!({ "ok": true })).cookie(expired_cookie()))
+        let cookie_name = auth
+            .session_cookie
+            .as_deref()
+            .unwrap_or(auth::SESSION_COOKIE);
+        Ok(Response::json(200, json!({ "ok": true })).cookie(expired_cookie(cookie_name)))
     }
 
     fn me(&mut self, request: &Request) -> Result<Response, ApiError> {
@@ -458,7 +500,40 @@ impl App {
                 }
             }
         }
-        let token = cookie(request, auth::SESSION_COOKIE).ok_or_else(ApiError::unauthenticated)?;
+        match account_selection(request) {
+            AccountSelection::Invalid => Err(ApiError::unauthenticated()),
+            AccountSelection::Absent => {
+                let token =
+                    cookie(request, auth::SESSION_COOKIE).ok_or_else(ApiError::unauthenticated)?;
+                self.authenticate_session(auth::SESSION_COOKIE, token, None)
+            }
+            AccountSelection::Name(username) => {
+                let mut candidates: Vec<(String, String)> = Vec::new();
+                let account_cookie = account_cookie_name(&username);
+                if let Some(token) = cookie(request, &account_cookie) {
+                    candidates.push((account_cookie, token.to_string()));
+                }
+                if let Some(token) = cookie(request, auth::SESSION_COOKIE) {
+                    candidates.push((auth::SESSION_COOKIE.to_string(), token.to_string()));
+                }
+                for (cookie_name, token) in candidates {
+                    match self.authenticate_session(&cookie_name, &token, Some(&username)) {
+                        Ok(auth) => return Ok(auth),
+                        Err(error) if error.status == 401 => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(ApiError::unauthenticated())
+            }
+        }
+    }
+
+    fn authenticate_session(
+        &mut self,
+        cookie_name: &str,
+        token: &str,
+        expected_username: Option<&str>,
+    ) -> Result<Auth, ApiError> {
         if token.is_empty() || token.len() > 128 {
             return Err(ApiError::unauthenticated());
         }
@@ -476,6 +551,9 @@ impl App {
             let _ = self.store.delete_session(&token_hash);
             return Err(ApiError::unauthenticated());
         }
+        if expected_username.is_some_and(|expected| session.user.username != expected) {
+            return Err(ApiError::unauthenticated());
+        }
         let expires = (now + auth::IDLE_SECONDS).min(session.absolute_expires_at);
         self.store
             .touch_session(&token_hash, expires)
@@ -485,6 +563,78 @@ impl App {
             csrf: session.csrf,
             token_hash,
             api_token: None,
+            session_cookie: Some(cookie_name.to_string()),
+        })
+    }
+
+    fn session_user_if_valid(&self, token: &str) -> Result<Option<User>, ApiError> {
+        if token.is_empty() || token.len() > 128 {
+            return Ok(None);
+        }
+        let token_hash = auth::token_hash(token);
+        let Some(session) = self
+            .store
+            .session(&token_hash)
+            .map_err(ApiError::internal)?
+        else {
+            return Ok(None);
+        };
+        let now = now();
+        if session.user.disabled || session.expires_at <= now || session.absolute_expires_at <= now
+        {
+            return Ok(None);
+        }
+        Ok(Some(session.user))
+    }
+
+    fn cookie_candidate_auth(
+        &mut self,
+        request: &Request,
+        preferred_username: Option<&str>,
+    ) -> Result<CookieCandidates, ApiError> {
+        let pairs = cookies(request);
+        let mut ordered: Vec<(String, String)> = Vec::new();
+        if let Some(username) = preferred_username {
+            let account_cookie = account_cookie_name(username);
+            if let Some((_, token)) = pairs.iter().find(|(name, _)| *name == account_cookie) {
+                ordered.push((account_cookie, (*token).to_string()));
+            }
+        }
+        if let Some(token) = cookie(request, auth::SESSION_COOKIE) {
+            ordered.push((auth::SESSION_COOKIE.to_string(), token.to_string()));
+        }
+        for (name, token) in &pairs {
+            if name.starts_with(ACCOUNT_COOKIE_PREFIX)
+                && !ordered.iter().any(|(seen, _)| seen == name)
+            {
+                ordered.push(((*name).to_string(), (*token).to_string()));
+            }
+        }
+        let mut unauthorized: Option<User> = None;
+        for (cookie_name, token) in ordered {
+            match self.authenticate_session(&cookie_name, &token, None) {
+                Ok(auth) => {
+                    let authorized = match preferred_username {
+                        None => true,
+                        Some(username) => {
+                            auth.user.role == "root"
+                                || auth.user.username.eq_ignore_ascii_case(username)
+                        }
+                    };
+                    if authorized {
+                        return Ok(CookieCandidates::Authorized(auth.user));
+                    }
+                    if unauthorized.is_none() {
+                        unauthorized = Some(auth.user);
+                    }
+                }
+                Err(error) if error.status == 401 => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(match unauthorized {
+            Some(user) => CookieCandidates::Unauthorized(user),
+            None => CookieCandidates::None,
         })
     }
 
@@ -551,6 +701,7 @@ impl App {
             csrf: Vec::new(),
             token_hash: Vec::new(),
             api_token: Some(token),
+            session_cookie: None,
         })
     }
 
@@ -673,25 +824,57 @@ fn login_key(username: &str) -> Result<String, ApiError> {
     Ok(key)
 }
 
-fn session_cookie(token: &str) -> String {
-    format!(
-        "{}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={COOKIE_MAX_AGE}",
-        auth::SESSION_COOKIE
-    )
+const ACCOUNT_COOKIE_PREFIX: &str = "__Host-r3panel-a-";
+
+fn account_cookie_name(username: &str) -> String {
+    format!("{ACCOUNT_COOKIE_PREFIX}{username}")
 }
 
-fn expired_cookie() -> String {
-    format!(
-        "{}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0",
-        auth::SESSION_COOKIE
-    )
+fn account_selection(request: &Request) -> AccountSelection {
+    let Some(raw) = request.header("x-r3panel-account") else {
+        return AccountSelection::Absent;
+    };
+    match auth::validate_username(raw) {
+        Ok(username) => AccountSelection::Name(username),
+        Err(_) => AccountSelection::Invalid,
+    }
+}
+
+fn session_cookie_named(name: &str, token: &str) -> String {
+    format!("{name}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={COOKIE_MAX_AGE}")
+}
+
+fn session_cookie(token: &str) -> String {
+    session_cookie_named(auth::SESSION_COOKIE, token)
+}
+
+fn account_session_cookie(username: &str, token: &str) -> String {
+    session_cookie_named(&account_cookie_name(username), token)
+}
+
+fn expired_cookie(name: &str) -> String {
+    format!("{name}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0")
+}
+
+fn cookies(request: &Request) -> Vec<(&str, &str)> {
+    request
+        .header("cookie")
+        .map(|header| {
+            header
+                .split(';')
+                .filter_map(|part| {
+                    let (key, value) = part.trim().split_once('=')?;
+                    Some((key.trim(), value.trim()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn cookie<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
-    request.header("cookie")?.split(';').find_map(|part| {
-        let (key, value) = part.trim().split_once('=')?;
-        (key == name).then_some(value)
-    })
+    cookies(request)
+        .into_iter()
+        .find_map(|(key, value)| (key == name).then_some(value))
 }
 
 fn client_ip(request: &Request) -> String {

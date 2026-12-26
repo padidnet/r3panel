@@ -22,16 +22,25 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 function Root(props: ParentProps) {
+  const location = useLocation();
+  const addingAccount = () => location.pathname === "/add-account";
   onMount(() => {
     void bootstrap();
   });
   return (
     <Show when={ready()} fallback={<div class="boot-screen">Loading r3panel…</div>}>
-      <Show when={session()} fallback={<LoginPage />}>
+      <Show
+        when={!addingAccount() && session()}
+        fallback={<LoginPage addAccount={addingAccount()} />}
+      >
         {props.children}
       </Show>
     </Show>
   );
+}
+
+function AddAccountRoute() {
+  return null;
 }
 
 function HomeRedirect() {
@@ -78,6 +87,7 @@ export function App() {
   return (
     <Router root={Root}>
       <Route path="/" component={HomeRedirect} />
+      <Route path="/add-account" component={AddAccountRoute} />
       <Route path="/root/:username" component={RootRoleLayout}>
         <Route path="/" component={RoleLanding} />
         <Route path="/dashboard" component={DashboardPage} />

@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use super::routes::{self, AuthKind, Handler, Route, Schema};
 
 const COMPONENTS: &str = include_str!("openapi_components.json");
-const DESCRIPTION: &str = "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie; session mutations also require the per-session `X-CSRF-Token`. Scoped API tokens (`r3t_...`) authenticate JSON requests with `Authorization: Bearer <token>` (no CSRF) and authorize `/files/` and Adminer only through `/v1/files/authorize` / `/v1/adminer/authorize`; file/WebDAV clients may send HTTP Basic `username:<token>`. Login failures are throttled per username and source address.";
+const DESCRIPTION: &str = "JSON control API over the unix socket `/run/r3panel/api.sock`. nginx terminates HTTPS and proxies `/v1/`. Authenticate with the `__Host-r3panel` cookie or a per-account `__Host-r3panel-a-<username>` cookie selected by the `X-R3Panel-Account` header for multi-account browser tabs; session mutations also require the per-session `X-CSRF-Token`. Scoped API tokens (`r3t_...`) authenticate JSON requests with `Authorization: Bearer <token>` (no CSRF) and authorize `/files/` and Adminer only through `/v1/files/authorize` / `/v1/adminer/authorize`; file/WebDAV clients may send HTTP Basic `username:<token>`. Login failures are throttled per username and source address.";
 
 /// Cached generated OpenAPI 3.0 JSON document (pretty-printed, trailing newline).
 pub(crate) fn document() -> &'static str {

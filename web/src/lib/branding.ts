@@ -9,13 +9,13 @@ const DEFAULT_LOGO_SVG =
   '<polygon fill="#617270" points="125.6,467.2 0,251.2 219.2,180.8 376.8,35.2 502.4,251.2 350.4,427.2"/>' +
   "</svg>";
 
-// The user-role mark keeps the operator silhouette but mirrors the inner
-// facet and uses the Adminer blue-slate palette, like a sibling WHM/cPanel
-// mark, so the hosting view is visually distinct from root administration.
+// The user-role mark is a database stack in the Adminer blue-slate palette,
+// clearly distinct from the operator hexagon like a sibling WHM/cPanel mark.
 const USER_LOGO_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 502.4 502.4">' +
-  '<polygon fill="#7DA4C2" points="125.6,467.2 0,251.2 125.6,35.2 376.8,35.2 502.4,251.2 376.8,467.2"/>' +
-  '<polygon fill="#4F7898" points="376.8,467.2 502.4,251.2 283.2,180.8 125.6,35.2 0,251.2 152,427.2"/>' +
+  '<ellipse cx="251.2" cy="145" rx="176" ry="74" fill="#7DA4C2"/>' +
+  '<path d="M75.2 145v100c0 40.9 78.8 74 176 74s176-33.1 176-74V145c0 40.9-78.8 74-176 74s-176-33.1-176-74z" fill="#4F7898"/>' +
+  '<path d="M75.2 245v100c0 40.9 78.8 74 176 74s176-33.1 176-74V245c0 40.9-78.8 74-176 74s-176-33.1-176-74z" fill="#7DA4C2"/>' +
   "</svg>";
 
 export const DEFAULT_BRAND_LOGO = `data:image/svg+xml,${encodeURIComponent(DEFAULT_LOGO_SVG)}`;
@@ -51,6 +51,8 @@ export function applyRoleBranding(role: PanelRole | null): void {
     "href",
     role === "user" && usesDefaultLogo ? USER_FAVICON_PATH : ROOT_FAVICON_PATH,
   );
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = role === "root" ? "#617270" : "#3f6b8a";
 }
 
 export async function loadBranding(): Promise<void> {

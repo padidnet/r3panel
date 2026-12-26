@@ -138,9 +138,13 @@ grep -qi '^x-content-type-options: nosniff' /tmp/ui-asset.headers
 UI_CSS="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.css' /tmp/ui.html | head -1)"
 test -n "$UI_CSS"
 curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_CSS" -o /tmp/ui.css
-grep -Fq 'data-role=user' /tmp/ui.css
+grep -Fq 'data-role=root' /tmp/ui.css
+grep -Fq '#f1f4f3' /tmp/ui.css
 grep -Fq '#3f6b8a' /tmp/ui.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" https://127.0.0.1:8443/user-favicon.svg)" = "200"
+curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_ASSET" -o /tmp/ui.js
+grep -Fq 'X-R3Panel-Account' /tmp/ui.js
+grep -Fq '/add-account' /tmp/ui.js
 curl -sS -D /tmp/ui-deep.headers -o /dev/null -H "Host: $PANEL_HOST" https://127.0.0.1:8443/users/30000
 grep -qi '^content-type: text/html' /tmp/ui-deep.headers
 grep -qi '^cache-control: no-store' /tmp/ui-deep.headers

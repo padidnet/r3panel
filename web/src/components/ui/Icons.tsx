@@ -178,3 +178,63 @@ export function TokenIcon(props: IconProps) {
     </StrokeIcon>
   );
 }
+
+
+export function MonitorIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <rect x="1.8" y="2.5" width="12.4" height="8.8" rx="1.5" />
+      <path d="M5.5 14h5M8 11.3V14" />
+    </StrokeIcon>
+  );
+}
+
+export function SunIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <circle cx="8" cy="8" r="2.8" />
+      <path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1" />
+    </StrokeIcon>
+  );
+}
+
+export function MoonIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <path d="M13.2 9.9A5.6 5.6 0 0 1 6.1 2.8a5.7 5.7 0 1 0 7.1 7.1z" />
+    </StrokeIcon>
+  );
+}
+
+export function LogoutIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <path d="M6 2.5H3.2v11H6M9 5l3 3-3 3M12 8H6" />
+    </StrokeIcon>
+  );
+}
+
+export function LoginIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <path d="M10 2.5h2.8v11H10M3 8h6M6 5l3 3-3 3" />
+    </StrokeIcon>
+  );
+}
+
+export function UserPlusIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <circle cx="6.2" cy="5" r="2.5" />
+      <path d="M1.5 13.5c0-2.4 2.1-3.8 4.7-3.8 1 0 1.9.2 2.7.5M12.2 9.2v4.2M10.1 11.3h4.2" />
+    </StrokeIcon>
+  );
+}
+
+export function CheckIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <path d="m3 8.2 3.1 3.1L13 4.3" />
+    </StrokeIcon>
+  );
+}

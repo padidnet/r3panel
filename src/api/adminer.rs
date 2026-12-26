@@ -21,7 +21,7 @@ impl App {
             .header("x-original-uri")
             .ok_or_else(|| ApiError::bad("missing original URI"))?;
         let username = route_user(original, prefix)?;
-        let user = self.authorize_request_user(request)?;
+        let user = self.authorize_request_user(request, Some(&username))?;
         let target = self
             .store
             .user_by_login(&username)

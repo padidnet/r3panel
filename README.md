@@ -191,9 +191,12 @@ overflowing navigation into `… More`, separates role/username-scoped views
 (`/root/<username>/...` administration and `/user/<username>/...` hosting
 account pages) with clickable Root/User entries in the root user capsule menu,
 keeps account/password/logout in the user capsule menu, and switches to bottom
-navigation on mobile. Root administration keeps the operator palette and mark;
-the user view mirrors the Adminer palette with a blue sibling logo/favicon
-variant unless a custom `brand_logo` is configured. Node/npm are
+navigation on mobile. The default shell and user view use the Adminer blue-slate
+palette; root administration loads the green-slate operator palette and hexagon
+mark only for `/root/...`, while the user view uses a distinct blue
+database-stack logo/favicon unless a custom `brand_logo` is configured. The
+dropdown includes a multi-account switcher with Root/User cards for root
+accounts, Add account, and SVG icons on theme/logout/menu actions. Node/npm are
 build-time tools only: the host runs no Node process and no WebUI backend.
 Release packages bundle the built assets, and `scripts/install.sh --web-dir
 DIR` supports local builds. WebUI actions are checked against

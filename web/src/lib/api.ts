@@ -13,10 +13,15 @@ export class ApiError extends Error {
 type ErrorBody = { error?: unknown; code?: unknown };
 
 let csrfToken = "";
+let activeAccount = "";
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setCsrfToken(value: string): void {
   csrfToken = value;
+}
+
+export function setActiveAccount(username: string): void {
+  activeAccount = username.trim().toLowerCase();
 }
 
 export function onUnauthorized(handler: () => void): void {
@@ -43,6 +48,9 @@ async function request<T>(
   }
   if (options.idempotencyKey) {
     headers["Idempotency-Key"] = options.idempotencyKey;
+  }
+  if (activeAccount) {
+    headers["X-R3Panel-Account"] = activeAccount;
   }
 
   let response: Response;

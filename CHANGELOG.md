@@ -7,11 +7,20 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Changed
 
-- The WebUI appearance is now role-specific: `/root/...` keeps the existing
-  operator palette and logo/favicon, while `/user/...` uses the Adminer
-  blue-slate light/dark palette and a mirrored blue logo/favicon variant.
-  Root-configured `brand_logo` still overrides both default marks, and the
-  System/Light/Dark preference applies to both role palettes.
+- The WebUI palette now defaults to the Adminer blue-slate user palette for
+  login/loading and `/user/...`, avoiding a recolor splash when opening a user
+  dashboard. `/root/...` keeps the existing green-slate operator palette,
+  loaded only for root views. The user mark/favicon is now a distinct blue
+  database-stack icon while root keeps the hexagon mark; root-configured
+  `brand_logo` still overrides both default marks.
+- Added multi-account browser sessions and an account switcher in the user menu:
+  logins are stored under per-account HttpOnly cookies, account cards open in
+  new tabs, root accounts appear as separate Root and User cards with distinct
+  avatar borders/badges, and Add account opens `/add-account` in a new tab.
+  Selected sessions are addressed by `X-R3Panel-Account`; Adminer/Files
+  auth_request selects the matching account from the cookie jar.
+- Added SVG icons to the WebUI account menu theme options, logout, language,
+  account settings, change-password and add-account actions.
 - The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false, showLogout: false }`
   before loading the external theme, hiding the account-menu Adminer donation note,
   the database-creation `+` action, and the Adminer logout action in official r3panel

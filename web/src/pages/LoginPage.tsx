@@ -1,13 +1,17 @@
+import { useNavigate } from "@solidjs/router";
 import { createSignal } from "solid-js";
 import { Button } from "../components/ui/Button";
 import { ErrorBanner } from "../components/ui/Feedback";
 import { Field, TextInput } from "../components/ui/Inputs";
+import { LoginIcon, UserPlusIcon } from "../components/ui/Icons";
 import { Logo } from "../components/Logo";
 import { apiErrorMessage } from "../lib/api";
 import { branding } from "../lib/branding";
-import { login } from "../lib/session";
+import { roleBase } from "../lib/role";
+import { currentUser, login } from "../lib/session";
 
-export function LoginPage() {
+export function LoginPage(props: { addAccount?: boolean }) {
+  const navigate = useNavigate();
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -23,6 +27,12 @@ export function LoginPage() {
     setError("");
     try {
       await login(username().trim(), password());
+      const account = currentUser();
+      if (account) {
+        const targetRole = account.role === "root" ? "root" : "user";
+        const suffix = targetRole === "root" ? "/dashboard" : "/account";
+        navigate(`${roleBase(targetRole, account.username)}${suffix}`, { replace: true });
+      }
     } catch (failure) {
       setError(apiErrorMessage(failure));
     } finally {
@@ -38,8 +48,12 @@ export function LoginPage() {
             <Logo class="login-logo" />
           </span>
           <div>
-            <h1>{branding().title}</h1>
-            <p>{branding().description || "Sign in to manage your hosting account."}</p>
+            <h1>{props.addAccount ? "Add account" : branding().title}</h1>
+            <p>
+              {props.addAccount
+                ? "Sign in to keep another account in this browser."
+                : branding().description || "Sign in to manage your hosting account."}
+            </p>
           </div>
         </div>
         <Field label="Username" required>
@@ -63,11 +77,17 @@ export function LoginPage() {
           />
         </Field>
         {error() && <ErrorBanner message={error()} />}
-        <Button type="submit" variant="primary" loading={busy()}>
-          Sign in
+        <Button
+          type="submit"
+          variant="primary"
+          loading={busy()}
+          icon={props.addAccount ? <UserPlusIcon /> : <LoginIcon />}
+        >
+          {props.addAccount ? "Add account" : "Sign in"}
         </Button>
         <p class="login-note">
-          The panel is served over HTTPS and uses a secure, HttpOnly session cookie.
+          The panel is served over HTTPS and uses secure, HttpOnly session cookies. Saved
+          accounts stay signed in on this browser and open in their own tabs.
         </p>
       </form>
     </div>

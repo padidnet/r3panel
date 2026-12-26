@@ -51,8 +51,14 @@ The panel has **no TCP listener** and no outbound network:
 `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` in its unit. The
 operator API listens on `/run/r3panel/api.sock`, mode `0660`
 (`r3panel:r3panel-web`); nginx proxies `/v1/` from a dedicated TLS host. The
-session cookie is `__Host-r3panel` with `Secure`, `HttpOnly` and
-`SameSite=Strict`, so plain-HTTP deployments cannot authenticate.
+primary session cookie is `__Host-r3panel`, with per-account multi-session
+cookies `__Host-r3panel-a-<username>` when more than one account is saved in a
+browser jar; all are `Secure`, `HttpOnly` and `SameSite=Strict`, so plain-HTTP
+deployments cannot authenticate and page scripts cannot read tokens. The
+non-secret `X-R3Panel-Account` header only selects which account cookie a panel
+tab uses (a header naming no matching cookie fails closed); Adminer/Files
+`auth_request` instead matches the tenant path against the cookie jar and only
+accepts a matching user or root session.
 
 TLS is outside the core. If the operator enables it, certificates and the `:443`
 include are operator-owned files; the panel neither reads nor writes them. The

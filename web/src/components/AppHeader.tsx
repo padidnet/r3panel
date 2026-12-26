@@ -10,15 +10,26 @@ import {
   onMount,
   type JSX,
 } from "solid-js";
+import { savedAccounts, type SavedAccount } from "../lib/accounts";
 import { api } from "../lib/api";
 import { branding } from "../lib/branding";
 import { currentUser, logout, refreshMe } from "../lib/session";
-import { roleBase, useRole } from "../lib/role";
+import { roleBase, useRole, type PanelRole } from "../lib/role";
 import { setTheme, theme, type ThemePreference } from "../lib/theme";
 import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
 import { Badge } from "./ui/Feedback";
 import { FormModal, type FieldSpec } from "./ui/FormModal";
+import {
+  AccountIcon,
+  ExternalLinkIcon,
+  KeyIcon,
+  LogoutIcon,
+  MonitorIcon,
+  MoonIcon,
+  SunIcon,
+  UserPlusIcon,
+} from "./ui/Icons";
 import { toast } from "./ui/Toast";
 
 export interface NavItem {
@@ -42,6 +53,46 @@ const themeOptions: { value: ThemePreference; label: string }[] = [
 function isNavActive(item: NavItem, pathname: string): boolean {
   if (item.end) return pathname === item.href;
   return pathname === item.href || pathname.startsWith(`${item.href}/`);
+}
+
+function AccountSwitchCard(props: {
+  account: SavedAccount;
+  role: PanelRole;
+  currentRole: PanelRole;
+  currentUsername: string;
+}) {
+  const href = () =>
+    props.role === "root"
+      ? `${roleBase("root", props.account.username)}/dashboard`
+      : `${roleBase("user", props.account.username)}/account`;
+  const active = () =>
+    props.currentRole === props.role && props.currentUsername === props.account.username;
+  const roleLabel = () => (props.role === "root" ? "Root" : "User");
+  const displayName = () => props.account.display_name || props.account.username;
+  return (
+    <a
+      class={`account-switch-card account-switch-card-${props.role}${active() ? " active" : ""}`}
+      href={href()}
+      target="_blank"
+      rel="noopener"
+      title={`Open ${displayName()} (${roleLabel()}) in a new tab`}
+      role="menuitem"
+    >
+      <span class={`account-switch-avatar account-switch-avatar-${props.role}`}>
+        <Avatar email={props.account.email} name={displayName()} />
+      </span>
+      <span class="account-switch-copy">
+        <strong>{displayName()}</strong>
+        <span>@{props.account.username}</span>
+      </span>
+      <span class="account-switch-side">
+        <span class={`account-role-badge account-role-badge-${props.role}`}>
+          {roleLabel()}
+        </span>
+        <ExternalLinkIcon class="account-switch-open" />
+      </span>
+    </a>
+  );
 }
 
 function UserMenu(props: {
@@ -111,7 +162,9 @@ function UserMenu(props: {
         <Show when={props.open}>
           <div class="header-menu user-menu-panel" role="menu" aria-label="Account menu">
             <div class="user-menu-details">
-              <Avatar email={user()?.email} name={displayName()} size="lg" />
+              <span class={`account-switch-avatar account-switch-avatar-${role.role()}`}>
+                <Avatar email={user()?.email} name={displayName()} size="lg" />
+              </span>
               <div class="user-menu-details-copy">
                 <strong>{displayName()}</strong>
                 <span class="user-menu-details-username">@{username()}</span>
@@ -129,49 +182,65 @@ function UserMenu(props: {
               </div>
             </div>
             <div class="user-menu-divider" aria-hidden="true" />
-            <Show when={user()?.role === "root"}>
-              <div class="user-menu-roles" role="group" aria-label="View role">
-                <span class="user-menu-role-label">View as</span>
-                <A
-                  href={`${roleBase("root", username())}/dashboard`}
-                  class="menu-item role-option"
-                  activeClass="menu-item-active"
-                  role="menuitem"
-                  onClick={props.onClose}
-                >
-                  <span class="role-option-copy">
-                    <strong>Root</strong>
-                    <span class="role-option-hint">Panel administration</span>
-                  </span>
-                  <Show when={role.role() === "root"}>
-                    <span class="role-option-check">Active</span>
+            <div class="user-menu-accounts" role="group" aria-label="Saved accounts">
+              <span class="user-menu-role-label">Accounts</span>
+              <For each={savedAccounts()}>
+                {(account) => (
+                  <Show
+                    when={account.role === "root"}
+                    fallback={
+                      <AccountSwitchCard
+                        account={account}
+                        role="user"
+                        currentRole={role.role()}
+                        currentUsername={username()}
+                      />
+                    }
+                  >
+                    <AccountSwitchCard
+                      account={account}
+                      role="root"
+                      currentRole={role.role()}
+                      currentUsername={username()}
+                    />
+                    <AccountSwitchCard
+                      account={account}
+                      role="user"
+                      currentRole={role.role()}
+                      currentUsername={username()}
+                    />
                   </Show>
-                </A>
-                <A
-                  href={`${roleBase("user", username())}/account`}
-                  class="menu-item role-option"
-                  activeClass="menu-item-active"
-                  role="menuitem"
-                  onClick={props.onClose}
-                >
-                  <span class="role-option-copy">
-                    <strong>User</strong>
-                    <span class="role-option-hint">Hosting account</span>
-                  </span>
-                  <Show when={role.role() === "user"}>
-                    <span class="role-option-check">Active</span>
-                  </Show>
-                </A>
-              </div>
-              <div class="user-menu-divider" aria-hidden="true" />
-            </Show>
+                )}
+              </For>
+              <a
+                class="menu-item account-add-item"
+                href="/add-account"
+                target="_blank"
+                rel="noopener"
+                role="menuitem"
+                onClick={props.onClose}
+              >
+                <span class="menu-item-label">
+                  <UserPlusIcon />
+                  Add account
+                </span>
+                <ExternalLinkIcon class="menu-item-trailing" />
+              </a>
+            </div>
+            <div class="user-menu-divider" aria-hidden="true" />
             <Show when={role.role() === "user"}>
               <A href={role.href("/account")} class="menu-item" role="menuitem" onClick={props.onClose}>
-                Account settings
+                <span class="menu-item-label">
+                  <AccountIcon />
+                  Account settings
+                </span>
               </A>
             </Show>
             <button type="button" class="menu-item" role="menuitem" onClick={openPassword}>
-              Change password
+              <span class="menu-item-label">
+                <KeyIcon />
+                Change password
+              </span>
             </button>
             <div class="user-menu-divider" aria-hidden="true" />
             <div class="user-menu-theme">
@@ -185,7 +254,14 @@ function UserMenu(props: {
                       aria-pressed={theme() === option.value}
                       onClick={() => setTheme(option.value)}
                     >
-                      {option.label}
+                      {option.value === "system" ? (
+                        <MonitorIcon class="theme-option-icon" />
+                      ) : option.value === "light" ? (
+                        <SunIcon class="theme-option-icon" />
+                      ) : (
+                        <MoonIcon class="theme-option-icon" />
+                      )}
+                      <span>{option.label}</span>
                     </button>
                   )}
                 </For>
@@ -198,7 +274,10 @@ function UserMenu(props: {
               role="menuitem"
               onClick={() => void signOut()}
             >
-              Log out
+              <span class="menu-item-label">
+                <LogoutIcon />
+                Log out
+              </span>
             </button>
           </div>
         </Show>

@@ -116,8 +116,8 @@ You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
 binary) and reload/restart the affected services. Root-configurable
 `brand_title`, `brand_description` and `brand_logo` control the WebUI header and
 login brand; `brand_logo` defaults to the embedded r3panel SVG data URI when
-empty (the operator view keeps that mark and the user view uses a mirrored blue
-sibling mark/favicon) and otherwise accepts a single URL-encoded
+empty (the operator view keeps that hexagon mark and the user view uses a
+distinct blue database-stack mark/favicon) and otherwise accepts a single URL-encoded
 `data:image/...` URI or panel-root `/...` path that overrides both role marks
 (restart `r3panel.service` after changes). Reinstalling
 or upgrading
@@ -1357,16 +1357,18 @@ user pages under
 `/user/<username>/{files,account,databases,domains,cronjobs,security}`. The
 session role remains authoritative; `RoleLayout` verifies the URL username and
 role against the session and canonicalizes mismatches, while legacy unprefixed
-routes redirect to the matching role-prefixed URL. A root account opens the user
-dropdown to click separate `Root` and `User` role entries; normal users only see
-the user role. Admin-only account controls (change role, set password, rename,
-delete, disable, assign package, edit overrides) are rendered only on the root
-administration user detail tab under `/root/<username>/users/<id>`; the
-`/user/<username>/account` and limits tabs remain self-scoped read-only profile
-and usage views even when the signed-in account has the root role. Because the
-role is part of the URL, a root account can keep the root view and its own user
-view open in separate tabs; other accounts still use separate browser profiles
-because the session cookie is per origin. Navigation items, account detail tabs
+routes redirect to the matching role-prefixed URL. The account dropdown is a
+multi-session switcher: every saved account opens its role URL in a new tab,
+a root account appears as separate `Root` and `User` cards with distinct avatar
+borders and badges, and Add account opens `/add-account` in a new tab. Admin-only
+account controls (change role, set password, rename, delete, disable, assign
+package, edit overrides) are rendered only on the root administration user
+detail tab under `/root/<username>/users/<id>`; the `/user/<username>/account`
+and limits tabs remain self-scoped read-only profile and usage views even when
+the signed-in account has the root role. Because the role is part of the URL
+and each saved account has its own HttpOnly cookie selected by the tab header,
+a root account can keep both role views open in separate tabs and multiple
+accounts can stay signed in in the same browser. Navigation items, account detail tabs
 and add/create buttons use inline self-hosted SVG icons (including `+` icons on
 add/create actions). The native
 Files page (`/user/<username>/files`, with legacy `/files` redirect) talks to
@@ -1379,11 +1381,20 @@ embedded SVG data URI logo by default), folds overflowing navigation items into
 switching in the user capsule menu, and switches to a bottom navigation bar on
 mobile widths. Appearance follows the OS `prefers-color-scheme` palette by
 default and can be pinned to System/Light/Dark from the user dropdown (stored in
-browser local storage). Root/operator routes keep the green-slate r3panel
-palette and default mark, while `/user/...` routes switch `data-role="user"` to
-the Adminer blue-slate light/dark palette and a mirrored blue logo/favicon
-variant so administrator and hosting dashboards stay visually distinct; a
-configured `brand_logo` overrides both default marks. Optional user emails are
+browser local storage). The default shell/login and `/user/...` routes use the
+Adminer blue-slate light/dark palette and a blue database-stack logo/favicon;
+`/root/...` routes switch `data-role="root"` to load the green-slate operator
+palette and hexagon mark so administrator and hosting dashboards stay visually
+distinct without a recolor splash on user pages. A configured `brand_logo`
+overrides both default marks. The account dropdown lists saved accounts in a
+multi-session switcher (root accounts appear as separate Root and User cards
+with distinct avatar borders and badges; every card opens in a new tab) plus
+Add account (`/add-account`, opens in a new tab). Login stores each account
+under its own HttpOnly `__Host-r3panel-a-<username>` cookie, while the first
+login keeps the legacy primary `__Host-r3panel` cookie; tab requests select a
+session with the non-secret `X-R3Panel-Account: <username>` header, and
+Adminer/Files `auth_request` picks the cookie matching the tenant in the URL
+(or a root cookie authorized for it). Optional user emails are
 shown for Gravatars with an initials fallback; external Gravatar requests use
 `referrerpolicy="no-referrer"` and are only made when an email is set.
 
