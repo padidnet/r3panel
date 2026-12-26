@@ -137,3 +137,143 @@
   --code-bg: #0d1211;
   --code-text: #dce7e5;
 }
+
+
+/* User-role palette mirrors the Adminer theme (padidnet/adminer-r3panel-theme).
+   Root/operator colors above intentionally stay unchanged. */
+:root[data-role="user"] {
+  color-scheme: light;
+  --logo-light: #7da4c2;
+  --logo-dark: #4f7898;
+  --bg: #dde5ec;
+  --surface: #edf2f6;
+  --surface-muted: #e2e9ef;
+  --sidebar: #27323d;
+  --sidebar-muted: #b7c4d1;
+  --text: #16202a;
+  --text-muted: #526476;
+  --border: #bccad6;
+  --border-strong: #9fb2c2;
+  --primary: #3f6b8a;
+  --primary-hover: #315875;
+  --primary-contrast: #ffffff;
+  --primary-soft: #d7e4ee;
+  --danger: #b9382c;
+  --danger-soft: #f8e6e4;
+  --danger-border: #e5aea8;
+  --danger-hover: #972d23;
+  --on-danger: #ffffff;
+  --good: #1c7448;
+  --good-soft: #e0f2e8;
+  --warn: #925512;
+  --warn-soft: #f7ecd9;
+  --info: #23677e;
+  --info-soft: #ddeef4;
+  --shadow: 0 10px 30px rgba(22, 32, 42, 0.13);
+  --login-bg: linear-gradient(145deg, #d2dde6 0%, #e9eff3 55%, #d5e0e8 100%);
+  --brand-mark-bg: #dde6ee;
+  --brand-mark-ring: rgba(63, 107, 138, 0.18);
+  --focus-ring: rgba(63, 107, 138, 0.32);
+  --input-bg: #f4f8fa;
+  --field-label: #273543;
+  --badge-bg: #d8e2ea;
+  --badge-text: #405263;
+  --notice-bg: #e0ecf4;
+  --notice-border: #b2c9da;
+  --notice-text: #214459;
+  --backdrop: rgba(15, 23, 32, 0.52);
+  --code-bg: #202d39;
+  --code-text: #e3ebf2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-role="user"]:not([data-theme="light"]) {
+    color-scheme: dark;
+    --logo-light: #86aac7;
+    --logo-dark: #597a97;
+    --bg: #151b22;
+    --surface: #1c242d;
+    --surface-muted: #232d37;
+    --sidebar: #10151b;
+    --sidebar-muted: #93a2b3;
+    --text: #e5ecf3;
+    --text-muted: #97a8b9;
+    --border: #303c48;
+    --border-strong: #435363;
+    --primary: #7399b8;
+    --primary-hover: #91b2ce;
+    --primary-contrast: #0e141a;
+    --primary-soft: #263746;
+    --danger: #e07474;
+    --danger-soft: #351f23;
+    --danger-border: #582f35;
+    --danger-hover: #ec9191;
+    --on-danger: #180a0a;
+    --good: #62c490;
+    --good-soft: #1c352a;
+    --warn: #d8a866;
+    --warn-soft: #352b1d;
+    --info: #73bfd2;
+    --info-soft: #1c3037;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --login-bg: linear-gradient(145deg, #10151b 0%, #19222b 55%, #10151b 100%);
+    --brand-mark-bg: #202b36;
+    --brand-mark-ring: rgba(115, 153, 184, 0.22);
+    --focus-ring: rgba(115, 153, 184, 0.42);
+    --input-bg: #1a222b;
+    --field-label: #c3cfdb;
+    --badge-bg: #2d3a47;
+    --badge-text: #d3dfeb;
+    --notice-bg: #192c34;
+    --notice-border: #2c4b57;
+    --notice-text: #c8e0e8;
+    --backdrop: rgba(0, 0, 0, 0.68);
+    --code-bg: #0c1116;
+    --code-text: #d6e1ea;
+  }
+}
+
+:root[data-role="user"][data-theme="dark"] {
+  color-scheme: dark;
+  --logo-light: #86aac7;
+  --logo-dark: #597a97;
+  --bg: #151b22;
+  --surface: #1c242d;
+  --surface-muted: #232d37;
+  --sidebar: #10151b;
+  --sidebar-muted: #93a2b3;
+  --text: #e5ecf3;
+  --text-muted: #97a8b9;
+  --border: #303c48;
+  --border-strong: #435363;
+  --primary: #7399b8;
+  --primary-hover: #91b2ce;
+  --primary-contrast: #0e141a;
+  --primary-soft: #263746;
+  --danger: #e07474;
+  --danger-soft: #351f23;
+  --danger-border: #582f35;
+  --danger-hover: #ec9191;
+  --on-danger: #180a0a;
+  --good: #62c490;
+  --good-soft: #1c352a;
+  --warn: #d8a866;
+  --warn-soft: #352b1d;
+  --info: #73bfd2;
+  --info-soft: #1c3037;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --login-bg: linear-gradient(145deg, #10151b 0%, #19222b 55%, #10151b 100%);
+  --brand-mark-bg: #202b36;
+  --brand-mark-ring: rgba(115, 153, 184, 0.22);
+  --focus-ring: rgba(115, 153, 184, 0.42);
+  --input-bg: #1a222b;
+  --field-label: #c3cfdb;
+  --badge-bg: #2d3a47;
+  --badge-text: #d3dfeb;
+  --notice-bg: #192c34;
+  --notice-border: #2c4b57;
+  --notice-text: #c8e0e8;
+  --backdrop: rgba(0, 0, 0, 0.68);
+  --code-bg: #0c1116;
+  --code-text: #d6e1ea;
+}

@@ -7,6 +7,11 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Changed
 
+- The WebUI appearance is now role-specific: `/root/...` keeps the existing
+  operator palette and logo/favicon, while `/user/...` uses the Adminer
+  blue-slate light/dark palette and a mirrored blue logo/favicon variant.
+  Root-configured `brand_logo` still overrides both default marks, and the
+  System/Light/Dark preference applies to both role palettes.
 - The Adminer wrapper sets `window.AdminerThemeConfig = { showDonationNote: false, showCreateDatabase: false, showLogout: false }`
   before loading the external theme, hiding the account-menu Adminer donation note,
   the database-creation `+` action, and the Adminer logout action in official r3panel

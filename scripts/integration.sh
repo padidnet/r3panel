@@ -12,6 +12,7 @@ fi
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 if [ ! -f "$REPO/web/dist/index.html" ] || \
+    [ ! -f "$REPO/web/dist/user-favicon.svg" ] || \
     [ ! -f "$REPO/scripts/adminer-wrapper.php" ]; then
     echo "integration.sh requires built WebUI assets; run: (cd web && npm ci && npm run check)" >&2
     exit 1
@@ -80,6 +81,7 @@ cmp -s "$REPO/scripts/adminer-wrapper.php" /usr/share/r3panel/index.php
 test "$(stat -c '%U:%G %a' /usr/share/r3panel/index.php)" = "root:root 644"
 test -f /usr/share/r3panel/web/index.html
 test -f /usr/share/r3panel/web/favicon.svg
+test -f /usr/share/r3panel/web/user-favicon.svg
 test -x /usr/local/sbin/r3panel-update
 test -f /etc/r3panel/release-key.pub.pem
 cmp -s "$REPO/scripts/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
@@ -133,6 +135,12 @@ test -n "$UI_ASSET"
 curl -sS -D /tmp/ui-asset.headers -o /dev/null -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_ASSET"
 grep -qi '^cache-control: public, max-age=31536000, immutable' /tmp/ui-asset.headers
 grep -qi '^x-content-type-options: nosniff' /tmp/ui-asset.headers
+UI_CSS="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.css' /tmp/ui.html | head -1)"
+test -n "$UI_CSS"
+curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_CSS" -o /tmp/ui.css
+grep -Fq 'data-role=user' /tmp/ui.css
+grep -Fq '#3f6b8a' /tmp/ui.css
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" https://127.0.0.1:8443/user-favicon.svg)" = "200"
 curl -sS -D /tmp/ui-deep.headers -o /dev/null -H "Host: $PANEL_HOST" https://127.0.0.1:8443/users/30000
 grep -qi '^content-type: text/html' /tmp/ui-deep.headers
 grep -qi '^cache-control: no-store' /tmp/ui-deep.headers

@@ -344,7 +344,7 @@ export function AppHeader(props: { items: NavItem[] }) {
           aria-label={`${brand().title} home`}
         >
           <span class="brand-mark">
-            <Logo class="brand-logo" />
+            <Logo class="brand-logo" role={role.role()} />
           </span>
           <span class="brand-copy">
             <strong class="brand-title">{brand().title}</strong>

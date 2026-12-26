@@ -191,7 +191,9 @@ overflowing navigation into `… More`, separates role/username-scoped views
 (`/root/<username>/...` administration and `/user/<username>/...` hosting
 account pages) with clickable Root/User entries in the root user capsule menu,
 keeps account/password/logout in the user capsule menu, and switches to bottom
-navigation on mobile. Node/npm are
+navigation on mobile. Root administration keeps the operator palette and mark;
+the user view mirrors the Adminer palette with a blue sibling logo/favicon
+variant unless a custom `brand_logo` is configured. Node/npm are
 build-time tools only: the host runs no Node process and no WebUI backend.
 Release packages bundle the built assets, and `scripts/install.sh --web-dir
 DIR` supports local builds. WebUI actions are checked against

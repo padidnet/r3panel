@@ -1,8 +1,18 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import { Show, createEffect, createMemo, type ParentProps } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createMemo,
+  createRenderEffect,
+  onCleanup,
+  type ParentProps,
+} from "solid-js";
+import { applyRoleBranding } from "../lib/branding";
 import { RoleContext, roleBase, type PanelRole } from "../lib/role";
 import { currentUser } from "../lib/session";
 import { AppShell } from "./AppShell";
+
+let activeRoleOwner: symbol | null = null;
 
 export function RoleLayout(props: ParentProps & { role: PanelRole }) {
   const params = useParams();
@@ -39,6 +49,17 @@ export function RoleLayout(props: ParentProps & { role: PanelRole }) {
 
   createEffect(() => {
     if (!valid()) navigate(redirectTarget(), { replace: true });
+  });
+
+  const roleOwner = Symbol("r3panel-role");
+  createRenderEffect(() => {
+    activeRoleOwner = roleOwner;
+    applyRoleBranding(props.role);
+  });
+  onCleanup(() => {
+    if (activeRoleOwner !== roleOwner) return;
+    activeRoleOwner = null;
+    applyRoleBranding(null);
   });
 
   const value = {

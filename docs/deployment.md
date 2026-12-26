@@ -116,8 +116,10 @@ You can edit `/etc/r3panel/r3panel.conf` after installation (for example to set
 binary) and reload/restart the affected services. Root-configurable
 `brand_title`, `brand_description` and `brand_logo` control the WebUI header and
 login brand; `brand_logo` defaults to the embedded r3panel SVG data URI when
-empty and otherwise accepts a single URL-encoded `data:image/...` URI or
-panel-root `/...` path (restart `r3panel.service` after changes). Reinstalling
+empty (the operator view keeps that mark and the user view uses a mirrored blue
+sibling mark/favicon) and otherwise accepts a single URL-encoded
+`data:image/...` URI or panel-root `/...` path that overrides both role marks
+(restart `r3panel.service` after changes). Reinstalling
 or upgrading
 merges every recognized key from the existing `/etc/r3panel/r3panel.conf` into
 the new template, drops unknown/legacy keys such as `tenant_root`, and writes a
@@ -1377,10 +1379,13 @@ embedded SVG data URI logo by default), folds overflowing navigation items into
 switching in the user capsule menu, and switches to a bottom navigation bar on
 mobile widths. Appearance follows the OS `prefers-color-scheme` palette by
 default and can be pinned to System/Light/Dark from the user dropdown (stored in
-browser local storage). Optional user emails are shown for Gravatars with an
-initials fallback; external Gravatar requests use `referrerpolicy="no-referrer"`
-and are only made when an email is set. The Adminer theme follows the same
-light/dark palette.
+browser local storage). Root/operator routes keep the green-slate r3panel
+palette and default mark, while `/user/...` routes switch `data-role="user"` to
+the Adminer blue-slate light/dark palette and a mirrored blue logo/favicon
+variant so administrator and hosting dashboards stay visually distinct; a
+configured `brand_logo` overrides both default marks. Optional user emails are
+shown for Gravatars with an initials fallback; external Gravatar requests use
+`referrerpolicy="no-referrer"` and are only made when an email is set.
 
 nginx adds a strict CSP (`default-src 'none'; script-src 'self'; style-src
 'self'; img-src 'self' data: https://secure.gravatar.com https://www.gravatar.com;

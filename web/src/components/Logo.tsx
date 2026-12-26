@@ -1,10 +1,11 @@
-import { branding } from "../lib/branding";
+import { brandLogoForRole } from "../lib/branding";
+import type { PanelRole } from "../lib/role";
 
-export function Logo(props: { class?: string }) {
+export function Logo(props: { class?: string; role?: PanelRole }) {
   return (
     <img
       class={props.class}
-      src={branding().logo}
+      src={brandLogoForRole(props.role)}
       alt=""
       aria-hidden="true"
       draggable={false}
