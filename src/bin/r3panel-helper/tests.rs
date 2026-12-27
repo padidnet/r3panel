@@ -312,8 +312,8 @@ fn app_sync_reloads_systemd_before_enabling_unit() {
     assert!(unit_text.contains("NetworkNamespacePath=/run/netns/r3panel-shop"));
     assert!(unit_text.contains("Slice=user-30000.slice"));
     assert!(!unit_text.contains("MODE=live"));
-    let env_file = fixture.root.join("run/shop/apps/bot.env");
-    assert!(fs::read_to_string(&env_file).unwrap().contains("MODE=live"));
+    let env_file = fixture.root.join("run/shop/env/bot.env");
+    assert!(fs::read_to_string(&env_file).unwrap().contains("MODE=\"live\""));
     assert!(fixture.root.join("homes/shop/logs/apps/bot.log").exists());
     let reload = runner
         .log
