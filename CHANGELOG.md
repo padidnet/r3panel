@@ -5,6 +5,14 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.7 — 2026-12-27
+
+### Fixed
+
+- Apply app directory ACLs after the `logs/apps` directory mode normalization,
+  so the `r3panel` log ACLs keep effective read/traverse bits while home/log
+  modes stay private.
+
 ## v0.10.6 — 2026-12-27
 
 ### Fixed

@@ -2434,9 +2434,6 @@ fn sync_apps(
     } else {
         Some((user.id as u32, user.id as u32))
     };
-    if !apps_list.is_empty() {
-        sync_app_dirs_acl(config, runner, user)?;
-    }
     if active && limits.max_apps > 0 {
         for app in apps_list.iter().take(limits.max_apps as usize) {
             if !app.enabled || !app.autostart {
@@ -2509,6 +2506,7 @@ fn sync_apps(
         }
     }
     if !apps_list.is_empty() {
+        sync_app_dirs_acl(config, runner, user)?;
         sync_app_log_acl(config, runner, user, &apps_list)?;
     }
     for app in &apps_list {
