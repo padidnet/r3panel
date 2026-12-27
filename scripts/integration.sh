@@ -53,6 +53,11 @@ on_exit() {
         tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
         echo "== php-fpm log" >&2
         tail -40 /var/log/php8.2-fpm.log >&2 2>/dev/null || true
+        for update_log in /tmp/update-*.log; do
+            [ -f "$update_log" ] || continue
+            echo "== $update_log" >&2
+            tail -80 "$update_log" >&2 || true
+        done
     fi
 }
 trap on_exit 0

@@ -3220,11 +3220,11 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         app,
         &alice,
         crate::packages::UserOverrides {
-            max_domains: Some(10),
-            max_databases: Some(10),
-            max_ssh_keys: Some(10),
-            max_cron_jobs: Some(10),
-            max_apps: Some(10),
+            max_domains: Some(100),
+            max_databases: Some(100),
+            max_ssh_keys: Some(100),
+            max_cron_jobs: Some(100),
+            max_apps: Some(100),
             ..Default::default()
         },
     );
