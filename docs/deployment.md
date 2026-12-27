@@ -1022,7 +1022,7 @@ PubkeyAuthentication yes
 Match Group r3panel-sftp
     AuthorizedKeysFile /etc/r3panel/ssh/authorized_keys/%u
     ChrootDirectory /home
-    ForceCommand internal-sftp
+    ForceCommand internal-sftp -d /%u
     AllowAgentForwarding no
     AllowTcpForwarding no
     AllowStreamLocalForwarding no

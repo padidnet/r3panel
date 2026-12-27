@@ -191,7 +191,7 @@ pub fn sshd_config(config: &Config) -> Result<String, String> {
         "    ChrootDirectory {}\n",
         sshd_path(&config.user_root)?
     ));
-    out.push_str("    ForceCommand internal-sftp\n");
+    out.push_str("    ForceCommand internal-sftp -d /%u\n");
     out.push_str("    AllowAgentForwarding no\n");
     out.push_str("    AllowTcpForwarding no\n");
     out.push_str("    AllowStreamLocalForwarding no\n");
@@ -894,7 +894,7 @@ mod tests {
         assert!(!rendered.contains("Match User "));
         assert!(rendered.contains("Match Group r3panel-sftp\n"));
         assert!(rendered.contains("    ChrootDirectory /home\n"));
-        assert!(rendered.contains("    ForceCommand internal-sftp\n"));
+        assert!(rendered.contains("    ForceCommand internal-sftp -d /%u\n"));
         assert!(rendered.contains("    AllowTcpForwarding no\n"));
         assert!(rendered.contains("    X11Forwarding no\n"));
         assert!(rendered.contains("Match Group r3panel-ssh\n"));

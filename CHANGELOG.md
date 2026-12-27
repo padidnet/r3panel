@@ -5,6 +5,15 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.4 — 2026-12-27
+
+### Fixed
+
+- Static `r3panel-sftp` Match Group now uses `ForceCommand internal-sftp -d
+  /%u` so each SFTP session starts in the user's chroot-relative home
+  (`/r3check` under `/home`) instead of the traverse-only `/home` chroot root,
+  restoring normal SFTP listing and uploads.
+
 ## v0.10.3 — 2026-12-27
 
 ### Fixed
