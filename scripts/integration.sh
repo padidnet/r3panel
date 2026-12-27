@@ -41,6 +41,14 @@ on_exit() {
             echo "== adminer body (first 40 lines)" >&2
             head -40 /tmp/adminer.html >&2 || true
         fi
+        if [ -f /tmp/adminer-post.headers ]; then
+            echo "== adminer post headers" >&2
+            cat /tmp/adminer-post.headers >&2 || true
+        fi
+        if [ -f /tmp/adminer-db.html ]; then
+            echo "== adminer db body (first 40 lines)" >&2
+            head -40 /tmp/adminer-db.html >&2 || true
+        fi
         echo "== nginx error log" >&2
         tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
         echo "== php-fpm log" >&2
@@ -364,6 +372,7 @@ api DELETE "/v1/auth/tokens/$READ_TOKEN_ID" >/dev/null
 rm -f "/home/$SHOP_USER/token.txt"
 
 log "Adminer wrapper auto-login against MariaDB"
+set -x
 curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" -c /tmp/adminer.cookies -b /tmp/adminer.cookies \
     -D /tmp/adminer.headers -o /tmp/adminer.html -w 'adminer login page %{http_code}\n' \
     "https://127.0.0.1:8443/adminer/$SHOP_USER/"
@@ -446,6 +455,7 @@ grep -q 'at-create-hint' /tmp/adminer-theme.js
 grep -q 'InnoDB (MySQL default)' /tmp/adminer-theme.js
 grep -q 'Add at least one column name before saving the table.' /tmp/adminer-theme.js
 
+set +x
 log "per-job cron wrapper, root dispatcher, limits, slice and log file"
 CRON_SCRIPT="/run/r3panel/$SHOP_USER/cron/$JOB_ID"
 test -f "$CRON_SCRIPT"

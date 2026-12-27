@@ -3604,6 +3604,10 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     null_body.insert("name".into(), json!(format!("optnull{index}")));
                 }
                 if operation == "addDomainRoute" {
+                    null_body.insert(
+                        "path_prefix".into(),
+                        json!(format!("/opt{index}-{field}-null/")),
+                    );
                     if field == "app_id" {
                         null_body.insert("target_port".into(), json!(3005));
                     }
