@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
             0,
         ));
     }
-    if let Ok(rendered) = map::render_checked(&rows, &config) {
+    if let Ok(rendered) = map::render_checked(&rows, &[], &[], &config) {
         assert!(rendered.starts_with("# generated"));
         for line in rendered.lines() {
             let line = line.trim_start();

@@ -1867,16 +1867,33 @@ fn ensure_web_dirs(
 ) -> Result<(), String> {
     let owner = web_gid.map(|gid| (user.id as u32, gid));
     let mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
-    for domain in store
-        .domains()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|domain| domain.user_id == user.id)
-    {
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    for domain in domains.iter().filter(|domain| domain.user_id == user.id) {
         let path = domains::normalize_web_path(&domain.web_path)
             .map_err(|error| format!("domain {}: {error}", domain.host))?;
         ensure_relative_dir(home, &path, mode, owner)
             .map_err(|error| format!("domain {} web_path {path}: {error}", domain.host))?;
+    }
+    let owned_hosts: std::collections::BTreeSet<&str> = domains
+        .iter()
+        .filter(|domain| domain.user_id == user.id)
+        .map(|domain| domain.host.as_str())
+        .collect();
+    for route in store
+        .domain_path_routes(None)
+        .map_err(|error| error.to_string())?
+    {
+        if route.target_kind != "static" || !owned_hosts.contains(route.domain_host.as_str()) {
+            continue;
+        }
+        let path = domains::normalize_web_path(&route.web_path)
+            .map_err(|error| format!("route {}: {error}", route.domain_host))?;
+        ensure_relative_dir(home, &path, mode, owner).map_err(|error| {
+            format!(
+                "route {} {} web_path {path}: {error}",
+                route.domain_host, route.path_prefix
+            )
+        })?;
     }
     Ok(())
 }

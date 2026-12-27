@@ -272,6 +272,22 @@ PHP
 chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/index.php"
 chmod 0644 "$CUSTOM_WEB/index.php"
 
+log "per-domain static sub-path route"
+api POST "/v1/users/$SHOP_ID/domains/$SITE_HOST/routes" \
+    '{"path_prefix":"/assets/","target_kind":"static","web_path":"sites/assets"}' >/tmp/route.json
+ROUTE_ID="$(jq -r .id /tmp/route.json)"
+test "$(jq -r .path_prefix /tmp/route.json)" = "/assets/"
+wait_for "route static directory created" test -d "/home/$SHOP_USER/sites/assets"
+printf 'route-ok' > "/home/$SHOP_USER/sites/assets/file.txt"
+chown "$SHOP_USER:$SHOP_USER" "/home/$SHOP_USER/sites/assets/file.txt"
+chmod 0644 "/home/$SHOP_USER/sites/assets/file.txt"
+wait_for "domain route map includes prefix" grep -q ":/assets/" /etc/nginx/r3panel/generated/tenants.map
+wait_for "static sub-path route serves file" sh -c '
+  body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/assets/file.txt)
+  test "$body" = "route-ok"'
+api GET "/v1/users/$SHOP_ID/domains/$SITE_HOST/routes" >/tmp/routes.json
+jq -e --argjson id "$ROUTE_ID" 'any(.[]; .id == $id and .path_prefix == "/assets/")' /tmp/routes.json >/dev/null
+
 log "database password rotation and backup metadata"
 api POST "/v1/users/$SHOP_ID/databases/$DB_ID/rotate" '{}' >/tmp/db-rotate.json
 DB_PASSWORD_2="$(jq -r .password /tmp/db-rotate.json)"

@@ -196,6 +196,12 @@ pub fn render(
         let prefix = escape_regex(&route.path_prefix);
         let _ = writeln!(out, "    ~^{}:{}(.*)$ r{};", host, prefix, route.id);
     }
+    out.push_str("}\nmap \"$host:$uri\" $r3panel_route_suffix {\n    default \"\";\n");
+    for route in &routes {
+        let host = route_host_regex(&route.host);
+        let prefix = escape_regex(&route.path_prefix);
+        let _ = writeln!(out, "    ~^{}:{}(.*)$ \"$1\";", host, prefix);
+    }
     out.push_str("}\nmap $r3panel_route $r3panel_route_kind {\n    default \"\";\n");
     for route in &routes {
         let _ = writeln!(out, "    r{} {};", route.id, route.kind);
@@ -580,6 +586,8 @@ mod tests {
         assert!(rendered.contains(&format!("r2 {proxy};")));
         assert!(rendered.contains("r1 /srv/tenants/shop/assets;"));
         assert!(rendered.contains("map $r3panel_route $r3panel_route_root"));
+        assert!(rendered.contains("map \"$host:$uri\" $r3panel_route_suffix"));
+        assert!(rendered.contains("~^shop\\.example\\.com:/api/(.*)$ \"$1\";"));
         assert!(!rendered.contains("r2 /srv/tenants/shop/"));
 
         let mut bad_prefix = routes.clone();
