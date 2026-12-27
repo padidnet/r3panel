@@ -3607,10 +3607,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     null_body.insert("name".into(), json!(format!("optapp{index}null")));
                 }
                 if operation == "createUserDomain" {
-                    null_body.insert(
-                        "host".into(),
-                        json!(format!("opt{index}-{field}-null.example.com")),
-                    );
+                    null_body.insert("host".into(), json!(format!("opt{index}null.example.com")));
                 }
                 if operation == "addDomainRoute" {
                     null_body.insert(
