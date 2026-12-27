@@ -269,6 +269,7 @@ if [ ! -d /etc/r3panel ]; then
     record dir /etc/r3panel
 fi
 chmod 0751 /etc/r3panel
+ensure_dir /etc/r3panel/ssh 0711 root:root dir
 ensure_dir /etc/r3panel/ssh/authorized_keys 0711 root:root dir
 ensure_dir /etc/r3panel/php 0711 root:root dir
 ensure_dir /etc/r3panel/tls 0700 root:root dir

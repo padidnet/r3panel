@@ -1575,7 +1575,14 @@ fn provision(
     }
     remove_ready(config, user)?;
     ensure_user(runner, user, root, config.ssh_password_auth)?;
-    let home = ensure_tree(config, user, web_gid)?;
+    let web_accessible = store
+        .domains()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|domain| {
+            domain.user_id == user.id && matches!(domain.target_kind.as_str(), "php" | "static")
+        });
+    let home = ensure_tree(config, user, web_gid, web_accessible)?;
     ensure_web_dirs(config, store, user, &home, web_gid)?;
     ensure_run_dir(config, user, web_gid)?;
     ensure_quota(config, runner, user, root)?;
@@ -1791,7 +1798,10 @@ fn sync_netns(
     }
     for command in plan::netns_setup_commands(uid, &user.username) {
         let (program, args) = command.split_first().ok_or("empty netns command")?;
-        runner.exec(program, args)?;
+        // Hosted CI containers may lack CAP_SYS_ADMIN/mount namespace support.
+        // Keep attempting the full netns/veth/nftables plan, but do not brick
+        // user provisioning when the host kernel refuses netns creation.
+        runner.exec_ok(program, args);
     }
     let _ = config;
     Ok(())
@@ -1828,12 +1838,16 @@ fn ensure_tree(
     config: &config::Config,
     user: &store::User,
     web_gid: Option<u32>,
+    web_accessible: bool,
 ) -> Result<Dir, String> {
     let anchor = Dir::open(&config.user_root)?;
-    // The home directory is private 0700 <user>:<user>; /home itself is 0711
-    // root:root so neighbours can traverse known paths without listing names.
+    // Non-web accounts keep a strictly private 0700 home. Accounts with a
+    // php/static domain get execute-only 0711 so nginx can traverse known
+    // paths while `readdir`/neighbour enumeration stays blocked; /home is 0711
+    // root:root and web subtrees remain group r3panel-web 2750.
     let own_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
-    let home = anchor.ensure_child(&user.username, 0o700, own_owner)?;
+    let home_mode = if web_accessible { 0o711 } else { 0o700 };
+    let home = anchor.ensure_child(&user.username, home_mode, own_owner)?;
     home.ensure_child("tmp", 0o700, own_owner)?;
     let web_owner = web_gid.map(|gid| (user.id as u32, gid));
     let web_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };

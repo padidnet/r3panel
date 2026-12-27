@@ -1037,12 +1037,30 @@ fn field_default(
             | "max_cron_jobs",
         ) => text(key, String::new(), "empty keep, clear or -, number"),
         (SetUserOverrides, "php") => text("PHP", String::new(), "empty keep, clear or -, version"),
-        (SetUserOverrides, "sftp_enabled") => bool_field("SFTP enabled", false, "true/false"),
-        (SetUserOverrides, "webdav_enabled") => bool_field("WebDAV enabled", false, "true/false"),
-        (SetUserOverrides, "ssh_shell_enabled") => {
-            bool_field("SSH shell enabled", false, "true/false")
-        }
-        (SetUserOverrides, "php_enabled") => bool_field("PHP enabled", false, "true/false"),
+        (SetUserOverrides, "sftp_enabled") => (
+            "SFTP enabled",
+            String::new(),
+            FieldKind::Bool,
+            "space toggles inherit/true/false",
+        ),
+        (SetUserOverrides, "webdav_enabled") => (
+            "WebDAV enabled",
+            String::new(),
+            FieldKind::Bool,
+            "space toggles inherit/true/false",
+        ),
+        (SetUserOverrides, "ssh_shell_enabled") => (
+            "SSH shell enabled",
+            String::new(),
+            FieldKind::Bool,
+            "space toggles inherit/true/false",
+        ),
+        (SetUserOverrides, "php_enabled") => (
+            "PHP enabled",
+            String::new(),
+            FieldKind::Bool,
+            "space toggles inherit/true/false",
+        ),
         (SetUserOverrides, "php_mode") => text(
             "PHP mode",
             String::new(),
@@ -1051,7 +1069,12 @@ fn field_default(
         (SetUserOverrides, "max_apps") => {
             text("Max apps", String::new(), "empty keep, clear or -, number")
         }
-        (SetUserOverrides, "cron_enabled") => bool_field("Cron enabled", false, "true/false"),
+        (SetUserOverrides, "cron_enabled") => (
+            "Cron enabled",
+            String::new(),
+            FieldKind::Bool,
+            "space toggles inherit/true/false",
+        ),
         (SetUserOverrides, "clear") => bool_field("Clear all overrides", false, "true/false"),
         (AddPackage | UpdatePackage, "name") => text(
             "Name",

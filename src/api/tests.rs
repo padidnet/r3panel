@@ -3603,6 +3603,14 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 if operation == "createApiToken" {
                     null_body.insert("name".into(), json!(format!("optnull{index}")));
                 }
+                if operation == "addDomainRoute" {
+                    if field == "app_id" {
+                        null_body.insert("target_port".into(), json!(3005));
+                    }
+                    if field == "target_port" {
+                        null_body.insert("app_id".into(), json!(app_fixture.id));
+                    }
+                }
                 optional_probe_accepted(
                     app,
                     &root_cookie,

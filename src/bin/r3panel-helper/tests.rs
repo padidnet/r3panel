@@ -837,10 +837,10 @@ fn symlinked_public_html_and_tmp_are_rejected() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("keep"), b"untouched").unwrap();
     std::os::unix::fs::symlink(&target, home.join("tmp")).unwrap();
-    assert!(ensure_tree(&fixture.config, &user, None).is_err());
+    assert!(ensure_tree(&fixture.config, &user, None, false).is_err());
     std::fs::remove_file(home.join("tmp")).unwrap();
     std::os::unix::fs::symlink(&target, home.join("public_html")).unwrap();
-    assert!(ensure_tree(&fixture.config, &user, None).is_err());
+    assert!(ensure_tree(&fixture.config, &user, None, false).is_err());
     assert_eq!(fs::read(target.join("keep")).unwrap(), b"untouched");
 }
 

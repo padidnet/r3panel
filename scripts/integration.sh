@@ -768,7 +768,7 @@ PUBLIC_KEY="$(cat /tmp/r3panel-sftp-key.pub)"
 api POST "/v1/users/$SHOP_ID/keys" \
     "$(jq -n --arg key "$PUBLIC_KEY" '{name:"integration",public_key:$key}')" >/tmp/key.json
 wait_for "authorized key installed" grep -q "$(awk '{print $2}' /tmp/r3panel-sftp-key.pub)" \
-    /etc/r3panel/authorized_keys/store
+    /etc/r3panel/ssh/authorized_keys/store
 printf 'pwd\nquit\n' | sftp -i /tmp/r3panel-sftp-key -o IdentitiesOnly=yes \
     -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null store@127.0.0.1 >/tmp/sftp-key.out 2>/tmp/sftp-key.err
