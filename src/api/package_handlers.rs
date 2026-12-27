@@ -72,11 +72,7 @@ fn package_fields(
             "ssh_shell_enabled",
             existing.is_some_and(|p| p.ssh_shell_enabled),
         )?,
-        php_enabled: package_bool(
-            body,
-            "php_enabled",
-            existing.is_none_or(|p| p.php_enabled),
-        )?,
+        php_enabled: package_bool(body, "php_enabled", existing.is_none_or(|p| p.php_enabled))?,
         php_mode: package_text(
             body,
             "php_mode",
