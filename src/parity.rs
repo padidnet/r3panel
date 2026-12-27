@@ -1543,7 +1543,8 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "record file /etc/r3panel/release-key.pub.pem",
         "ensure_dir /var/backups/r3panel 0700 root:root dir",
         "d /var/backups/r3panel 0700 root root -",
-        "/run/lock /var/lib/r3panel /var/lib/r3panel-verified /var/log /var/spool/cron/crontabs /var/tmp /var/backups/r3panel /usr/local/bin /usr/local/libexec /usr/local/sbin /usr/share/r3panel",
+        "SystemCallFilter=@system-service @mount",
+        "ProtectSystem=no",
     ] {
         assert!(
             install.contains(needle),

@@ -5,6 +5,17 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.3 — 2026-12-27
+
+### Fixed
+
+- Run the helper and boot units without a private mount namespace
+  (`PrivateTmp=no`, `ProtectSystem=no`, `ProtectControlGroups=no`,
+  `ProtectKernelModules=no`, no `ReadWritePaths`) so `ip netns add` bind mounts
+  under `/run/netns` propagate to the host and systemd app/PHP units can enter
+  the per-user namespaces; syscall/address/namespace filters and
+  `NoNewPrivileges` remain enabled.
+
 ## v0.10.2 — 2026-12-27
 
 ### Fixed

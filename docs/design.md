@@ -804,12 +804,18 @@ more config).
 
 ## ADR-034 — Sandbox exceptions are narrow and documented
 
-The privileged helper runs with `ProtectSystem=strict`, an empty network surface
-and a system-call allowlist. Four exceptions are required by the work it does:
-`AF_INET`/`AF_INET6` for `nginx -t`, a writable `/var/log` for `php-fpm -t`,
-`RestrictSUIDSGID=no` because user trees are setgid so nginx can read files,
-and mode `0751` on `/run/r3panel` so a user can traverse to its own cron
-wrapper (other users' runtime directories stay `0750`). Each is listed in
+The privileged helper runs with an empty network surface, a system-call
+allowlist (`@system-service @mount`), namespace/address restrictions and
+`NoNewPrivileges`, without a private mount namespace so its per-user
+`/run/netns/r3panel-<username>` bind mounts propagate to the host for systemd
+units. Required exceptions are `AF_INET`/`AF_INET6` for `nginx -t` and
+PHP-FPM tests, `AF_NETLINK` plus `@mount` for veth/nftables/netns setup,
+`ProtectKernelTunables=no` for forwarding/route-localnet sysctls,
+`ProtectSystem=no`/`PrivateTmp=no`/`ProtectControlGroups=no`/
+`ProtectKernelModules=no` because those options force a private mount
+namespace, `RestrictSUIDSGID=no` because user trees are setgid so nginx can
+read files, and mode `0751` on `/run/r3panel` so a user can traverse to its own
+cron wrapper (other users' runtime directories stay `0750`). Each is listed in
 DESIGN and must be justified again if it ever expands.
 
 ## ADR-035 — Only root authors routing policy
@@ -1406,12 +1412,13 @@ process exits after the worker returns and the next invocation runs the new
 binary. The update job rows and audit trail provide the run record instead of
 `helper_state`.
 
-To let the fixed-argv worker run inside the helper's existing sandbox, the
-helper unit's `ReadWritePaths` adds exactly the control-plane install/backup
-locations (`/usr/local/bin`, `/usr/local/libexec`, `/usr/local/sbin`,
-`/usr/share/r3panel`, `/var/backups/r3panel`, `/run/lock`, `/var/tmp`).
-`scripts/install.sh` creates `/var/backups/r3panel` (`0700 root:root`) and
-tmpfiles maintains it. Direct root `r3panel-update` remains for offline
+The fixed-argv worker runs as root from the helper process, which has no
+private mount namespace (needed for host-visible per-user netns bind mounts),
+while the helper retains syscall/address/namespace filters and
+`NoNewPrivileges`; its updater writes only the fixed control-plane install and
+backup locations (`/usr/local/bin`, `/usr/local/libexec`, `/usr/local/sbin`,
+`/usr/share/r3panel`, `/var/backups/r3panel`, `/run/lock`, `/var/tmp`) and the
+installer records `/var/backups/r3panel` (`0700 root:root`) in tmpfiles. Direct root `r3panel-update` remains for offline
 packages, dry runs and explicit rollback. Rejected: letting the root CLI
 execute the updater directly as the primary path, exposing an update endpoint
 to the network/WebUI, parsing update commands/URLs/paths from the queue

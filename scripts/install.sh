@@ -874,13 +874,16 @@ ExecStart=/usr/local/libexec/r3panel-helper reconcile
 # The helper is the only privileged code in the project. It needs /etc for
 # useradd and php-fpm pools, /home for user home trees, /run for readiness and
 # sockets, and /var/lib for panel state. It never listens on the network.
+# Network-namespace bind mounts created here must be visible in the host mount
+# namespace, so this unit cannot use PrivateTmp/ProtectSystem/ReadWritePaths/
+# ProtectControlGroups/ProtectKernelModules (each creates a private mount
+# namespace); syscall/address/namespace filters and capability boundaries stay.
 NoNewPrivileges=yes
-PrivateTmp=yes
+PrivateTmp=no
 ProtectHome=no
-# The helper creates per-user netns/veth/nftables and writes kernel sysctls.
 ProtectKernelTunables=no
-ProtectKernelModules=yes
-ProtectControlGroups=yes
+ProtectKernelModules=no
+ProtectControlGroups=no
 ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=no
@@ -893,10 +896,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # `ip netns add` needs the mount syscall (shared-propagation bind mounts).
 SystemCallFilter=@system-service @mount
 SystemCallErrorNumber=EPERM
-ProtectSystem=strict
-# The helper also runs the verified updater worker in a fixed-argv child; it
-# writes replacement control-plane artifacts, root-only backups and staging.
-ReadWritePaths=/etc /home /run/r3panel /run/php /run/netns /run/lock /var/lib/r3panel /var/lib/r3panel-verified /var/log /var/spool/cron/crontabs /var/tmp /var/backups/r3panel /usr/local/bin /usr/local/libexec /usr/local/sbin /usr/share/r3panel
+ProtectSystem=no
 __R3PANEL_EOF__
 
 write_file /etc/systemd/system/r3panel-helper-boot.service 0644 root:root <<'__R3PANEL_EOF__'
@@ -911,15 +911,15 @@ ConditionPathExists=/etc/r3panel/r3panel.conf
 Type=oneshot
 ExecStart=/usr/local/libexec/r3panel-helper boot
 
-# Runtime directories and readiness files live under /run and are recreated
-# before php-fpm/nginx start. The state database is opened read-only in intent
-# but remains writable for SQLite WAL bookkeeping.
+# Runtime directories, readiness files and per-user network namespaces are
+# recreated before php-fpm/nginx start. No private mount namespace: netns bind
+# mounts must propagate to the host mount namespace.
 NoNewPrivileges=yes
-PrivateTmp=yes
+PrivateTmp=no
 ProtectHome=no
 ProtectKernelTunables=no
-ProtectKernelModules=yes
-ProtectControlGroups=yes
+ProtectKernelModules=no
+ProtectControlGroups=no
 ProtectClock=yes
 ProtectHostname=yes
 RestrictNamespaces=no
@@ -930,8 +930,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # `ip netns add` needs the mount syscall (shared-propagation bind mounts).
 SystemCallFilter=@system-service @mount
 SystemCallErrorNumber=EPERM
-ProtectSystem=strict
-ReadWritePaths=/home /run/r3panel /run/php /run/netns /var/lib/r3panel /etc/cron.d /var/spool/cron/crontabs
+ProtectSystem=no
 
 [Install]
 WantedBy=multi-user.target

@@ -1664,8 +1664,9 @@ served; only panel-authenticated `/files/` and `/adminer/` auth checks pause
 until the new panel passes its health check. The parent helper process stays
 active while the worker runs; helper mode skips stopping/starting the helper
 service and drains late tenant queue requests through the fixed helper `drain`
-command. The helper service sandbox allows writes only to those install,
-backup, staging and lock paths (`ReadWritePaths` in `r3panel-helper.service`).
+command. The helper service runs without a private mount namespace so its per-user
+`/run/netns` bind mounts are visible to systemd units, while retaining
+syscall/address/namespace filters and fixed-argv updater execution.
 
 ### Sources and verification
 
