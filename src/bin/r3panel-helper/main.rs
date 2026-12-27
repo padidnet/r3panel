@@ -2342,8 +2342,7 @@ fn sync_apps(
         }
         let unit = names::app_service(&user.username, &app.name);
         let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
-        let feature_off =
-            !active || limits.max_apps == 0 || app.enabled == false || app.autostart == false;
+        let feature_off = !active || limits.max_apps == 0 || !app.enabled || !app.autostart;
         if unit_path.exists() || runner.is_mock() {
             if feature_off && runner.is_mock() && !unit_path.exists() {
                 // Do not emit disable calls for apps that were never created in
@@ -2354,11 +2353,9 @@ fn sync_apps(
                 "systemctl",
                 &["disable".into(), "--now".into(), unit.clone()],
             );
-            if limits.max_apps == 0 || !app.enabled {
-                if unit_path.exists() {
-                    remove_owned_file(&unit_path)?;
-                    unit_changed = true;
-                }
+            if (limits.max_apps == 0 || !app.enabled) && unit_path.exists() {
+                remove_owned_file(&unit_path)?;
+                unit_changed = true;
             }
         }
     }
