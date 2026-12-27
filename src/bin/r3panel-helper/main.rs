@@ -1801,7 +1801,15 @@ fn ensure_netns_host(runner: &mut Runner) -> Result<(), String> {
         )?
         .unwrap_or_default();
     if chain.trim().is_empty() {
-        runner.exec_ok("nft", &["add".into(), "table".into(), "ip".into(), plan::NFT_TABLE.into()]);
+        runner.exec_ok(
+            "nft",
+            &[
+                "add".into(),
+                "table".into(),
+                "ip".into(),
+                plan::NFT_TABLE.into(),
+            ],
+        );
         runner.exec_ok(
             "nft",
             &[
@@ -1889,7 +1897,12 @@ fn sync_netns(
         if runner
             .output(
                 "ip",
-                &["link".into(), "show".into(), "dev".into(), host_veth.clone()],
+                &[
+                    "link".into(),
+                    "show".into(),
+                    "dev".into(),
+                    host_veth.clone(),
+                ],
             )?
             .is_some()
         {

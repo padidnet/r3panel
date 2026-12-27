@@ -1077,10 +1077,7 @@ mod tests {
         assert!(joined
             .iter()
             .any(|line| line.contains("127.0.0.1") && line.contains("dnat to 10.200.156.65:3306")));
-        let host: Vec<String> = netns_host_commands()
-            .iter()
-            .map(|c| c.join(" "))
-            .collect();
+        let host: Vec<String> = netns_host_commands().iter().map(|c| c.join(" ")).collect();
         assert!(host
             .iter()
             .any(|line| line == "sysctl -w net.ipv4.ip_forward=1"));
