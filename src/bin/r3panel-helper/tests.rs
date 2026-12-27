@@ -317,6 +317,11 @@ fn app_sync_reloads_systemd_before_enabling_unit() {
         .unwrap()
         .contains("MODE=\"live\""));
     assert!(fixture.root.join("homes/shop/logs/apps/bot.log").exists());
+    let log_path = fixture.root.join("homes/shop/logs/apps/bot.log");
+    assert!(runner.log.iter().any(|line| {
+        line.starts_with("setfacl -m u:r3panel:r-- ")
+            && line.contains(&log_path.display().to_string())
+    }));
     let reload = runner
         .log
         .iter()

@@ -5,6 +5,16 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.6 — 2026-12-27
+
+### Fixed
+
+- Helper grants the unprivileged `r3panel` service path-specific ACLs
+  (`setfacl`) through the private home/log directory to read app log files
+  (`logs/apps/<app>.log`), keeping home `0700` and log `0600` modes while making
+  `app logs` / `GET /v1/users/{id}/apps/{app}/logs` return live output.
+  Integration CI installs the `acl` package explicitly.
+
 ## v0.10.5 — 2026-12-27
 
 ### Fixed
