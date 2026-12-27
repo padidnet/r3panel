@@ -111,8 +111,11 @@ test -x /usr/local/sbin/r3panel-update
 test -f /etc/r3panel/release-key.pub.pem
 cmp -s "$REPO/scripts/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 test "$(stat -c %a /var/backups/r3panel)" = "700"
-grep -q '^ReadWritePaths=.* /usr/local/bin ' /etc/systemd/system/r3panel-helper.service
-grep -q ' /var/backups/r3panel' /etc/systemd/system/r3panel-helper.service
+grep -q '^SystemCallFilter=@system-service @mount$' /etc/systemd/system/r3panel-helper.service
+grep -q '^ProtectSystem=no$' /etc/systemd/system/r3panel-helper.service
+! grep -q '^PrivateTmp=yes$' /etc/systemd/system/r3panel-helper.service
+grep -q '^SystemCallFilter=@system-service @mount$' /etc/systemd/system/r3panel-helper-boot.service
+! grep -q '^ReadWritePaths=' /etc/systemd/system/r3panel-helper.service
 test -f /etc/r3panel/tls/panel.key
 test "$(stat -c %a /etc/r3panel/tls/panel.key)" = "600"
 grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
