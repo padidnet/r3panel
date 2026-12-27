@@ -2682,10 +2682,7 @@ fn sync_map(
             }
         };
         rows.push(row);
-        routed_domains.insert(
-            domain.host.clone(),
-            (uid, owner.username.clone(), owner.id),
-        );
+        routed_domains.insert(domain.host.clone(), (uid, owner.username.clone(), owner.id));
     }
     let mut route_rows = Vec::new();
     for route in &routes {

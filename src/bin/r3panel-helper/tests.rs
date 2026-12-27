@@ -443,13 +443,7 @@ fn verified_domain_path_routes_render_targets_in_map() {
     let token = "b".repeat(64);
     fixture
         .store
-        .add_domain(
-            "shop.example.com",
-            user.id,
-            "public_html",
-            "8.2",
-            &token,
-        )
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
         .unwrap();
     let app = fixture
         .store

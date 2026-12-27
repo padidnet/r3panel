@@ -194,11 +194,7 @@ pub fn render(
     for route in &routes {
         let host = route_host_regex(&route.host);
         let prefix = escape_regex(&route.path_prefix);
-        let _ = writeln!(
-            out,
-            "    ~^{}:{}(.*)$ r{};",
-            host, prefix, route.id
-        );
+        let _ = writeln!(out, "    ~^{}:{}(.*)$ r{};", host, prefix, route.id);
     }
     out.push_str("}\nmap $r3panel_route $r3panel_route_kind {\n    default \"\";\n");
     for route in &routes {
