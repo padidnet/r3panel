@@ -1044,7 +1044,7 @@ pub struct DomainOptions {
     pub target_port: Option<u16>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn resolve_domain_fields(
     store: &store::Store,
     config: &config::Config,
