@@ -5,6 +5,14 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.8 — 2026-12-27
+
+### Fixed
+
+- Isolated per-user PHP-FPM configs now use `;` for the generated-file header
+  comment (PHP-FPM rejects `#` as a `ZEND_INI_PARSER_ENTRY`), so isolated mode
+  validates and starts correctly; added a plan regression assertion.
+
 ## v0.10.7 — 2026-12-27
 
 ### Fixed
