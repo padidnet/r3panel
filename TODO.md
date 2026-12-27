@@ -752,5 +752,8 @@ each item is a concrete change, not a framework.
       fields; OpenAPI snapshot/types/actions regenerated and parity tests
       updated; integration now covers static sub-path route and uses
       `GITHUB_TOKEN` for rate-limited GitHub API downloads.
-- [ ] Final CI green after docs/plan/fuzz fixes, tag/release and live deploy
-      verification.
+- [x] Final CI green on schema v20 (GitHub check/web/deps/integration run
+      `52171045363`); tagged and published signed **v0.10.0** (release run
+      `52171479617`, all x86_64/aarch64/web assets present and
+      `SHA256SUMS.sig` verified with the pinned release key).
+- [ ] Live deploy verification on a production host.
