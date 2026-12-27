@@ -1777,6 +1777,76 @@ fn ensure_user_root_mode(config: &config::Config, runner: &mut Runner) -> Result
     Ok(())
 }
 
+fn ensure_netns_host(runner: &mut Runner) -> Result<(), String> {
+    if runner.is_mock() {
+        for command in plan::netns_host_commands() {
+            let (program, args) = command.split_first().ok_or("empty netns command")?;
+            runner.exec(program, args)?;
+        }
+        return Ok(());
+    }
+    // The host-wide nftables nat table/chain/rule must exist exactly once.
+    // `nft add rule` is additive, so reconcile instead of appending duplicates
+    // on every user convergence.
+    let chain = runner
+        .output(
+            "nft",
+            &[
+                "list".into(),
+                "chain".into(),
+                "ip".into(),
+                plan::NFT_TABLE.into(),
+                "postrouting".into(),
+            ],
+        )?
+        .unwrap_or_default();
+    if chain.trim().is_empty() {
+        runner.exec_ok("nft", &["add".into(), "table".into(), "ip".into(), plan::NFT_TABLE.into()]);
+        runner.exec_ok(
+            "nft",
+            &[
+                "add".into(),
+                "chain".into(),
+                "ip".into(),
+                plan::NFT_TABLE.into(),
+                "postrouting".into(),
+                "{ type nat hook postrouting priority 100; policy accept; }".into(),
+            ],
+        );
+    }
+    let masquerade_count = chain.matches("masquerade").count();
+    if masquerade_count != 1 {
+        if masquerade_count > 0 {
+            runner.exec_ok(
+                "nft",
+                &[
+                    "flush".into(),
+                    "chain".into(),
+                    "ip".into(),
+                    plan::NFT_TABLE.into(),
+                    "postrouting".into(),
+                ],
+            );
+        }
+        runner.exec_ok(
+            "nft",
+            &[
+                "add".into(),
+                "rule".into(),
+                "ip".into(),
+                plan::NFT_TABLE.into(),
+                "postrouting".into(),
+                "ip".into(),
+                "saddr".into(),
+                "10.200.0.0/16".into(),
+                "masquerade".into(),
+            ],
+        );
+    }
+    runner.exec_ok("sysctl", &["-w".into(), "net.ipv4.ip_forward=1".into()]);
+    Ok(())
+}
+
 fn sync_netns(
     config: &config::Config,
     runner: &mut Runner,
@@ -1784,8 +1854,29 @@ fn sync_netns(
 ) -> Result<(), String> {
     let uid = u32::try_from(user.id)
         .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+    ensure_netns_host(runner)?;
+    let netns = names::netns_name(&user.username);
+    let host_veth = names::veth_host_name(uid);
+    let ns_veth = names::veth_ns_name(uid);
     if !runner.is_mock() && names::netns_path(&user.username).exists() {
-        return Ok(());
+        let link = runner.output(
+            "ip",
+            &[
+                "netns".into(),
+                "exec".into(),
+                netns.clone(),
+                "ip".into(),
+                "link".into(),
+                "show".into(),
+                "dev".into(),
+                ns_veth.clone(),
+            ],
+        )?;
+        if link.is_some() {
+            return Ok(());
+        }
+        // Partial namespace left by an interrupted/failed setup: rebuild it.
+        runner.exec_ok("ip", &["netns".into(), "del".into(), netns.clone()]);
     }
     if !runner.is_mock() {
         let netns_dir = Path::new(names::NETNS_DIR);
@@ -1794,6 +1885,15 @@ fn sync_netns(
                 .map_err(|error| format!("{}: {error}", netns_dir.display()))?;
             fs::set_permissions(netns_dir, fs::Permissions::from_mode(0o755))
                 .map_err(|error| format!("{}: {error}", netns_dir.display()))?;
+        }
+        if runner
+            .output(
+                "ip",
+                &["link".into(), "show".into(), "dev".into(), host_veth.clone()],
+            )?
+            .is_some()
+        {
+            runner.exec_ok("ip", &["link".into(), "del".into(), host_veth.clone()]);
         }
     }
     for command in plan::netns_setup_commands(uid, &user.username) {

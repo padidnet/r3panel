@@ -890,7 +890,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=no
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-SystemCallFilter=@system-service
+# `ip netns add` needs the mount syscall (shared-propagation bind mounts).
+SystemCallFilter=@system-service @mount
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
 # The helper also runs the verified updater worker in a fixed-argv child; it
@@ -926,7 +927,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=no
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-SystemCallFilter=@system-service
+# `ip netns add` needs the mount syscall (shared-propagation bind mounts).
+SystemCallFilter=@system-service @mount
 SystemCallErrorNumber=EPERM
 ProtectSystem=strict
 ReadWritePaths=/home /run/r3panel /run/php /run/netns /var/lib/r3panel /etc/cron.d /var/spool/cron/crontabs

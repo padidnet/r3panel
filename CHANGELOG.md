@@ -5,6 +5,18 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.2 — 2026-12-27
+
+### Fixed
+
+- Allow the helper systemd sandbox to use the `@mount` syscall group so
+  `ip netns add`/`ip netns exec` can create and enter per-user network
+  namespaces instead of failing with `Operation not permitted`; boot and
+  reconcile units both receive the filter.
+- Reconcile the host-wide nftables `r3panel-nat` table/chain/masquerade rule
+  idempotently and remove stale veth links/partial namespaces before rebuilding
+  a user's namespace, avoiding duplicate masquerade rules per user.
+
 ## v0.10.1 — 2026-12-27
 
 ### Fixed

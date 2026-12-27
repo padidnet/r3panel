@@ -460,6 +460,42 @@ pub fn app_unit(
 /// Netns table/chain names used by the helper's nftables rules.
 pub const NFT_TABLE: &str = "r3panel-nat";
 
+/// Host-wide prerequisite plan for per-user network namespaces: IPv4
+/// forwarding and one nftables postrouting masquerade rule for the veth pool.
+pub fn netns_host_commands() -> Vec<Vec<String>> {
+    vec![
+        vec!["sysctl".into(), "-w".into(), "net.ipv4.ip_forward=1".into()],
+        vec![
+            "nft".into(),
+            "add".into(),
+            "table".into(),
+            "ip".into(),
+            NFT_TABLE.into(),
+        ],
+        vec![
+            "nft".into(),
+            "add".into(),
+            "chain".into(),
+            "ip".into(),
+            NFT_TABLE.into(),
+            "postrouting".into(),
+            "{ type nat hook postrouting priority 100; policy accept; }".into(),
+        ],
+        vec![
+            "nft".into(),
+            "add".into(),
+            "rule".into(),
+            "ip".into(),
+            NFT_TABLE.into(),
+            "postrouting".into(),
+            "ip".into(),
+            "saddr".into(),
+            "10.200.0.0/16".into(),
+            "masquerade".into(),
+        ],
+    ]
+}
+
 /// Pure `ip`/`nft`/`sysctl` command plan for one user's network namespace.
 pub fn netns_setup_commands(uid: u32, username: &str) -> Vec<Vec<String>> {
     let netns = names::netns_name(username);
@@ -559,35 +595,6 @@ pub fn netns_setup_commands(uid: u32, username: &str) -> Vec<Vec<String>> {
             "sysctl".into(),
             "-w".into(),
             "net.ipv4.conf.all.route_localnet=1".into(),
-        ],
-        vec!["sysctl".into(), "-w".into(), "net.ipv4.ip_forward=1".into()],
-        vec![
-            "nft".into(),
-            "add".into(),
-            "table".into(),
-            "ip".into(),
-            NFT_TABLE.into(),
-        ],
-        vec![
-            "nft".into(),
-            "add".into(),
-            "chain".into(),
-            "ip".into(),
-            NFT_TABLE.into(),
-            "postrouting".into(),
-            "{ type nat hook postrouting priority 100; policy accept; }".into(),
-        ],
-        vec![
-            "nft".into(),
-            "add".into(),
-            "rule".into(),
-            "ip".into(),
-            NFT_TABLE.into(),
-            "postrouting".into(),
-            "ip".into(),
-            "saddr".into(),
-            "10.200.0.0/16".into(),
-            "masquerade".into(),
         ],
         vec![
             "ip".into(),
@@ -1069,10 +1076,23 @@ mod tests {
             .any(|line| line.contains("default via 10.200.156.65")));
         assert!(joined
             .iter()
-            .any(|line| line.contains("10.200.0.0/16 masquerade")));
-        assert!(joined
-            .iter()
             .any(|line| line.contains("127.0.0.1") && line.contains("dnat to 10.200.156.65:3306")));
+        let host: Vec<String> = netns_host_commands()
+            .iter()
+            .map(|c| c.join(" "))
+            .collect();
+        assert!(host
+            .iter()
+            .any(|line| line == "sysctl -w net.ipv4.ip_forward=1"));
+        assert!(host
+            .iter()
+            .any(|line| line == "nft add table ip r3panel-nat"));
+        assert!(host
+            .iter()
+            .any(|line| line.contains("10.200.0.0/16 masquerade")));
+        assert!(!joined
+            .iter()
+            .any(|line| line.contains("10.200.0.0/16 masquerade")));
         let cleanup = netns_cleanup_commands(30_000, "shop");
         assert!(cleanup
             .iter()
