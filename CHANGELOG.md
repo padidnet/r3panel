@@ -5,6 +5,15 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.10 — 2026-12-27
+
+### Fixed
+
+- Isolated PHP extension scan files now emit Debian's internal `pdo` and
+  `mysqlnd` dependency modules before `pdo_mysql`/`pdo_sqlite`/`mysqli`, so
+  selected database extensions (and Adminer) load in per-user isolated FPM
+  instead of failing with undefined symbols.
+
 ## v0.10.9 — 2026-12-27
 
 ### Fixed

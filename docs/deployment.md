@@ -1329,7 +1329,9 @@ uses the user's default/latest PHP domain socket from the map. Isolated mode
 disables shared pools for the user and runs `r3panel-php-<username>-<ver>.service`
 from `/etc/r3panel/php/<username>-<ver>/php-fpm.conf` with
 `PHP_INI_SCAN_DIR=/etc/r3panel/php/<username>-<ver>/conf.d`; the helper writes
-`90-extensions.ini` from the union of approved per-domain extensions.
+`90-extensions.ini` from the union of approved per-domain extensions (with
+internal `pdo`/`mysqlnd` dependency modules emitted before `pdo_mysql`,
+`pdo_sqlite` and `mysqli`).
 
 Per-domain PHP settings are restricted to `memory_limit`, `max_execution_time`,
 `upload_max_filesize`, `post_max_size`, `display_errors`, `max_input_vars` and
