@@ -332,13 +332,28 @@ install -m 0644 -o root -g root "$SCRIPT_DIR/release-key.pub.pem" /etc/r3panel/r
 record file /etc/r3panel/release-key.pub.pem
 
 # Latest upstream downloads: Dufs and Adminer, resolved from GitHub Releases.
+github_token_for() {
+    [ -n "${GITHUB_TOKEN:-}" ] || return 0
+    case "$1" in
+        https://api.github.com/*|https://github.com/*) printf '%s' "$GITHUB_TOKEN" ;;
+    esac
+}
 download() {
     url=$1
     dest=$2
+    token=$(github_token_for "$url")
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 3 --retry-delay 1 -H 'User-Agent: r3panel-installer' "$url" -o "$dest"
+        if [ -n "$token" ]; then
+            curl -fsSL --retry 3 --retry-delay 1 -H 'User-Agent: r3panel-installer' -H "Authorization: Bearer $token" "$url" -o "$dest"
+        else
+            curl -fsSL --retry 3 --retry-delay 1 -H 'User-Agent: r3panel-installer' "$url" -o "$dest"
+        fi
     else
-        wget -qO "$dest" --header='User-Agent: r3panel-installer' "$url"
+        if [ -n "$token" ]; then
+            wget -qO "$dest" --header='User-Agent: r3panel-installer' --header="Authorization: Bearer $token" "$url"
+        else
+            wget -qO "$dest" --header='User-Agent: r3panel-installer' "$url"
+        fi
     fi
 }
 verify_sha() {

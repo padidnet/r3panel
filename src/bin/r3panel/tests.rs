@@ -157,7 +157,7 @@ fn init_normalizes_existing_directory_modes() {
     assert_eq!(mode(root.join("state")), 0o750);
     assert_eq!(mode(root.join("run")), 0o751);
     assert_eq!(mode(root.join("run/queue")), 0o700);
-    assert_eq!(mode(root.join("tenants")), 0o755);
+    assert_eq!(mode(root.join("tenants")), 0o711);
     assert_eq!(mode(root.join("state/state.db")), 0o600);
     assert!(root.join("state/state.db").is_file());
     let _ = fs::remove_dir_all(&root);
@@ -321,7 +321,7 @@ fn doctor_fix_repairs_directory_modes() {
     assert_eq!(mode(root.join("state")), 0o750);
     assert_eq!(mode(root.join("run")), 0o751);
     assert_eq!(mode(root.join("run/queue")), 0o700);
-    assert_eq!(mode(root.join("tenants")), 0o755);
+    assert_eq!(mode(root.join("tenants")), 0o711);
     let _ = fs::remove_dir_all(&root);
 }
 

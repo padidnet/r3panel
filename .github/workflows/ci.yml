@@ -69,4 +69,6 @@ jobs:
       - name: build
         run: cargo build --locked
       - name: real integration
-        run: sudo -E ./scripts/integration.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sudo -E env GITHUB_TOKEN="$GITHUB_TOKEN" ./scripts/integration.sh

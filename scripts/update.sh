@@ -172,11 +172,24 @@ root_owned_regular() {
     return 0
 }
 
+github_token_for() {
+    [ -n "${GITHUB_TOKEN:-}" ] || return 0
+    case "$1" in
+        https://api.github.com/*|https://github.com/*) printf '%s' "$GITHUB_TOKEN" ;;
+    esac
+}
 download_file() {
     url=$1
     dest=$2
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 \
-        -H 'User-Agent: r3panel-updater' -o "$dest" "$url" || fail "download failed: $url"
+    token=$(github_token_for "$url")
+    if [ -n "$token" ]; then
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 \
+            -H 'User-Agent: r3panel-updater' -H "Authorization: Bearer $token" \
+            -o "$dest" "$url" || fail "download failed: $url"
+    else
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 \
+            -H 'User-Agent: r3panel-updater' -o "$dest" "$url" || fail "download failed: $url"
+    fi
 }
 
 release_tag() {
