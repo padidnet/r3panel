@@ -2405,19 +2405,6 @@ fn sync_apps(
                 )?;
             }
         }
-        for app in &apps_list {
-            let log_path = names::app_log(&config.user_root, &user.username, &app.name);
-            if log_path.exists() {
-                runner.exec(
-                    "setfacl",
-                    &[
-                        "-m".into(),
-                        "u:r3panel:r--".into(),
-                        log_path.display().to_string(),
-                    ],
-                )?;
-            }
-        }
     }
     if active && limits.max_apps > 0 {
         for app in apps_list.iter().take(limits.max_apps as usize) {
@@ -2487,6 +2474,21 @@ fn sync_apps(
             } else if previous.trim() != stamp_value {
                 runner.exec("systemctl", &["restart".into(), unit])?;
                 let _ = write_atomic_file(&stamp, &stamp_value, 0o644)?;
+            }
+        }
+    }
+    if !apps_list.is_empty() {
+        for app in &apps_list {
+            let log_path = names::app_log(&config.user_root, &user.username, &app.name);
+            if log_path.exists() {
+                runner.exec(
+                    "setfacl",
+                    &[
+                        "-m".into(),
+                        "u:r3panel:r--".into(),
+                        log_path.display().to_string(),
+                    ],
+                )?;
             }
         }
     }
