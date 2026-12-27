@@ -199,6 +199,69 @@ fn running_user_without_domains_keeps_default_php_pool_for_adminer() {
 }
 
 #[test]
+fn isolated_php_mode_creates_private_fpm_unit_and_cleanup() {
+    let mut fixture = fixture("isolated-php");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                php_mode: Some("isolated".to_string()),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert_eq!(
+        fixture.store.user(user.id).unwrap().unwrap().state,
+        "running"
+    );
+    assert!(!fixture.root.join("pools/8.2/shop.conf").exists());
+    let unit = fixture.root.join("systemd/r3panel-php-shop-8.2.service");
+    assert!(unit.exists());
+    let unit_text = fs::read_to_string(&unit).unwrap();
+    assert!(unit_text.contains("NetworkNamespacePath=/run/netns/r3panel-shop"));
+    assert!(unit_text.contains("Environment=PHP_INI_SCAN_DIR=/etc/r3panel/php/shop-8.2/conf.d"));
+    let config_dir = fixture.root.join("state/etc-php/shop-8.2");
+    assert!(config_dir.join("php-fpm.conf").exists());
+    assert!(config_dir.join("conf.d/90-extensions.ini").exists());
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("enable --now r3panel-php-shop-8.2.service")));
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("shop unix:/run/php/php8.2-fpm-shop.sock;"));
+
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides::default(),
+            3,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(!unit.exists());
+    assert!(!config_dir.exists());
+    assert!(fixture.root.join("pools/8.2/shop.conf").exists());
+}
+
+#[test]
 fn app_sync_reloads_systemd_before_enabling_unit() {
     let mut fixture = fixture("app-sync");
     let user = add(&mut fixture, hosting::State::Starting);

@@ -9,10 +9,12 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Fixed
 
-- Reload systemd immediately after writing a changed or new app unit file and
-  before `systemctl enable --now`, preventing first-time app provisioning from
-  failing with `Unit file ... does not exist` and marking the user `error`.
-  Added a helper regression test asserting daemon-reload precedes app enable.
+- Write app and isolated PHP units to the correct single-`.service` filename
+  (the naming helpers already include `.service`) instead of
+  `...service.service`/a missing unit, and reload systemd immediately after
+  writing a changed or new app unit before `systemctl enable --now`. Adds
+  helper regression tests for app reload ordering and isolated PHP unit
+  creation/cleanup.
 
 ## v0.10.4 — 2026-12-27
 

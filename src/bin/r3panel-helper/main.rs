@@ -2139,7 +2139,7 @@ fn sync_isolated_php_unit(
     wanted: bool,
 ) -> Result<bool, String> {
     let unit = names::isolated_php_service(&user.username, php);
-    let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+    let unit_path = config.systemd_unit_dir.join(&unit);
     let root = isolated_php_root(config, runner);
     let config_dir = root.join(format!("{}-{php}", user.username));
     let conf_dir = config_dir.join("conf.d");
@@ -2267,10 +2267,9 @@ fn sync_php(
         }
     } else {
         for php_version in &config.php_versions {
-            let unit_path = config.systemd_unit_dir.join(format!(
-                "{}.service",
-                names::isolated_php_service(&user.username, php_version)
-            ));
+            let unit_path = config
+                .systemd_unit_dir
+                .join(names::isolated_php_service(&user.username, php_version));
             if unit_path.exists() {
                 runner.exec_ok(
                     "systemctl",
@@ -2341,7 +2340,7 @@ fn remove_isolated_php(
     let root = isolated_php_root(config, runner);
     for php in &config.php_versions {
         let unit = names::isolated_php_service(&user.username, php);
-        let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+        let unit_path = config.systemd_unit_dir.join(&unit);
         if unit_path.exists() {
             runner.exec_ok(
                 "systemctl",
@@ -2436,7 +2435,7 @@ fn sync_apps(
                 }
             }
             let unit = names::app_service(&user.username, &app.name);
-            let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+            let unit_path = config.systemd_unit_dir.join(&unit);
             let unit_text = plan::app_unit(user, app, config)?;
             if write_atomic_file(&unit_path, &unit_text, 0o644)? {
                 // A newly written unit is not known to PID 1 until daemon-reload
@@ -2463,7 +2462,7 @@ fn sync_apps(
             continue;
         }
         let unit = names::app_service(&user.username, &app.name);
-        let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+        let unit_path = config.systemd_unit_dir.join(&unit);
         let feature_off = !active || limits.max_apps == 0 || !app.enabled || !app.autostart;
         if unit_path.exists() || runner.is_mock() {
             if feature_off && runner.is_mock() && !unit_path.exists() {
