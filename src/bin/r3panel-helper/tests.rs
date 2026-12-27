@@ -199,6 +199,77 @@ fn running_user_without_domains_keeps_default_php_pool_for_adminer() {
 }
 
 #[test]
+fn app_sync_reloads_systemd_before_enabling_unit() {
+    let mut fixture = fixture("app-sync");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                max_apps: Some(1),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "/usr/bin/python3 app.py".to_string(),
+                env_json: r#"{"MODE":"live"}"#.to_string(),
+                port: Some(3000),
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert_eq!(
+        fixture.store.user(user.id).unwrap().unwrap().state,
+        "running"
+    );
+    let unit = fixture.root.join("systemd/r3panel-app-shop-bot.service");
+    assert!(unit.exists());
+    let unit_text = fs::read_to_string(&unit).unwrap();
+    assert!(unit_text.contains("NetworkNamespacePath=/run/netns/r3panel-shop"));
+    assert!(unit_text.contains("Slice=user-30000.slice"));
+    assert!(!unit_text.contains("MODE=live"));
+    let env_file = fixture.root.join("run/shop/apps/bot.env");
+    assert!(fs::read_to_string(&env_file).unwrap().contains("MODE=live"));
+    assert!(fixture.root.join("homes/shop/logs/apps/bot.log").exists());
+    let reload = runner
+        .log
+        .iter()
+        .position(|line| line.contains("systemctl daemon-reload"))
+        .expect("daemon-reload missing");
+    let enable = runner
+        .log
+        .iter()
+        .position(|line| line.contains("enable --now r3panel-app-shop-bot.service"))
+        .expect("app enable missing");
+    assert!(
+        reload < enable,
+        "daemon-reload must precede app enable: {:?}",
+        runner.log
+    );
+}
+
+#[test]
 fn provision_syncs_keys_databases_and_crontab() {
     let mut fixture = fixture("provision-extras");
     let user = add(&mut fixture, hosting::State::Starting);

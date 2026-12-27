@@ -5,6 +5,15 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.5 — 2026-12-27
+
+### Fixed
+
+- Reload systemd immediately after writing a changed or new app unit file and
+  before `systemctl enable --now`, preventing first-time app provisioning from
+  failing with `Unit file ... does not exist` and marking the user `error`.
+  Added a helper regression test asserting daemon-reload precedes app enable.
+
 ## v0.10.4 — 2026-12-27
 
 ### Fixed

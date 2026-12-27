@@ -2439,7 +2439,9 @@ fn sync_apps(
             let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
             let unit_text = plan::app_unit(user, app, config)?;
             if write_atomic_file(&unit_path, &unit_text, 0o644)? {
-                unit_changed = true;
+                // A newly written unit is not known to PID 1 until daemon-reload
+                // completes; reload before enable --now.
+                runner.exec("systemctl", &["daemon-reload".to_string()])?;
             }
             runner.exec(
                 "systemctl",
