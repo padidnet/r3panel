@@ -247,18 +247,24 @@ that user's database. That is the isolation boundary.
     restricted at nginx.
 18. SSH public keys are plain OpenSSH lines, validated by the panel and
     re-validated by the root helper; they are written only to the root-owned
-    `AuthorizedKeysFile` directory using no-follow anchored operations.
-    Tenant Match blocks override `AuthorizedKeysFile` to that directory only,
-    so user-owned `.ssh/authorized_keys` is ignored for tenants; globally the
-    default `.ssh/authorized_keys` paths remain so operator/root logins are not
-    locked out when sshd reloads. sshd Match blocks derive from usernames; SFTP
-    allows password authentication and optional public keys with forwarding
-    and TTY disabled. Panel passwords are synced one-way
-    to `/etc/shadow` by the root helper via `chpasswd` stdin from a root-helper-
-    consumed `0600` file under `<run_dir>/os-passwords/` (directory `0700`,
-    numeric user id name); the file is deleted after success and never logged.
-    With `ssh_password_auth = false` sshd stays key-only and no secret file is
-    written.
+    `/etc/r3panel/ssh/authorized_keys/<username>` directory using no-follow
+    anchored operations. Static sshd `Match Group r3panel-sftp` and
+    `Match Group r3panel-ssh` blocks override `AuthorizedKeysFile` to that
+    directory only, so user-owned `.ssh/authorized_keys` is ignored for tenants;
+    globally the default `.ssh/authorized_keys` paths remain so operator/root
+    logins are not locked out when sshd reloads. Feature gates determine group
+    membership, shell (`nologin`/`bash`) and OS lock state; `ssh_shell_enabled`
+    requires `sftp_enabled`, and disabling SFTP locks the account. SFTP allows
+    password authentication and optional public keys with forwarding and TTY
+    disabled. Panel passwords are synced one-way to `/etc/shadow` by the root
+    helper via `chpasswd` stdin from a root-helper-consumed `0600` file under
+    `<run_dir>/os-passwords/` (directory `0700`, numeric user id name); the
+    file is deleted after success and never logged. With
+    `ssh_password_auth = false` sshd stays key-only and no secret file is
+    written. `php_enabled`, `webdav_enabled` and `cron_enabled` are enforced in
+    the same control/helper boundary; Adminer/Files `auth_request` endpoints
+    check the feature gate after ownership authentication, and app/PHP units
+    run in the per-user network namespace with hardened sandboxes.
 19. File access authorization accepts only a valid panel session cookie, HTTP
     Basic panel password, or scoped API token (`files:read` for
     GET/HEAD/OPTIONS/PROPFIND, `files:write` for mutating methods), applies the

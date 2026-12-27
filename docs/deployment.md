@@ -16,11 +16,20 @@ sudo ./scripts/install.sh
 ```
 
 It installs the required apt packages on Debian/Ubuntu (nginx, MariaDB, cron,
-OpenSSH, curl/wget/tar/unzip/openssl, dig and default PHP FPM/CLI/MySQL
-packages), creates the `r3panel` system user and `r3panel-web` group, installs
-both binaries, embeds all configuration/units, and resolves the latest upstream
-releases at install time from GitHub Releases, verifying each downloaded asset
-against the SHA-256 digest published in the release metadata:
+OpenSSH, curl/wget/tar/unzip/openssl, dig, `acl`, and every available PHP
+version in `R3PANEL_PHP_VERSIONS` (default `8.2 8.3 8.4 8.5`) with FPM, CLI,
+MySQL and the production extension baseline `bcmath curl exif fileinfo gd
+imagick intl mbstring mysqli opcache pdo-mysql pdo-sqlite redis soap sockets
+xml zip`), creates the `r3panel` system user plus `r3panel-web`, `r3panel-sftp`
+and `r3panel-ssh` groups, installs both binaries, embeds all
+configuration/units, and resolves the latest upstream releases at install time
+from GitHub Releases, verifying each downloaded asset against the SHA-256
+digest published in the release metadata. When `GITHUB_TOKEN` is exported the
+installer/updater authenticate their GitHub API requests to avoid anonymous
+rate limits; without it they use the public API. The installer writes hardened
+`/etc/php/<ver>/fpm/conf.d/99-r3panel.ini` (`expose_php = Off`, disabled
+exec/shell functions) for every detected PHP version and pre-creates
+`/run/php`, `/run/netns` and `/etc/r3panel/php`:
 
 | Asset | Version | Integrity |
 |---|---|---|
@@ -167,13 +176,19 @@ manifest knows exactly what the installer created.
 `/run/r3panel` and its `queue` are recreated by tmpfiles at boot; `r3panel init`
 also creates them for a first run. `init` normalizes the modes of existing
 state, runtime, queue and user-root directories; the user root must exist, and
-a wrong mode is only repaired if `r3panel` owns it. The runtime root is `0751`
-so a user can traverse to its runtime sockets, while each per-user runtime
-directory is `0510`: owner-traversable, group-traversable for nginx, and not
-writable by the user. `/etc/r3panel` is `0751` and
-`/etc/r3panel/authorized_keys` is `0711` (root-owned, traverse-only) so sshd can
-read the exact root-owned authorized-keys file without letting users list the
-directory; `r3panel.conf` remains `0640` root:`r3panel-web`.
+a wrong mode is only repaired if `r3panel` owns it. `/home` (the user root) is
+`0711` `root:root` so nginx/sshd can traverse known paths without listing host
+users. The runtime root is `0751` so a user can traverse to its runtime
+sockets, while each per-user runtime directory is `0510`: owner-traversable,
+group-traversable for nginx, and not writable by the user. `/etc/r3panel` is
+`0751`, `/etc/r3panel/ssh` is `0711`, and `/etc/r3panel/ssh/authorized_keys` is
+`0711` (root-owned, traverse-only) so sshd can read the exact root-owned
+authorized-keys file without letting users list the directory;
+`r3panel.conf` remains `0640` root:`r3panel-web`. Non-web accounts keep a
+private `0700` home; accounts with a PHP/static domain get `0711` so nginx can
+traverse to their web roots while `readdir` remains blocked. Web subtrees are
+setgid `2750` owned `<user>:r3panel-web` so uploaded files are readable by
+nginx; per-user PHP isolated config dirs are created under `/etc/r3panel/php`.
 
 The cron wrapper is invoked through `/bin/sh` because `/run` is commonly
 mounted `noexec`.
@@ -187,10 +202,18 @@ The installer writes:
   files routes. Both site and panel servers write the JSON
   `/var/log/nginx/r3panel-bandwidth.log` using `log_format r3panel_bandwidth`.
 - `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
-  `files.conf`, and the initial `generated/tenants.map` (which maps
-  `$r3panel_bw_limit` to each user's over-limit marker and `$r3panel_rate` to
-  the per-host response rate cap). `site.conf` also serves the ACME HTTP-01
-  webroot at `/.well-known/acme-challenge/` before host-map routing.
+  `files.conf`, and the initial `generated/tenants.map`. The generated map is
+  data-only (`map` directives) and carries the verified host table
+  (`$r3panel_known`, `$r3panel_kind`, `$r3panel_root`, `$r3panel_socket`,
+  `$r3panel_proxy`, `$r3panel_spa`, `$r3panel_php_value`,
+  `$r3panel_ready`, `$r3panel_bw_limit`, `$r3panel_rate`), per-username Adminer
+  sockets and the sub-path route maps (`$r3panel_route`,
+  `$r3panel_route_suffix`, `$r3panel_route_kind`, `$r3panel_route_proxy`,
+  `$r3panel_route_root`). `locations.conf` dispatches `php` FastCGI, `static`
+  direct files, `app` reverse proxy and route overrides in priority order;
+  `$r3panel_rate` applies `limit_rate` and app proxies support WebSocket
+  upgrade headers. `site.conf` also serves the ACME HTTP-01 webroot at
+  `/.well-known/acme-challenge/` before host-map routing.
 - systemd units in `/etc/systemd/system/`: `r3panel.service`,
   `r3panel-helper.service`, `r3panel-helper-boot.service`,
   `r3panel-helper.timer`, `r3panel-queue.path`, `r3panel-dufs@.service`,
@@ -201,16 +224,26 @@ The installer writes:
 
 `r3panel-helper-boot.service` runs `r3panel-helper boot` before php-fpm and nginx
 at boot; it recreates `/run/r3panel/<username>` directories, the Dufs backend dir,
-each running user's `ready` file and any stored bandwidth over-limit marker
-without reprovisioning databases/pools. The
+each running user's `ready` file and any stored bandwidth over-limit marker, and
+restores per-user network namespaces before app/isolated-PHP units start,
+without reprovisioning databases/pools. Long-running apps are enabled as
+per-app transient-persistent systemd units (`r3panel-app-<username>-<app>`)
+running directly (no shell) inside the user slice and netns; isolated PHP uses
+`r3panel-php-<username>-<ver>.service` with a private FPM master. The helper
+sandbox permits netns/veth/nftables/loopback setup and sysctl writes (and
+tolerates host kernels that deny namespace creation with warnings rather than
+bricking provisioning) and writes `/etc/mysql/mariadb.conf.d/90-r3panel-netns.cnf`
+so MariaDB is reachable at the per-user veth host address through the namespace
+DNAT rule. The
 path unit and timer trigger `r3panel-helper.service` (`reconcile`); it is not
 enabled directly. Its sandbox allows writes to `/etc/cron.d` and
 `/var/spool/cron/crontabs` (legacy crontab cleanup) in addition to `/home`,
 `/run` and the panel state directories. `r3panel-dufs@<username>.service` and
-`r3panel-files@<username>.socket` instances are managed by the helper. Dufs is
-always-on for every provisioned user; the proxy service
-`r3panel-files@<username>.service` is socket-activated and exits after 30 idle
-seconds. Cron jobs are dispatched from `/etc/cron.d/r3panel` into transient
+`r3panel-files@<username>.socket` instances are managed by the helper. They
+are enabled for users whose effective `webdav_enabled` gate is true (default);
+disabling the gate stops/disables both units and `/v1/files/authorize` denies
+requests. The proxy service `r3panel-files@<username>.service` is
+socket-activated and exits after 30 idle seconds. Cron jobs are dispatched from `/etc/cron.d/r3panel` into transient
 systemd units inside each user's standard slice.
 
 `r3panel.service` runs `r3panel serve`, the unix-socket JSON API. It runs as
@@ -247,9 +280,11 @@ keep the 12-character minimum.
 
 Adding the user writes a queue request; systemd starts the helper, which
 creates the Unix user, home, quota, MariaDB `unix_socket` account (no default
-database), pool, root-owned SSH key file, sshd Match block, and always-on
-Dufs/socket units. Each user starts with zero databases; create custom-named
-databases with `r3panel database add <user> <name>`.
+database), the shared or isolated PHP configuration, per-user netns/veth/nft
+rules, root-owned SSH key file, static sshd group membership/shell/lock state,
+enabled feature-gated units including Dufs/files when `webdav_enabled`. Each user starts
+with zero databases; create custom-named databases with `r3panel database add
+<user> <name>`.
 
 ## 6. Domains: authorization and routing
 
@@ -352,6 +387,45 @@ de-route a host.
 - Only verified hosts enter the nginx map. The proof lives in
   `/var/lib/r3panel-verified/verified.db` (root, `0700`); the panel's
   `verify_status` column is advisory and cannot route a host.
+
+### Targets and sub-path routes
+
+A domain target is one of:
+
+- `php` (default): `web_path` is the document root under the user's home and
+  requests are served through the user's `<username>` pool for the domain's PHP
+  version. Per-domain `php_settings_json` (whitelist: `memory_limit`,
+  `max_execution_time`, `upload_max_filesize`, `post_max_size`,
+  `display_errors`, `max_input_vars`, `date.timezone`) is passed as
+  `PHP_VALUE` through nginx; `php_extensions_json` accepts IDs from the
+  approved baseline catalogue (in shared mode only extensions already enabled
+  globally are accepted; isolated mode renders them into the user's private
+  `PHP_INI_SCAN_DIR`).
+- `static`: nginx serves `web_path` directly. `--spa` / `spa_fallback` serves
+  `index.html` for unmatched paths.
+- `app`: reverse-proxies to an app's port (or an explicit `target_port`) at the
+  user's netns veth address. The original request path and query string are
+  preserved for the app (including WebSocket upgrades).
+
+Optional sub-path routes attach an app or static directory to a verified
+domain without changing its main target:
+
+```sh
+r3panel domain route add shop shop.example.com /api/ --app bot
+r3panel domain route add shop shop.example.com /assets/ --static --web-path public_html/assets
+r3panel domain route list shop shop.example.com
+r3panel domain route delete shop shop.example.com <route-id>
+```
+
+Routes are stored in `domain_path_routes` and only appear in the map while
+their parent domain is verified/routed and feature gates allow the target.
+Longest `path_prefix` wins; route matching takes precedence over the main
+domain target (including PHP files). Static route requests strip the prefix and
+serve the remainder from `<home>/<route web_path>/` (the helper creates that
+directory with web permissions); app routes proxy to the app port/path and
+preserve the prefix so `/api/x` reaches the app as `/api/x`. API/CLI/TUI/WebUI
+manage the same rows, and the generated map is validated root-side by
+`map::render_checked` before nginx reload.
 
 ## 7. TLS (optional, operator-managed)
 
@@ -557,7 +631,7 @@ JSON modes.
 `doctor --fix` repairs panel-owned state only: it creates a missing state
 directory (`0750`), runtime directory (`0751`), queue (`0700`), and the SQLite
 database at the current schema, and it restores those modes on directories that
-already exist. It also restores `0755` on an existing user root and `0600` on
+already exist. It also restores `0711` on an existing user root and `0600` on
 the database file. It does **not** create the user root — that is an
 operator-provided mount point, and
 silently creating it could hide an unmounted filesystem — and it never creates
@@ -917,8 +991,8 @@ backup/rollback.
 ## 11. SFTP
 
 User files are accessed with OpenSSH `internal-sftp`; no `sshd_config` Match
-blocks are maintained by hand. The helper writes `/etc/ssh/r3panel.conf`
-(root-owned `0644`) after every change that affects users. Add one line near
+blocks are maintained by hand. The helper writes the static
+`/etc/ssh/r3panel.conf` (root-owned `0644`). Add one line near
 the top of `/etc/ssh/sshd_config`, before any `Match` block:
 
 ```text
@@ -937,36 +1011,61 @@ sshd -t
 systemctl reload ssh
 ```
 
-The generated include keeps normal operator/root key paths globally and adds
-the root-owned managed directory:
+The generated include is static (no per-user `Match User` blocks, so adding or
+removing tenants never reloads sshd) and uses two scalable group gates:
 
 ```text
-AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /etc/r3panel/authorized_keys/%u
-```
+AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 /etc/r3panel/ssh/authorized_keys/%u
+PasswordAuthentication yes
+PubkeyAuthentication yes
 
-and overrides the key location for each tenant Match block so tenant keys can
-only come from the root-owned managed directory:
-
-```text
-Match User <username>
+Match Group r3panel-sftp
+    AuthorizedKeysFile /etc/r3panel/ssh/authorized_keys/%u
     ChrootDirectory /home
-    ForceCommand internal-sftp -d /<username>
-    AuthorizedKeysFile /etc/r3panel/authorized_keys/%u
-    ...
-    PasswordAuthentication yes
-    PubkeyAuthentication yes
+    ForceCommand internal-sftp
+    AllowAgentForwarding no
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    PermitTunnel no
+    PermitTTY no
+    X11Forwarding no
+    DisableForwarding yes
+    PermitUserRC no
+
+Match Group r3panel-ssh
+    AuthorizedKeysFile /etc/r3panel/ssh/authorized_keys/%u
+    AllowAgentForwarding no
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    PermitTunnel no
+    X11Forwarding no
+    PermitTTY yes
+    ForceCommand /usr/bin/systemd-run --user --pty --wait --collect --slice=app.slice /bin/bash --login
+    PermitUserRC no
+
+Match all
 ```
 
-This keeps root/operator logins that rely on `/root/.ssh/authorized_keys` (or
-another system account's `.ssh`) working after the helper reloads sshd, while
-tenants still cannot install SSH keys outside panel control.
+The global `AuthorizedKeysFile` keeps normal `.ssh/authorized_keys` and
+`.ssh/authorized_keys2` for root/operator logins and adds the managed path;
+tenant accounts are in one of the two managed groups, where each Match block
+overrides `AuthorizedKeysFile` to only the root-owned
+`/etc/r3panel/ssh/authorized_keys/%u` directory (`/etc/r3panel/ssh` and
+`authorized_keys` are `0711 root:root` traverse-only directories, files
+`0644 root:root`). Users outside both groups are locked, get nologin and are
+therefore unable to log in.
 
-`/home` stays root-owned `0755` because OpenSSH requires a root-owned
-chroot. Each user's `/home/<username>` home stays user-owned `2750`; the SFTP
-login starts inside that tree, and the full home is visible to the user. The
-helper writes each user's validated public keys to
-`/etc/r3panel/authorized_keys/<username>` (root-owned `0644`); for tenant
-accounts user-owned `.ssh/authorized_keys` is not consulted.
+`/home` stays root-owned `0711` because OpenSSH requires a root-owned chroot
+and nginx must traverse known home paths. Each user's home is user-owned `0711`
+when the account has a PHP/static web domain (traverse without listing) and
+`0700` otherwise; web directories are `2750 <user>:r3panel-web`. The helper
+keeps each account in exactly one of the two groups according to effective
+limits and lifecycle: `sftp_enabled=true, ssh_shell_enabled=false` adds
+`r3panel-sftp` with `/usr/sbin/nologin`; `ssh_shell_enabled=true` (requires
+`sftp_enabled=true`) adds `r3panel-ssh` with `/bin/bash` and unlocks the
+account; `sftp_enabled=false` removes both groups, sets nologin and locks the
+OS account. Stopped users are removed from the shell group and locked while
+their SFTP group membership/keys follow `sftp_enabled`.
 
 Password authentication is enabled alongside optional public keys by default
 (`ssh_password_auth = true` in `r3panel.conf`). When a panel password is created
@@ -986,8 +1085,10 @@ r3panel key remove shop 1
 
 or through the JSON API endpoints in section 9. Every key add/remove is
 audited. Raw `rsync` over SSH is not supported with `ForceCommand internal-sftp`;
-use `sftp`, `lftp mirror`, `rclone sync`, or a GUI SFTP client. The panel does
-not run a shell for users.
+use `sftp`, `lftp mirror`, `rclone sync`, or a GUI SFTP client. Interactive SSH
+shell is off by default and enabled only by the `ssh_shell_enabled` gate (which
+requires `sftp_enabled`) via the `r3panel-ssh` group and the systemd user
+slice.
 
 `stopped` is a web/cron lifecycle state, not a file-access lock: SFTP keys,
 Dufs and databases keep working while a user is stopped. A future separate
@@ -1013,7 +1114,8 @@ sockets under `/run/r3panel/<username>`:
   the public socket to it when needed. Dufs itself does not support systemd's
   `LISTEN_FDS`.
 
-The per-user Dufs unit is always-on from provisioning until deletion; stopping
+The per-user Dufs unit is enabled by the `webdav_enabled` gate from
+provisioning until deletion or gate disable; stopping
 a user leaves file access available, matching SFTP. Deletion stops and disables
 the Dufs service, the proxy socket and the proxy service, then removes the
 user's authorized-keys file, databases, crontab and runtime directory.
@@ -1130,28 +1232,115 @@ cron/webhooks or an external worker.
 
 ## 15. Hosting packages
 
-Packages are flat named limit sets. `0` means unlimited for every numeric
-limit. A user has at most one package plus optional per-user overrides for
-quota/inodes, bandwidth, domain/database/key/cron counts and PHP. Effective
-quota, inode and PHP values are materialized on the user row; inherited values
-are refreshed when a package changes and explicit overrides survive. Count
-limits are enforced in the shared control layer, so CLI, API and TUI return the
-same conflict.
+Packages are flat named limit sets. A user has at most one package plus
+optional per-user overrides for quota/inodes, bandwidth, domain/database/app/key/
+cron counts, PHP and feature gates. Effective quota, inode and PHP values are
+materialized on the user row; inherited values are refreshed when a package
+changes and explicit overrides survive. Count limits are enforced in the shared
+control layer, so CLI, API and TUI return the same conflict.
+
+- `max_ssh_keys` and `max_cron_jobs` use `0` = unlimited (legacy behaviour).
+- `max_domains` defaults to `1`; `0` disables domain routing.
+- `max_databases` defaults to `1`; `0` blocks database creation.
+- `max_apps` defaults to `0`; `0` disables app hosting and app targets/routes.
+- Boolean gates `sftp_enabled` (default true), `webdav_enabled` (true),
+  `ssh_shell_enabled` (false; invalid when `sftp_enabled=false`), `php_enabled`
+  (true) and `cron_enabled` (true) accept explicit overrides; `php_mode` is
+  `shared` (default) or `isolated`.
 
 ```sh
 r3panel package list
 r3panel package add starter --quota-mb 2048 --quota-inodes 100000 \
     --bandwidth-mb 50000 --max-domains 2 --max-databases 2 \
-    --max-ssh-keys 2 --max-cron-jobs 2 --default-php 8.2
+    --max-ssh-keys 2 --max-cron-jobs 2 --max-apps 2 \
+    --sftp-enabled true --webdav-enabled true --ssh-shell-enabled false \
+    --php-enabled true --php-mode isolated --cron-enabled true \
+    --default-php 8.2
 r3panel package update starter --quota-mb 3072
 r3panel user add blog --package starter
 r3panel user package blog none
 r3panel user overrides blog
 r3panel user override blog --quota-mb 4096 --bandwidth-mb 5000 --php 8.3
+r3panel user override blog --max-apps 1 --php-mode shared --cron-enabled false
 r3panel user override blog --clear-quota-mb
 r3panel user override blog --clear          # drop all overrides
 r3panel package remove starter              # only when no user references it
 ```
+
+### Feature-gated services
+
+The helper evaluates effective limits before creating or enabling any resource:
+
+- `sftp_enabled=false` removes the user from both SSH groups, sets nologin and
+  locks the OS account, removes managed keys, and makes the panel files route
+  unavailable.
+- `webdav_enabled=false` stops/disables the user's Dufs and files socket units
+  and denies `/files/<username>/` at nginx `auth_request`; the user's files
+  remain on disk and SFTP/cron/PHP can still access them.
+- `ssh_shell_enabled=true` (requires SFTP enabled) moves the account into
+  `r3panel-ssh` with `/bin/bash` and a systemd-run login shell; otherwise it
+  stays in the SFTP-only `r3panel-sftp` group with `nologin`.
+- `php_enabled=false` removes shared pools/isolated PHP units, stops PHP/Adminer
+  routing, and rejects PHP domains/routes.
+- `cron_enabled=false` leaves the user out of the cron dispatcher schedule and
+  clears legacy crontabs; cron jobs remain stored but do not execute.
+- `max_apps=0` stops/disables app units and excludes app domains/routes from the
+  map; `max_domains=0` excludes all hostnames for that user; `max_databases=0`
+  rejects database creation.
+
+Stopping a user keeps enabled SFTP/Dufs/database access but disables web,
+PHP/app units and cron, and locks shell access; starting re-applies the gates.
+
+### Long-running apps
+
+Apps are direct-argv systemd services (no shell), one unit per
+`<username>/<app>`, running as the user in the standard user slice and the
+user's network namespace. Supported runtime labels are `python`, `node`, `lua`,
+`binary` and `custom`; the command's executable must stay under the user's home
+or an approved system prefix (`/usr/bin`, `/usr/local/bin`, `/bin`, etc.).
+Environment JSON is stored and written as a root-owned `0600` environment file
+in the run directory; app logs append to `<home>/logs/apps/<app>.log` and are
+tail-read by the panel. An optional port (1024–65535) allows a domain or route
+to reverse-proxy to the app through its veth address; with no port the app is a
+worker/bot. `autostart` controls whether enabling the user starts the app;
+`enabled`/start/stop/restart actions converge the unit. Deleting an app is
+rejected while a domain or route references it unless the relationship is
+removed first.
+
+The per-user network namespace is named `r3panel-<username>`, with veth pair
+`r3h<uid>`/`r3n<uid>` and a deterministic `/30` in `10.200.0.0/16` derived from
+`uid` (`(uid - 20000) % 16384`). The host side masquerades and the namespace
+DNATs loopback TCP 3306 to the host veth address; nginx reaches app ports at the
+namespace IP. Hosts that disallow namespace creation (for example restricted
+CI containers) log a helper warning and continue provisioning without netns;
+full app networking requires the helper's `CAP_SYS_ADMIN`/`CAP_NET_ADMIN`
+capabilities in the systemd unit.
+
+### PHP versions, settings and isolated mode
+
+`r3panel php versions` / `GET /v1/php/versions` lists configured versions
+(`php_versions`) and the global baseline extensions enabled by the installer:
+`bcmath curl exif fileinfo gd imagick intl mbstring mysqli opcache pdo_mysql
+pdo_sqlite redis soap sockets xml zip`. Every version gets
+`/etc/php/<ver>/fpm/conf.d/99-r3panel.ini` with hardened `expose_php` and
+`disable_functions`. Shared mode uses the per-version FPM master and one pool
+per user/version listening on `/run/php/php<ver>-fpm-<username>.sock`; Adminer
+uses the user's default/latest PHP domain socket from the map. Isolated mode
+disables shared pools for the user and runs `r3panel-php-<username>-<ver>.service`
+from `/etc/r3panel/php/<username>-<ver>/php-fpm.conf` with
+`PHP_INI_SCAN_DIR=/etc/r3panel/php/<username>-<ver>/conf.d`; the helper writes
+`90-extensions.ini` from the union of approved per-domain extensions.
+
+Per-domain PHP settings are restricted to `memory_limit`, `max_execution_time`,
+`upload_max_filesize`, `post_max_size`, `display_errors`, `max_input_vars` and
+`date.timezone` with strict value validation and are passed to FastCGI as
+`PHP_VALUE`. Unknown keys (for example `disable_functions`, `open_basedir` or
+`auto_prepend_file`) are rejected. In shared mode per-domain extensions must
+already be in the global baseline; isolated mode accepts only the approved
+baseline catalogue and renders toggles per domain version. CLI flags
+`--php-ini KEY=VALUE` and `--php-ext a,b` on `domain add/update`, plus the API
+`php_settings_json` / `php_extensions_json` fields, the TUI form and WebUI INI/
+extension panel all use the same validator.
 
 `bandwidth_mb` is a monthly MiB transfer allowance (`0` unlimited), not a
 Mbps speed cap. The helper tallies the nginx JSON access log
@@ -1248,9 +1437,10 @@ SSH/SFTP sessions and the per-user manager already run in the same standard
 `user-<uid>.slice`, so the drop-in limits apply to them without custom session
 wrappers. Cron jobs are transient systemd units launched in the same slice by
 the root cron dispatcher; their per-job `timeout`/`ulimit`/memory limits remain
-extra guards. PHP-FPM intentionally remains a shared per-version master bounded
-by its pool configuration; per-user PHP masters are not the dense-host default
-and no fake backend is advertised.
+extra guards. Shared PHP uses per-version FPM masters bounded by per-user pools;
+isolated PHP selects per-user masters in the same slice/netns and is opt-in per
+user/package via `php_mode=isolated`. App units and isolated PHP units always
+join the user's slice and netns.
 
 `bandwidth_rate_kbps` is emitted as a numeric `$r3panel_rate` entry (bytes/s)
 in the generated nginx map and applied with `limit_rate $r3panel_rate;` in

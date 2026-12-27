@@ -42,7 +42,7 @@ server; there is no notion of a zone, region or cluster in the core.
 | **php-fpm** | user PHP execution | root master, per-pool uid drop |
 | **MariaDB** | user databases | unix socket |
 | **OpenSSH** | user SFTP over `internal-sftp`, parent chroot | root daemon, user session uid |
-| **Dufs** | per-user web file manager and WebDAV over a Unix socket | user uid, always-on `r3panel-dufs@<username>.service` |
+| **Dufs** | feature-gated per-user web file manager and WebDAV over a Unix socket | user uid, `r3panel-dufs@<username>.service` when `webdav_enabled` |
 | **cron** | root cron include dispatches transient systemd units from SQLite | user uid inside `user-<uid>.slice` |
 | **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
@@ -59,8 +59,10 @@ server blocks; an optional, operator-owned include adds `:443`.
 | `r3panel-helper.service` | one-shot root run: drain the queue, purge expired users, reload nginx/php-fpm |
 | `r3panel-queue.path` | starts the helper when a request file appears |
 | `r3panel-helper.timer` | hourly trigger: bandwidth accounting, queue backstop and purge |
-| `r3panel-dufs@.service` | always-on per-user Dufs on the private backend socket |
+| `r3panel-dufs@.service` | per-user Dufs on the private backend socket, enabled by `webdav_enabled` |
 | `r3panel-files@.socket` / `r3panel-files@.service` | public `files.sock` owned root:`r3panel-web`, bridged on demand by `systemd-socket-proxyd` |
+| `r3panel-app-<username>-<app>.service` | helper-generated long-running app unit in the user slice/netns |
+| `r3panel-php-<username>-<ver>.service` | helper-generated isolated per-user PHP-FPM master |
 
 The helper is never called by the panel. The panel writes a user id into
 `/run/r3panel/queue` and sets the desired state in SQLite; systemd starts the
@@ -196,19 +198,24 @@ read-only role remains an additive future change.
 |---|---|---|
 | file tree | `<user_root>/<username>` | `/home/shop` |
 | runtime dir | `<run_dir>/<username>` | `/run/r3panel/shop` |
-| FastCGI socket | `<run_dir>/<username>/web.sock` | `/run/r3panel/shop/web.sock` |
-| PHP-version socket | `<run_dir>/<username>/web-<php>.sock` | `/run/r3panel/shop/web-8.5.sock` |
+| FastCGI socket | `/run/php/php<php>-fpm-<username>.sock` | `/run/php/php8.2-fpm-shop.sock` |
 | public files socket | `<run_dir>/<username>/files.sock` | `/run/r3panel/shop/files.sock` |
 | Dufs backend socket | `<run_dir>/<username>/dufs/dufs.sock` | `/run/r3panel/shop/dufs/dufs.sock` |
-| authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/authorized_keys/shop` |
+| authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/ssh/authorized_keys/shop` |
+| isolated PHP config | `/etc/r3panel/php/<username>-<php>/conf.d` | `/etc/r3panel/php/shop-8.2/conf.d` |
+| netns / veth | `r3panel-<username>`, `r3h<uid>`/`r3n<uid>` | `r3panel-shop`, `r3h30000`/`r3n30000` |
+| app log | `<user_root>/<username>/logs/apps/<app>.log` | `/home/store/logs/apps/bot.log` |
+| app unit | `r3panel-app-<username>-<app>.service` | `r3panel-app-shop-bot.service` |
 | Unix user / group | `<username>` | `shop` |
 | database | `<username>_<suffix>` | `shop_db` |
 | database user | `<username>` | `shop` |
 | cron schedule | `/etc/cron.d/r3panel` root dispatcher line + `/run/r3panel/<username>/cron/<job>` wrapper | `--unit=r3panel-cron-30000-1`, `--slice=user-30000.slice` |
 | Dufs service | `r3panel-dufs@<username>.service` | `r3panel-dufs@shop.service` |
 | files proxy | `r3panel-files@<username>.socket` / `.service` | `r3panel-files@shop.socket` |
-| PHP pool | `<pool_dir>/<username>.conf` | `/etc/php/8.2/fpm/pool.d/shop.conf` |
+| Shared PHP pool | `<pool_dir>/<username>.conf` | `/etc/php/8.2/fpm/pool.d/shop.conf` |
+| Isolated PHP unit | `r3panel-php-<username>-<php>.service` | `r3panel-php-shop-8.2.service` |
 | web group | `r3panel-web` | — |
+| SSH groups | `r3panel-sftp`, `r3panel-ssh` | — |
 
 No module may concatenate these names itself. Database suffixes are validated
 by the panel and stored as the full `<username>_<suffix>` name.
@@ -286,40 +293,54 @@ does not create `<username>.<zone>` names; an external control plane may add one
 through the API as a bootstrap, but that is not default behaviour.
 
 Domains are validated (`[a-z0-9-]` labels, two or more, punycode only) and
-stored as host → user. The panel only records bindings; the **root helper**
-renders the nginx `map`s (known host, derived root, derived socket, derived
-readiness) after validating every row, and rewrites them on every reconcile.
-The panel has no write access to nginx configuration, so a panel compromise
-cannot choose a filesystem root or a FastCGI socket. See the routing-policy
-boundary in SECURITY.
+stored as host → user with a target kind (`php`, `static` or `app`), relative
+web path, per-domain PHP settings/extensions, SPA fallback or app/port target,
+and optional `domain_path_routes` sub-path routes to apps/static directories.
+The panel only records validated desired state; the **root helper** renders the
+data-only nginx `map`s (verified hosts, kinds, roots, sockets, proxies, SPA
+flags, PHP_VALUE, readiness/bandwidth markers, Adminer sockets and route
+match/suffix/kind/proxy/root maps) after re-validating every row, and rewrites
+them on reconcile. Route matching is longest-prefix first and precedes the
+domain's main target; static routes strip the prefix under the route web_path,
+app routes preserve the request URI/query. Feature gates (`max_domains`,
+`php_enabled`, `max_apps`, PHP mode, per-domain extension policy) are resolved
+in the shared control service and re-enforced by the helper before any map row,
+pool or unit exists. The panel has no write access to nginx configuration, so a
+panel compromise cannot choose a filesystem root, proxy target or FastCGI
+socket. See the routing-policy boundary in SECURITY.
 
 ## Files: SFTP and Dufs
 
-OpenSSH `internal-sftp` uses the root-owned parent `/home` as its chroot
-and a generated per-user `Match User <username>` block with
-`ForceCommand internal-sftp -d /<username>`. The user tree stays user-owned
-`2750`, so the whole tree is visible to the user and new files get user
-ownership. The generated include keeps normal `.ssh/authorized_keys` paths
-globally for operator/root logins, adds the root-owned managed directory
-`/etc/r3panel/authorized_keys/%u`, and restricts each tenant Match block to
-that managed directory only. The helper validates stored keys again before
-writing them and never trusts user-owned `.ssh/authorized_keys` for tenants.
-New root-helper accounts use `*` in the shadow password field so OpenSSH permits
-public-key authentication while password/keyboard-interactive auth remains
-disabled.
+OpenSSH `internal-sftp` uses the root-owned parent `/home` (`0711`) as its
+chroot. `/etc/ssh/r3panel.conf` is static with two group gates:
+`r3panel-sftp` (SFTP chroot, `ForceCommand internal-sftp`, no TTY/forwarding)
+and `r3panel-ssh` (systemd-run login shell in the user slice, enabled only by
+`ssh_shell_enabled`, which requires `sftp_enabled`). There are no per-user
+`Match User` blocks, so tenant create/delete never reloads sshd. The helper
+keeps group membership, shell (`nologin`/`bash`) and OS lock/unlock in sync
+with effective gates and lifecycle; both groups override `AuthorizedKeysFile`
+to the root-owned `/etc/r3panel/ssh/authorized_keys/%u` directory (`0711`
+traverse-only dirs, `0644` files), while the global setting keeps
+`.ssh/authorized_keys` for operator/root logins. The helper validates stored
+keys again before no-follow writing and never trusts user-owned
+`.ssh/authorized_keys` for tenants. Homes are `0711` for users with web domains
+so nginx can traverse known paths (and `0700` otherwise); web directories are
+setgid `2750 <user>:r3panel-web`. New root-helper accounts use `*` in the
+shadow password field so OpenSSH permits public-key authentication while
+password/keyboard-interactive auth remains disabled.
 
-Dufs is always-on per user (`r3panel-dufs@../.service`) and runs as the user
-uid/gid against `/home/<username>`. It binds a private backend socket under
-`/run/r3panel/<username>/dufs/`; the public `/run/r3panel/<username>/files.sock` is owned
-root:`r3panel-web` by `r3panel-files@<username>.socket` and bridged by the
-socket-activated `systemd-socket-proxyd` template `r3panel-files@<username>.service`.
-nginx terminates the panel host route `/files/<username>/` and calls
-`/v1/files/authorize` with `auth_request`. That endpoint accepts either the
-panel session cookie or HTTP Basic panel credentials (for WebDAV clients),
-applies the shared login throttle, and checks user assignment. Credentials
-are stripped before proxying to Dufs. `stopped` leaves both file services
-available; delete stops/disables the units and removes the root-owned key file
-and sshd Match block.
+Dufs is feature-gated by `webdav_enabled` (`r3panel-dufs@<username>.service`
+plus the `r3panel-files@<username>.socket` proxy) instead of always-on. It runs
+as the user uid/gid against `/home/<username>`, binds a private backend socket
+under `/run/r3panel/<username>/dufs/`, and the public
+`/run/r3panel/<username>/files.sock` is owned root:`r3panel-web`. nginx
+terminates `/files/<username>/` and calls `/v1/files/authorize` with
+`auth_request`, which checks panel session/Basic/scoped token auth, account
+ownership and the `webdav_enabled` gate, applies the login throttle, and strips
+credentials before proxying to Dufs. Disabling the gate stops/disables the
+units and denies authorization; data on disk is untouched. `stopped` leaves
+enabled file services available; delete stops/disables the units and removes
+the root-owned key file and group membership.
 
 Ownership is proven before a host is routed:
 
@@ -1396,3 +1417,28 @@ execute the updater directly as the primary path, exposing an update endpoint
 to the network/WebUI, parsing update commands/URLs/paths from the queue
 marker, having the helper stop its own service, and keeping an old SQLite
 handle open across state replacement/rollback.
+
+
+## ADR-063 — Schema v20 feature gates, apps, PHP modes and sub-path routes
+
+Schema v20 adds package/override feature gates (`sftp_enabled`,
+`webdav_enabled`, `ssh_shell_enabled`, `php_enabled`, `php_mode`, `max_apps`,
+`cron_enabled`, with `max_domains`/`max_databases` defaulting to 1 and 0
+disabling routing/creation), first-class `apps`, three-kind `domains`
+(`php`/`static`/`app`) and `domain_path_routes`. The shared control layer
+validates every mutation and the root helper re-validates/resolves effective
+limits before converging services. Apps run as direct-argv systemd units (no
+shell) in the user slice and private netns; PHP has multi-version shared pools
+(`/run/php/php<ver>-fpm-<username>.sock`) and optional isolated per-user masters
+with private `PHP_INI_SCAN_DIR` and approved extension toggles, while per-domain
+INI settings are strictly whitelisted and passed via FastCGI `PHP_VALUE`.
+Routing stays data-only: generated maps carry verified host targets and route
+match/suffix/kind/proxy/root tables, rendered only after validation, with
+longest-prefix precedence and static prefix stripping/app URI preservation.
+SSH uses static two-group gates rather than per-user Match blocks, and home
+mode is `0711` only when Nginx needs traversal (`0700` otherwise) under
+`0711 root:root` `/home`. Rejected: per-user sshd Match rewrites, arbitrary
+PHP INI/extension input, panel-authored nginx directives, per-app root daemons,
+and default-on app hosting. The WebUI/API/CLI/TUI share the same validation and
+OpenAPI parity tests; optional `GITHUB_TOKEN` authentication is used only for
+GitHub API download rate limits, never stored in state.

@@ -5,6 +5,47 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+### Added
+
+- Schema v20 modular hosting model: package/per-user feature gates
+  (`sftp_enabled`, `webdav_enabled`, `ssh_shell_enabled`, `php_enabled`,
+  `php_mode`, `max_apps`, `cron_enabled` plus existing count limits),
+  first-class `apps`, three-kind `domains` (`php`/`static`/`app`) and
+  `domain_path_routes` for sub-path app/static routing. Defaults keep SFTP,
+  WebDAV, PHP (shared) and cron enabled, SSH shell disabled, `max_domains`/
+  `max_databases` 1, and app hosting disabled (`max_apps` 0).
+- Long-running app hosting for Python, Node.js, Lua, binary and custom commands:
+  systemd units in the user slice/network namespace, direct-argv execution with
+  approved paths, environment JSON, optional TCP port, autostart/enable flags,
+  logs, CLI `app add|update|delete|list|start|stop|restart|logs`, API endpoints,
+  TUI actions and WebUI Apps page/panel.
+- Multi-version PHP support (`GET /v1/php/versions`, `r3panel php versions`),
+  global extension baseline installed through apt, hardened per-version
+  `/etc/php/<ver>/fpm/conf.d/99-r3panel.ini`, unified
+  `/run/php/php<ver>-fpm-<username>.sock` pools, per-domain whitelisted PHP INI
+  settings, and isolated per-user FPM masters with private
+  `PHP_INI_SCAN_DIR` under `/etc/r3panel/php/<user>-<ver>/conf.d` for approved
+  extension toggles.
+- Per-user network namespaces/veth/nftables plan and hardened app/PHP units so
+  apps can bind local ports and be reverse-proxied by nginx through the
+  generated tenant maps; MariaDB listens on the veth subnet and netns DNAT maps
+  loopback `127.0.0.1:3306` into it. Boot convergence restores netns/runtime
+  state before services.
+- Static two-group SSH access (`r3panel-sftp` SFTP chroot and `r3panel-ssh`
+  shell group) with helper-managed group membership, nologin/bash shells and
+  lock/unlock, replacing per-user `Match User` blocks. `/home` is `0711`
+  root:root; homes are `0711` when web-accessible (Nginx can traverse) and
+  `0700` otherwise; managed keys live under `/etc/r3panel/ssh/authorized_keys`.
+- Data-only nginx route maps (`$r3panel_route`, suffix/kind/proxy/root) with
+  longest-prefix precedence for per-domain sub-path static and app targets,
+  plus static/PHP/app domain dispatch and WebSocket-capable app proxying.
+- WebUI feature gating driven by effective limits (Files/Adminer/Domains/Apps/
+  Databases/Cron/SSH visibility), three-kind domain forms with per-domain INI
+  settings/extensions and route management, package/override gate fields and
+  CLI/TUI/OpenAPI parity coverage.
+- Optional `GITHUB_TOKEN` authentication for installer/updater GitHub API
+  downloads so CI and high-volume hosts avoid anonymous rate limits.
+
 ### Changed
 
 - The WebUI palette now defaults to the Adminer blue-slate user palette for

@@ -721,3 +721,36 @@ each item is a concrete change, not a framework.
       downloaded latest main theme; verified health, config/PIDs unchanged,
       ACME active, darker CSS (`607854be…`) + JS (`a849394d…`) served/installed,
       no branding config in HTML, generic markers, unauth asset 401.
+
+## Done — schema v20 modular hosting engine (pending release verification)
+
+- [x] Schema v20 feature gates on packages/user overrides (`sftp_enabled`,
+      `webdav_enabled`, `ssh_shell_enabled`, `php_enabled`, `php_mode`,
+      `max_apps`, `max_domains`, `max_databases`, `cron_enabled`), first-class
+      `apps`, three-kind `domains` and `domain_path_routes`; defaults preserve
+      existing behavior with app hosting off and SSH shell off.
+- [x] Long-running app engine: validated direct-argv commands for
+      Python/Node/Lua/binary/custom runtimes, systemd units in the user
+      slice/netns, env files, logs, start/stop/restart/delete, CLI/API/TUI/WebUI
+      parity and feature-gate enforcement.
+- [x] Multi-version PHP baseline: installer apt extension baseline and hardened
+      `99-r3panel.ini`, unified `/run/php/php<ver>-fpm-<user>.sock` pools,
+      per-domain whitelisted INI settings, isolated per-user FPM masters with
+      private `PHP_INI_SCAN_DIR` and approved extension toggles.
+- [x] Per-user netns/veth/nftables plan with MariaDB veth listener/DNAT and
+      boot restore; helper tolerates denied namespace creation in CI with
+      warnings while keeping the full plan.
+- [x] Static two-group sshd (`r3panel-sftp`/`r3panel-ssh`), helper-managed
+      group/shell/lock state, `/home` `0711` root:root, web-traversable homes
+      `0711`/private `0700`, managed keys under `/etc/r3panel/ssh/authorized_keys`.
+- [x] Data-only nginx route maps for per-domain static/app sub-paths with
+      longest-prefix precedence, static prefix stripping and app URI/WebSocket
+      proxying; helper creates static route directories; integration exercises
+      a live static route and rename/route map regeneration.
+- [x] WebUI Apps page/panel, gated user navigation/tabs, three-kind domain
+      form with PHP INI/extensions and route management, package/override gate
+      fields; OpenAPI snapshot/types/actions regenerated and parity tests
+      updated; integration now covers static sub-path route and uses
+      `GITHUB_TOKEN` for rate-limited GitHub API downloads.
+- [ ] Final CI green after docs/plan/fuzz fixes, tag/release and live deploy
+      verification.

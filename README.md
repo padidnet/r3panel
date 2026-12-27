@@ -1,18 +1,22 @@
 # r3panel
 
-A minimal, auditable shared hosting panel for PHP applications. *r3* is short
-for **rock**: as few moving parts as possible.
+A minimal, auditable shared hosting panel for PHP, static and long-running
+applications. *r3* is short for **rock**: as few moving parts as possible.
 
 One user is one hosting account:
 
 - one panel login and one Unix uid/gid (`<username>`),
 - one user-owned home (`/home/<username>`),
-- zero or more domains mapped to relative web paths under that home,
-- zero or more prefixed MariaDB databases (`<username>_<suffix>`, unix_socket auth
-  plus optional per-database password users with encrypted secrets/rotation),
-- SFTP/Dufs file access with password authentication and optional SSH keys,
-  and cron jobs dispatched by root cron into transient systemd units inside the
-  user's standard slice.
+- zero or more domains mapped to PHP, static or app targets, with optional
+  per-domain PHP settings/extensions and static/app sub-path routes,
+- zero or more long-running apps (Python, Node.js, Lua, binary or custom
+  command) running as systemd services inside the user's slice and private
+  network namespace,
+- zero or more prefixed MariaDB databases (`<username>_<suffix>`, unix_socket
+  auth plus optional per-database password users with encrypted
+  secrets/rotation),
+- feature-gated SFTP/SSH access, Dufs file manager/WebDAV, PHP (shared or
+  isolated per-user pools), cron jobs and app hosting.
 
 The panel is a **control plane only**. It has no network listener and no
 capabilities; the operator API is JSON over a unix socket, proxied by nginx.
@@ -50,6 +54,7 @@ r3panel user display-name shop "Store Inc"
 r3panel user email shop "shop@example.com"
 r3panel user role shop user
 r3panel package add starter --quota-mb 2048 --max-domains 2 \
+    --max-databases 2 --max-apps 2 --php-mode isolated \
     --cpu-quota-percent 100 --memory-limit-mb 512 --max-processes 64 \
     --bandwidth-rate-kbps 1024 --default-php 8.2
 r3panel user add blog --package starter            # inherits package limits
@@ -61,10 +66,22 @@ r3panel user rename shop store --confirm    # admin maintenance, backup + rollba
 r3panel key add shop laptop 'ssh-ed25519 AAAA... user@host'
 r3panel key list shop
 r3panel domain add shop shop.example.com --web-path public_html
-# create the printed _r3panel TXT record, then:
+r3panel domain add shop static.example.com --static --web-path public_html/dist --spa
+r3panel domain add shop app.example.com --app bot
+# create the printed _r3panel TXT record for each domain, then:
 r3panel domain verify shop.example.com
 # only after verification, point A/CNAME at the zone
 r3panel domain list
+r3panel domain route add shop shop.example.com /api/ --app bot
+r3panel domain route add shop shop.example.com /assets/ --static --web-path public_html/assets
+r3panel domain route list shop shop.example.com
+r3panel app add shop bot --runtime python --command 'python3 app.py' --port 3000
+r3panel app update shop bot --env-json '{"MODE":"prod"}'
+r3panel app start shop bot
+r3panel app restart shop bot
+r3panel app logs shop bot --lines 50
+r3panel app list shop
+r3panel php versions             # installed PHP versions and global extension baseline
 r3panel database add shop shopdb --password-user
 r3panel database rotate shop 1
 r3panel database password shop 1
@@ -125,31 +142,34 @@ database file to `0600`. `init --json` reports each directory's resulting octal
 `mode` plus `created`/`normalized` flags, and the `database_mode`.
 `doctor --fix` creates missing panel-owned paths (state, runtime, queue) and
 the database with the current schema, and restores the same modes (`0750` state,
-`0751` runtime, `0700` queue, `0755` user root, `0600` database). It
+`0751` runtime, `0700` queue, `0711` user root, `0600` database). It
 deliberately does not create the user root, the nginx map, or any other
 routing configuration; a missing map still fails the run until an operator
 installs it.
 
 The queue contract and the privileged reconciler are implemented: `user add`
 writes a request, systemd starts `r3panel-helper`, and the helper converges the
-Unix user, home, quota, MariaDB unix_socket account, database grants, PHP pool,
-root-owned cron dispatcher include and wrappers, root-owned SSH authorized keys,
-sshd Match configuration, and always-on Dufs/socket units. Users get SFTP over
-OpenSSH `internal-sftp` (full home, parent chroot) with password authentication
+Unix user, home, quota, MariaDB unix_socket account, database grants, PHP
+shared/isolated configuration, app units, cron dispatcher include and wrappers,
+root-owned SSH authorized keys, feature-gated group/shell/lock access, the
+user's network namespace/veth/nftables rules and Dufs/socket units. Users get
+SFTP over OpenSSH `internal-sftp` through the static `r3panel-sftp`/`r3panel-ssh`
+group gates (no per-user `Match User` blocks), password authentication
 synchronized to `/etc/shadow` through a one-time root-helper `chpasswd` handoff
 (or key-only when `ssh_password_auth = false`), optional public keys, a Dufs web
 file manager/WebDAV endpoint (session cookie or Basic credentials checked by
 the panel API), custom-named databases, and cron jobs scheduled by the standard
 cron daemon and dispatched through root-owned wrappers into transient systemd
 units inside `user-<uid>.slice` with per-job timeout/memory limits and output
-logs. Stopping a user disables web and cron but leaves SFTP, Dufs and databases
-available. Dufs, files-proxy, PAM SSH/SFTP sessions and cron units share the
-standard per-user systemd slice; PHP-FPM remains a shared per-version master
-bounded by per-user pools. Domains bind a host to `user_id + web_path + php`,
-are routed only after DNS TXT verification in a root-only proof store, and map
-to `/home/<username>/<web_path>` with per-PHP-version FPM pools. Custom web
-paths are created by the helper safely. `r3panel-helper boot` restores volatile
-runtime directories, readiness, cron wrappers and the root cron include before
+logs. Stopping a user disables web/PHP/apps/cron but leaves enabled SFTP, Dufs
+and databases available; feature gates disable SFTP, shell, PHP, WebDAV, cron
+or app hosting per package or per-user override.
+
+Domains bind a verified host to a `php`, `static` or `app` target; optional
+per-domain PHP settings/extensions and sub-path routes to apps/static
+directories are carried in the same data-only nginx maps and validated by the
+helper. `r3panel-helper boot` restores volatile runtime directories,
+readiness, network namespaces, cron wrappers and the root cron include before
 php-fpm/nginx start.
 Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
 wrapper that pins the login to `<username>` and a self-hosted r3panel stylesheet
@@ -199,7 +219,10 @@ dropdown includes a multi-account switcher with Root/User cards for root
 accounts, Add account, and SVG icons on theme/logout/menu actions. Node/npm are
 build-time tools only: the host runs no Node process and no WebUI backend.
 Release packages bundle the built assets, and `scripts/install.sh --web-dir
-DIR` supports local builds. WebUI actions are checked against
+DIR` supports local builds. User navigation and detail tabs are feature-gated
+from effective limits (Dufs/WebDAV Files, Domains, Apps, Databases, Cron,
+Adminer/PHP), and the Apps page/panel plus domain target/INI/extension/route
+controls mirror the CLI/API. WebUI actions are checked against
 `web/openapi.json` and the generated OpenAPI document. See
 [docs/design.md](docs/design.md).
 
