@@ -2114,11 +2114,18 @@ fn sync_php(
         }
     }
     let used_versions: std::collections::BTreeSet<String> = if limits.php_enabled {
-        user_domains
+        let mut versions: std::collections::BTreeSet<String> = user_domains
             .iter()
             .filter(|domain| domain.target_kind == "php")
             .map(|domain| domain.php.clone())
-            .collect()
+            .collect();
+        // Keep the user's default PHP version ready for Adminer even when the
+        // account has no PHP domain (databases and static/app sites still need
+        // the passwordless Adminer wrapper through the user pool).
+        if config.php_versions.contains(&user.php) {
+            versions.insert(user.php.clone());
+        }
+        versions
     } else {
         std::collections::BTreeSet::new()
     };
@@ -2776,23 +2783,23 @@ fn sync_map(
         if !limit.php_enabled {
             continue;
         }
-        let mut versions: Vec<String> = domains
-            .iter()
-            .filter(|domain| {
-                domain.user_id == owner.id
-                    && domain.target_kind == "php"
-                    && config.php_versions.contains(&domain.php)
-            })
-            .map(|domain| domain.php.clone())
-            .collect();
-        versions.sort();
-        versions.dedup();
-        if versions.is_empty() {
-            continue;
-        }
-        let version = if versions.contains(&owner.php) {
+        let version = if config.php_versions.contains(&owner.php) {
             owner.php.clone()
         } else {
+            let mut versions: Vec<String> = domains
+                .iter()
+                .filter(|domain| {
+                    domain.user_id == owner.id
+                        && domain.target_kind == "php"
+                        && config.php_versions.contains(&domain.php)
+                })
+                .map(|domain| domain.php.clone())
+                .collect();
+            versions.sort();
+            versions.dedup();
+            if versions.is_empty() {
+                continue;
+            }
             versions.remove(0)
         };
         adminer.push((owner.username.clone(), version));

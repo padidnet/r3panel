@@ -5,6 +5,16 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.1 — 2026-12-27
+
+### Fixed
+
+- Keep a user's default PHP-FPM pool (shared or isolated) and Adminer socket
+  map entry when `php_enabled` is true even if the account has no PHP domain.
+  Existing database-only, static or app accounts retain passwordless Adminer
+  access after upgrading to schema v20; `php_enabled=false` still removes the
+  pool and socket entry.
+
 ## v0.10.0 — 2026-12-27
 
 ### Added

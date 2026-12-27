@@ -162,6 +162,43 @@ fn starting_user_is_provisioned_and_marked_running() {
 }
 
 #[test]
+fn running_user_without_domains_keeps_default_php_pool_for_adminer() {
+    let mut fixture = fixture("adminer-default-pool");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let pool = fixture.root.join("pools/8.2/shop.conf");
+    assert!(pool.exists());
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("map $r3panel_adminer_user $r3panel_adminer_socket"));
+    assert!(map.contains("shop unix:/run/php/php8.2-fpm-shop.sock;"));
+
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                php_enabled: Some(false),
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(!pool.exists());
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(!map.contains("shop unix:/run/php/php8.2-fpm-shop.sock;"));
+}
+
+#[test]
 fn provision_syncs_keys_databases_and_crontab() {
     let mut fixture = fixture("provision-extras");
     let user = add(&mut fixture, hosting::State::Starting);
