@@ -11,6 +11,7 @@ import { UserDetailPage } from "./pages/UserDetailPage";
 import { AccountPage } from "./pages/AccountPage";
 import { DatabasesPage } from "./pages/DatabasesPage";
 import { DomainsPage } from "./pages/DomainsPage";
+import { AppsPage } from "./pages/AppsPage";
 import { CronjobsPage } from "./pages/CronjobsPage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { FilesPage } from "./pages/FilesPage";
@@ -104,6 +105,7 @@ export function App() {
         <Route path="/account" component={AccountPage} />
         <Route path="/databases" component={DatabasesPage} />
         <Route path="/domains" component={DomainsPage} />
+        <Route path="/apps" component={AppsPage} />
         <Route path="/cronjobs" component={CronjobsPage} />
         <Route path="/security" component={SecurityPage} />
       </Route>
@@ -111,6 +113,7 @@ export function App() {
       <Route path="/account" component={() => <LegacyRedirect role="user" suffix="/account" />} />
       <Route path="/databases" component={() => <LegacyRedirect role="user" suffix="/databases" />} />
       <Route path="/domains" component={() => <LegacyRedirect role="user" suffix="/domains" />} />
+      <Route path="/apps" component={() => <LegacyRedirect role="user" suffix="/apps" />} />
       <Route path="/cronjobs" component={() => <LegacyRedirect role="user" suffix="/cronjobs" />} />
       <Route path="/security" component={() => <LegacyRedirect role="user" suffix="/security" />} />
       <Route path="/users" component={() => <LegacyRedirect role="root" suffix="/users" />} />

@@ -42,6 +42,13 @@ pub fn package(package: &crate::packages::Package) -> Value {
         "max_databases": package.max_databases,
         "max_ssh_keys": package.max_ssh_keys,
         "max_cron_jobs": package.max_cron_jobs,
+        "sftp_enabled": package.sftp_enabled,
+        "webdav_enabled": package.webdav_enabled,
+        "ssh_shell_enabled": package.ssh_shell_enabled,
+        "php_enabled": package.php_enabled,
+        "php_mode": package.php_mode,
+        "max_apps": package.max_apps,
+        "cron_enabled": package.cron_enabled,
         "default_php": package.default_php,
         "created_at": package.created_at,
         "updated_at": package.updated_at,
@@ -68,6 +75,13 @@ pub fn user_limits(view: &crate::control::UserLimitView) -> Value {
             "max_ssh_keys": overrides.max_ssh_keys,
             "max_cron_jobs": overrides.max_cron_jobs,
             "php": overrides.php,
+            "sftp_enabled": overrides.sftp_enabled,
+            "webdav_enabled": overrides.webdav_enabled,
+            "ssh_shell_enabled": overrides.ssh_shell_enabled,
+            "php_enabled": overrides.php_enabled,
+            "php_mode": overrides.php_mode,
+            "max_apps": overrides.max_apps,
+            "cron_enabled": overrides.cron_enabled,
         },
         "effective": {
             "quota_mb": view.effective.quota_mb,
@@ -83,6 +97,13 @@ pub fn user_limits(view: &crate::control::UserLimitView) -> Value {
             "max_ssh_keys": view.effective.max_ssh_keys,
             "max_cron_jobs": view.effective.max_cron_jobs,
             "php": view.effective.php,
+            "sftp_enabled": view.effective.sftp_enabled,
+            "webdav_enabled": view.effective.webdav_enabled,
+            "ssh_shell_enabled": view.effective.ssh_shell_enabled,
+            "php_enabled": view.effective.php_enabled,
+            "php_mode": view.effective.php_mode,
+            "max_apps": view.effective.max_apps,
+            "cron_enabled": view.effective.cron_enabled,
         },
     })
 }
@@ -239,8 +260,14 @@ pub fn domain(domain: &store::Domain) -> Value {
     json!({
         "host": domain.host,
         "user_id": domain.user_id,
+        "target_kind": domain.target_kind,
         "web_path": domain.web_path,
         "php": domain.php,
+        "php_settings_json": domain.php_settings_json,
+        "php_extensions_json": domain.php_extensions_json,
+        "spa_fallback": domain.spa_fallback,
+        "app_id": domain.app_id,
+        "target_port": domain.target_port,
         "status": domain.status,
         "verify_token": domain.token,
         "txt_name": domains::verification_name(&domain.host),
@@ -322,6 +349,58 @@ pub fn update_job(job: &store::UpdateJob) -> Value {
     })
 }
 
+/// One long-running app.
+pub fn app(app: &store::App) -> Value {
+    json!({
+        "id": app.id,
+        "user_id": app.user_id,
+        "name": app.name,
+        "runtime": app.runtime,
+        "working_dir": app.working_dir,
+        "command": app.command,
+        "env_json": app.env_json,
+        "port": app.port,
+        "autostart": app.autostart,
+        "enabled": app.enabled,
+        "created_at": app.created_at,
+        "updated_at": app.updated_at,
+    })
+}
+
+/// App log tail response.
+pub fn app_logs(path: &str, lines: &[String]) -> Value {
+    json!({
+        "path": path,
+        "lines": lines,
+        "text": lines.join("\n"),
+    })
+}
+
+/// One optional domain sub-path route.
+pub fn domain_route(route: &store::DomainPathRoute) -> Value {
+    json!({
+        "id": route.id,
+        "domain_host": route.domain_host,
+        "path_prefix": route.path_prefix,
+        "target_kind": route.target_kind,
+        "app_id": route.app_id,
+        "target_port": route.target_port,
+        "web_path": route.web_path,
+        "created_at": route.created_at,
+        "updated_at": route.updated_at,
+    })
+}
+
+/// One PHP version and its globally enabled extension baseline.
+pub fn php_version(info: &crate::php::PhpVersionInfo) -> Value {
+    json!({
+        "version": info.version,
+        "global_extensions": info.global_extensions,
+        "approved_extensions": crate::php::BASELINE_EXTENSIONS,
+        "modes": crate::php::PHP_MODES,
+    })
+}
+
 /// One user SSH public key.
 pub fn user_key(key: &store::UserKey) -> Value {
     json!({
@@ -388,8 +467,14 @@ mod tests {
         let value = domain(&store::Domain {
             host: "shop.example.com".to_string(),
             user_id: 30_000,
+            target_kind: "php".to_string(),
             web_path: "sites/shop".to_string(),
             php: "8.2".to_string(),
+            php_settings_json: "{}".to_string(),
+            php_extensions_json: "[]".to_string(),
+            spa_fallback: false,
+            app_id: None,
+            target_port: None,
             token: "a".repeat(64),
             status: "failing".to_string(),
             verified_at: Some(10),

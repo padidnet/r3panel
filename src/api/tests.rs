@@ -62,6 +62,20 @@ fn add_user(app: &mut App, name: &str, password: &str, role: &str) -> store::Use
         .unwrap()
 }
 
+fn grant_overrides(app: &mut App, user: &store::User, overrides: crate::packages::UserOverrides) {
+    app.store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &overrides,
+            now(),
+        )
+        .unwrap();
+}
+
 fn request(method: &str, path: &str, body: Option<&str>) -> Request {
     let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
     if body.is_some_and(|value| !value.is_empty()) {
@@ -570,6 +584,18 @@ fn domains_follow_user_scope_and_web_path() {
     let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
     let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
     let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
+    grant_overrides(
+        app,
+        &alice,
+        crate::packages::UserOverrides {
+            max_domains: Some(10),
+            max_databases: Some(10),
+            max_ssh_keys: Some(10),
+            max_cron_jobs: Some(10),
+            max_apps: Some(10),
+            ..Default::default()
+        },
+    );
 
     let added = app.handle(authed(
         "POST",
@@ -2762,7 +2788,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(19));
+    assert_eq!(status_value["schema_version"], json!(20));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2849,7 +2875,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(19));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(20));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -2967,10 +2993,17 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
                 io_weight: 0,
                 max_processes: 0,
                 bandwidth_rate_kbps: 0,
-                max_domains: 0,
-                max_databases: 0,
-                max_ssh_keys: 0,
-                max_cron_jobs: 0,
+                max_domains: 10,
+                max_databases: 10,
+                max_ssh_keys: 10,
+                max_cron_jobs: 10,
+                sftp_enabled: true,
+                webdav_enabled: true,
+                ssh_shell_enabled: false,
+                php_enabled: true,
+                php_mode: "shared".to_string(),
+                max_apps: 10,
+                cron_enabled: true,
                 default_php: "8.2".to_string(),
             },
             now(),
@@ -3010,6 +3043,23 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         .store
         .add_cron_job(alice.id, "*/5 * * * *", "echo probe", true, 60, 128, now)
         .unwrap();
+    let probe_app = app
+        .store
+        .add_app(
+            alice.id,
+            &store::AppFields {
+                name: "probeapp".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 app.py".to_string(),
+                env_json: "{}".to_string(),
+                port: Some(3000),
+                autostart: true,
+                enabled: true,
+            },
+            now,
+        )
+        .unwrap();
 
     let document: Value = serde_json::from_str(super::openapi::document()).unwrap();
     let params = [
@@ -3020,6 +3070,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         ("{database_id}", database.id.to_string()),
         ("{backup_id}", backup.id.to_string()),
         ("{job_id}", job.id.to_string()),
+        ("{app_id}", probe_app.id.to_string()),
     ];
     let mut probed = 0usize;
     for (template, item) in document["paths"].as_object().unwrap() {
@@ -3094,7 +3145,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 20, "unexpected mutation request-body count");
+    assert_eq!(probed, 24, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3149,10 +3200,17 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 io_weight: 0,
                 max_processes: 0,
                 bandwidth_rate_kbps: 0,
-                max_domains: 0,
-                max_databases: 0,
-                max_ssh_keys: 0,
-                max_cron_jobs: 0,
+                max_domains: 10,
+                max_databases: 10,
+                max_ssh_keys: 10,
+                max_cron_jobs: 10,
+                sftp_enabled: true,
+                webdav_enabled: true,
+                ssh_shell_enabled: false,
+                php_enabled: true,
+                php_mode: "shared".to_string(),
+                max_apps: 10,
+                cron_enabled: true,
                 default_php: "8.2".to_string(),
             },
             now(),
@@ -3175,6 +3233,13 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 max_databases: 1,
                 max_ssh_keys: 1,
                 max_cron_jobs: 1,
+                sftp_enabled: true,
+                webdav_enabled: true,
+                ssh_shell_enabled: false,
+                php_enabled: true,
+                php_mode: "shared".to_string(),
+                max_apps: 0,
+                cron_enabled: true,
                 default_php: "8.2".to_string(),
             },
             now(),
@@ -3188,6 +3253,23 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
             "public_html",
             "8.2",
             &"a".repeat(64),
+        )
+        .unwrap();
+    let app_fixture = app
+        .store
+        .add_app(
+            alice.id,
+            &store::AppFields {
+                name: "probeapp".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 app.py".to_string(),
+                env_json: "{}".to_string(),
+                port: Some(3000),
+                autostart: true,
+                enabled: true,
+            },
+            now,
         )
         .unwrap();
     let database = app
@@ -3206,6 +3288,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         ("{host}", "shop.example.com".to_string()),
         ("{database_id}", database.id.to_string()),
         ("{job_id}", job.id.to_string()),
+        ("{app_id}", app_fixture.id.to_string()),
     ];
 
     let mut operations = Vec::new();
@@ -3347,14 +3430,26 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 ("createUserDomain", _) => {
                     body.insert("host".into(), json!(format!("opt{index}.example.com")));
                     match field.as_str() {
+                        "target_kind" => json!("static"),
                         "web_path" => json!("sites/opt"),
                         "php" => json!("8.3"),
+                        "php_settings_json" => json!("{\"memory_limit\":\"128M\"}"),
+                        "php_extensions_json" => json!("[\"gd\"]"),
+                        "spa_fallback" => json!(true),
+                        "app_id" => json!(app_fixture.id),
+                        "target_port" => json!(3001),
                         other => panic!("no optional probe value for createUserDomain.{other}"),
                     }
                 }
                 ("updateUserDomain", _) => match field.as_str() {
+                    "target_kind" => json!("php"),
                     "web_path" => json!("public_html"),
                     "php" => json!("8.2"),
+                    "php_settings_json" => json!("{\"max_execution_time\":\"30\"}"),
+                    "php_extensions_json" => json!("[\"imagick\"]"),
+                    "spa_fallback" => json!(true),
+                    "app_id" => json!(app_fixture.id),
+                    "target_port" => json!(3002),
                     other => panic!("no optional probe value for updateUserDomain.{other}"),
                 },
                 ("addPackage", _) => {
@@ -3372,6 +3467,12 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => {
                             json!(2)
                         }
+                        "sftp_enabled" | "webdav_enabled" | "php_enabled" | "cron_enabled" => {
+                            json!(true)
+                        }
+                        "ssh_shell_enabled" => json!(false),
+                        "php_mode" => json!("isolated"),
+                        "max_apps" => json!(3),
                         other => panic!("no optional probe value for addPackage.{other}"),
                     }
                 }
@@ -3386,6 +3487,12 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "max_processes" => json!(128),
                     "bandwidth_rate_kbps" => json!(512),
                     "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(3),
+                    "sftp_enabled" | "webdav_enabled" | "php_enabled" | "cron_enabled" => {
+                        json!(true)
+                    }
+                    "ssh_shell_enabled" => json!(false),
+                    "php_mode" => json!("shared"),
+                    "max_apps" => json!(2),
                     "default_php" => json!("8.2"),
                     other => panic!("no optional probe value for updatePackage.{other}"),
                 },
@@ -3398,11 +3505,59 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "io_weight" => json!(200),
                     "max_processes" => json!(32),
                     "bandwidth_rate_kbps" => json!(128),
-                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" => json!(2),
+                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" | "max_apps" => json!(2),
                     "php" => json!("8.3"),
+                    "sftp_enabled" | "webdav_enabled" | "php_enabled" | "cron_enabled" => {
+                        json!(true)
+                    }
+                    "ssh_shell_enabled" => json!(false),
+                    "php_mode" => json!("isolated"),
                     "clear" => json!(true),
                     other => panic!("no optional probe value for updateUserLimits.{other}"),
                 },
+                ("createApp", _) => {
+                    body.insert("name".into(), json!(format!("optapp{index}")));
+                    body.insert("runtime".into(), json!("python"));
+                    body.insert("command".into(), json!("python3 app.py"));
+                    match field.as_str() {
+                        "working_dir" => json!("."),
+                        "env_json" => json!("{\"A\":\"B\"}"),
+                        "port" => json!(3003),
+                        "autostart" => json!(false),
+                        "enabled" => json!(false),
+                        other => panic!("no optional probe value for createApp.{other}"),
+                    }
+                }
+                ("updateApp", _) => match field.as_str() {
+                    "name" => json!(format!("editapp{index}")),
+                    "runtime" => json!("node"),
+                    "working_dir" => json!("."),
+                    "command" => json!("python3 app.py"),
+                    "env_json" => json!("{}"),
+                    "port" => json!(3004),
+                    "autostart" => json!(true),
+                    "enabled" => json!(true),
+                    other => panic!("no optional probe value for updateApp.{other}"),
+                },
+                ("addDomainRoute", _) => {
+                    body.insert("path_prefix".into(), json!(format!("/opt{index}/")));
+                    match field.as_str() {
+                        "target_kind" => json!("static"),
+                        "app_id" => {
+                            body.insert("target_kind".into(), json!("app"));
+                            json!(app_fixture.id)
+                        }
+                        "target_port" => {
+                            body.insert("target_kind".into(), json!("app"));
+                            json!(3005)
+                        }
+                        "web_path" => {
+                            body.insert("target_kind".into(), json!("static"));
+                            json!("sites/opt")
+                        }
+                        other => panic!("no optional probe value for addDomainRoute.{other}"),
+                    }
+                }
                 (operation, field) => panic!("no optional probe handler for {operation}.{field}"),
             };
             body.insert(field.clone(), value);

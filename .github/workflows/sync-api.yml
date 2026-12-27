@@ -1,0 +1,38 @@
+name: sync-api
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: format, refresh OpenAPI snapshot and generated web types
+        run: |
+          cargo fmt --all
+          cd web
+          npm ci
+          npm run update:api
+      - name: commit generated changes
+        run: |
+          git config user.name "padidadmin"
+          git config user.email "362358943+padidadmin@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync OpenAPI snapshot and format Rust"
+            git push
+          fi

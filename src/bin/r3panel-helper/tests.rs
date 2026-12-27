@@ -89,6 +89,10 @@ fn starting_user_is_provisioned_and_marked_running() {
     let mut fixture = fixture("provision");
     let user = add(&mut fixture, hosting::State::Starting);
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &"a".repeat(64))
+        .unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();
     reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
@@ -133,9 +137,19 @@ fn starting_user_is_provisioned_and_marked_running() {
         .any(|line| line.contains("enable --now r3panel-files@shop.socket")));
     let sshd = fs::read_to_string(&fixture.config.sshd_config).unwrap();
     assert!(sshd.contains("AuthorizedKeysFile"));
-    assert!(sshd.contains("Match User shop"));
-    assert!(sshd.contains("ForceCommand internal-sftp -d /shop"));
+    assert!(sshd.contains("Match Group r3panel-sftp"));
+    assert!(sshd.contains("Match Group r3panel-ssh"));
+    assert!(!sshd.contains("Match User shop"));
     assert!(!sshd.contains("Subsystem "));
+    // The default gates add the user to the SFTP-only group and use nologin.
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("gpasswd -a shop r3panel-sftp")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("usermod --shell /usr/sbin/nologin shop")));
     assert!(audit_actions(&fixture)
         .iter()
         .any(|(action, user)| action == "helper.provision" && user.is_none()));
@@ -348,6 +362,7 @@ fn delete_stops_file_services_drops_databases_and_removes_keys() {
     }
     let sshd = fs::read_to_string(&fixture.config.sshd_config).unwrap();
     assert!(!sshd.contains("Match User shop"));
+    assert!(sshd.contains("Match Group r3panel-sftp"));
     assert!(sshd.contains("Match all"));
 }
 
@@ -420,10 +435,17 @@ fn per_user_slice_and_rate_map_apply_package_limits_and_cleanup() {
         io_weight: 200,
         max_processes: 64,
         bandwidth_rate_kbps: 128,
-        max_domains: 0,
-        max_databases: 0,
+        max_domains: 1,
+        max_databases: 1,
         max_ssh_keys: 0,
         max_cron_jobs: 0,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     };
     let package = fixture.store.add_package(&fields, 1).unwrap();
@@ -863,6 +885,13 @@ fn runtime_slice_properties_set_and_reset_kernel_controls() {
         max_ssh_keys: 0,
         max_cron_jobs: 0,
         php: "8.2".to_string(),
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
     };
     assert_eq!(
         runtime_slice_properties(Some(&limits)),
@@ -984,15 +1013,10 @@ fn per_domain_php_versions_get_separate_pools_and_map_sockets() {
     assert!(fixture.root.join("pools/8.2/shop.conf").exists());
     assert!(fixture.root.join("pools/8.5/shop.conf").exists());
     let pool85 = fs::read_to_string(fixture.root.join("pools/8.5/shop.conf")).unwrap();
-    assert!(pool85.contains(&format!(
-        "listen = {}/shop/web-8.5.sock",
-        fixture.config.run_dir.display()
-    )));
+    assert!(pool85.contains("listen = /run/php/php8.5-fpm-shop.sock"));
     let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
-    assert!(map.contains("a.example.com unix:/"));
-    assert!(map.contains("web.sock;"));
-    assert!(map.contains("b.example.com unix:/"));
-    assert!(map.contains("web-8.5.sock;"));
+    assert!(map.contains("a.example.com unix:/run/php/php8.2-fpm-shop.sock;"));
+    assert!(map.contains("b.example.com unix:/run/php/php8.5-fpm-shop.sock;"));
 }
 
 #[test]
@@ -1305,10 +1329,17 @@ fn bandwidth_package(fixture: &mut Fixture, bandwidth_mb: u64) -> r3panel::packa
         io_weight: 0,
         max_processes: 0,
         bandwidth_rate_kbps: 0,
-        max_domains: 0,
-        max_databases: 0,
+        max_domains: 1,
+        max_databases: 1,
         max_ssh_keys: 0,
         max_cron_jobs: 0,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     };
     fixture.store.add_package(&fields, 1).unwrap()

@@ -25,6 +25,16 @@ const packageFields: FieldSpec[] = [
   { name: "max_databases", label: "Max databases", type: "number", min: 0 },
   { name: "max_ssh_keys", label: "Max SSH keys", type: "number", min: 0 },
   { name: "max_cron_jobs", label: "Max cron jobs", type: "number", min: 0 },
+  { name: "max_apps", label: "Max apps", type: "number", min: 0, hint: "0 disables app hosting" },
+  { name: "sftp_enabled", label: "SFTP enabled", type: "checkbox", defaultValue: true },
+  { name: "webdav_enabled", label: "WebDAV enabled", type: "checkbox", defaultValue: true },
+  { name: "ssh_shell_enabled", label: "SSH shell enabled", type: "checkbox", hint: "Requires SFTP enabled" },
+  { name: "php_enabled", label: "PHP enabled", type: "checkbox", defaultValue: true },
+  { name: "php_mode", label: "PHP mode", type: "select", defaultValue: "shared", options: [
+    { label: "Shared FPM pools", value: "shared" },
+    { label: "Isolated per-user FPM", value: "isolated" },
+  ] },
+  { name: "cron_enabled", label: "Cron enabled", type: "checkbox", defaultValue: true },
 ];
 
 export function PackagesPage() {
@@ -47,7 +57,11 @@ export function PackagesPage() {
     },
     {
       header: "Counts",
-      render: (pkg) => `domains ${pkg.max_domains} · db ${pkg.max_databases} · keys ${pkg.max_ssh_keys} · cron ${pkg.max_cron_jobs}`,
+      render: (pkg) => `domains ${pkg.max_domains} · db ${pkg.max_databases} · apps ${pkg.max_apps} · keys ${pkg.max_ssh_keys} · cron ${pkg.max_cron_jobs}`,
+    },
+    {
+      header: "Feature gates",
+      render: (pkg) => `${pkg.php_mode} PHP · SFTP ${pkg.sftp_enabled ? "on" : "off"} · WebDAV ${pkg.webdav_enabled ? "on" : "off"} · shell ${pkg.ssh_shell_enabled ? "on" : "off"} · cron ${pkg.cron_enabled ? "on" : "off"}`,
     },
     {
       header: "Bandwidth",

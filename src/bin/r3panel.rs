@@ -18,6 +18,8 @@ mod token;
 mod update;
 #[path = "r3panel/users.rs"]
 mod users;
+#[path = "r3panel/apps.rs"]
+mod app_admin;
 
 use serde_json::{json, Value};
 
@@ -45,16 +47,23 @@ Commands:
                                   manage hosting users; passwords are prompted on a
                                   terminal or read from one stdin line
   package list|add|update|remove ...
-                                  manage hosting package definitions and limits
+                                  manage hosting package definitions and limits and feature gates
+  app add|update|delete|list|start|stop|restart|logs <user> ...
+                                  manage long-running Python/Node/Lua/binary apps
+  php versions [--json]           list installed PHP versions and global extensions
   status                          print panel status and resource counts
   audit [limit]                   list recent audit records (default 100, max 1000)
   metrics                         print login throttle metrics (Prometheus text)
   jobs                            list pending queue ids and active rename jobs
   tui                             run the interactive terminal UI locally
-  domain add <user> <host> [--web-path PATH] [--php V]
-                                  bind a hostname to a user's relative web path
-  domain update <user> <host> [--web-path PATH] [--php V]
-                                  change a domain's web path or PHP version
+  domain add <user> <host> [--target-kind php|static|app] [--web-path PATH]
+      [--php V] [--php-ini K=V]... [--php-ext EXT]... [--static] [--spa]
+      [--app APP] [--port PORT]
+                                  bind a hostname to a php, static or app target
+  domain update <user> <host> [same target options]
+                                  change a domain's target, settings or app mapping
+  domain route add|delete|list <user> <host> ... [--json]
+                                  manage sub-path app/static routes on a domain
   domain verify <host>            queue a DNS verification attempt
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
@@ -147,6 +156,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "domain" => domain(&config_path, &rest[1..]),
         "user" => users::run(&config_path, &rest[1..]),
         "package" => package(&config_path, &rest[1..]),
+        "app" => app_admin::run(&config_path, &rest[1..]),
+        "php" => php_command(&config_path, &rest[1..]),
         "status" | "audit" | "metrics" | "jobs" => sys::run(&config_path, &rest),
         "tui" => {
             no_extra_args(&rest, 1, "usage: r3panel tui")?;
@@ -322,11 +333,11 @@ fn init(config_path: &Path, json: bool) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let normalized = normalize_directory(&config.user_root, 0o755)?;
+    let normalized = normalize_directory(&config.user_root, 0o711)?;
     directories.push(DirectoryMode::new(
         "user_root",
         &config.user_root,
-        0o755,
+        0o711,
         false,
         normalized,
     ));
@@ -522,7 +533,7 @@ fn doctor(config_path: &Path, json: bool, fix: bool) -> Result<(), Box<dyn Error
         // The tenant root is an operator-provided mount point; init refuses to
         // create it, and --fix must not mask a missing or unmounted filesystem.
         // Its mode is still repaired when it exists.
-        directory_check("user_root", &config.user_root, 0o755, fix, false),
+        directory_check("user_root", &config.user_root, 0o711, fix, false),
         database_check(&database, fix),
         directory_check("queue", &config.queue_dir(), 0o700, fix, true),
         Check {
@@ -699,7 +710,7 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             } else {
                 for package in packages {
                     println!(
-                        "{} {} quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+                        "{} {} quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} sftp_enabled={} webdav_enabled={} ssh_shell_enabled={} php_enabled={} php_mode={} max_apps={} cron_enabled={} php={}",
                         package.id,
                         package.name,
                         package.quota_mb,
@@ -714,6 +725,13 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                         package.max_databases,
                         package.max_ssh_keys,
                         package.max_cron_jobs,
+                        package.sftp_enabled,
+                        package.webdav_enabled,
+                        package.ssh_shell_enabled,
+                        package.php_enabled,
+                        package.php_mode,
+                        package.max_apps,
+                        package.cron_enabled,
                         package.default_php
                     );
                 }
@@ -756,10 +774,22 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 bandwidth_rate_kbps: existing
                     .as_ref()
                     .map_or(0, |package| package.bandwidth_rate_kbps),
-                max_domains: existing.as_ref().map_or(0, |package| package.max_domains),
-                max_databases: existing.as_ref().map_or(0, |package| package.max_databases),
+                max_domains: existing.as_ref().map_or(1, |package| package.max_domains),
+                max_databases: existing.as_ref().map_or(1, |package| package.max_databases),
                 max_ssh_keys: existing.as_ref().map_or(0, |package| package.max_ssh_keys),
                 max_cron_jobs: existing.as_ref().map_or(0, |package| package.max_cron_jobs),
+                sftp_enabled: existing.as_ref().is_none_or(|package| package.sftp_enabled),
+                webdav_enabled: existing.as_ref().is_none_or(|package| package.webdav_enabled),
+                ssh_shell_enabled: existing
+                    .as_ref()
+                    .is_some_and(|package| package.ssh_shell_enabled),
+                php_enabled: existing.as_ref().is_none_or(|package| package.php_enabled),
+                php_mode: existing
+                    .as_ref()
+                    .map(|package| package.php_mode.clone())
+                    .unwrap_or_else(|| "shared".to_string()),
+                max_apps: existing.as_ref().map_or(0, |package| package.max_apps),
+                cron_enabled: existing.as_ref().is_none_or(|package| package.cron_enabled),
                 default_php: existing
                     .as_ref()
                     .map(|package| package.default_php.clone())
@@ -769,6 +799,24 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let mut index = 2;
             while index < args.len() {
                 let flag = args[index].as_str();
+                if matches!(
+                    flag,
+                    "--sftp-enabled"
+                        | "--webdav-enabled"
+                        | "--ssh-shell-enabled"
+                        | "--php-enabled"
+                        | "--cron-enabled"
+                ) {
+                    let value = cli_bool_option(&args, &mut index, flag)?;
+                    match flag {
+                        "--sftp-enabled" => fields.sftp_enabled = value,
+                        "--webdav-enabled" => fields.webdav_enabled = value,
+                        "--ssh-shell-enabled" => fields.ssh_shell_enabled = value,
+                        "--php-enabled" => fields.php_enabled = value,
+                        _ => fields.cron_enabled = value,
+                    }
+                    continue;
+                }
                 let value = args
                     .get(index + 1)
                     .ok_or_else(|| format!("{flag} needs a value"))?;
@@ -786,6 +834,8 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     "--max-databases" => fields.max_databases = value.parse()?,
                     "--max-ssh-keys" => fields.max_ssh_keys = value.parse()?,
                     "--max-cron-jobs" => fields.max_cron_jobs = value.parse()?,
+                    "--max-apps" => fields.max_apps = value.parse()?,
+                    "--php-mode" => fields.php_mode = value.to_string(),
                     "--default-php" | "--php" => fields.default_php = value.to_string(),
                     other => return Err(format!("unknown package option `{other}`").into()),
                 }
@@ -830,6 +880,135 @@ fn package(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
+fn cli_bool_option(
+    args: &[&String],
+    index: &mut usize,
+    flag: &str,
+) -> Result<bool, Box<dyn Error>> {
+    if let Some(next) = args.get(*index + 1) {
+        if matches!(next.as_str(), "true" | "false" | "yes" | "no" | "1" | "0") {
+            *index += 2;
+            return parse_bool(next);
+        }
+    }
+    *index += 1;
+    let _ = flag;
+    Ok(true)
+}
+
+fn parse_domain_options(
+    store: &store::Store,
+    user_id: i64,
+    args: &[&String],
+    start: usize,
+) -> Result<control::DomainOptions, Box<dyn Error>> {
+    let mut options = control::DomainOptions::default();
+    let mut settings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut extensions: Vec<String> = Vec::new();
+    let mut settings_changed = false;
+    let mut extensions_changed = false;
+    let mut index = start;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = || -> Result<&str, Box<dyn Error>> {
+            args.get(index + 1)
+                .map(|value| value.as_str())
+                .ok_or_else(|| format!("{flag} needs a value").into())
+        };
+        match flag {
+            "--web-path" => {
+                options.web_path = Some(value()?.to_string());
+                index += 2;
+            }
+            "--php" => {
+                options.php = Some(value()?.to_string());
+                index += 2;
+            }
+            "--target-kind" => {
+                options.target_kind = Some(value()?.to_string());
+                index += 2;
+            }
+            "--php-ini" => {
+                let raw = value()?;
+                let (key, val) = raw
+                    .split_once('=')
+                    .ok_or("--php-ini needs KEY=VALUE")?;
+                settings.insert(key.trim().to_string(), val.trim().to_string());
+                settings_changed = true;
+                index += 2;
+            }
+            "--php-ext" => {
+                for name in value()?.split(',') {
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        extensions.push(name.to_string());
+                    }
+                }
+                extensions_changed = true;
+                index += 2;
+            }
+            "--clear-php-settings" => {
+                settings.clear();
+                settings_changed = true;
+                options.php_settings_json = Some("{}".to_string());
+                index += 1;
+            }
+            "--clear-php-extensions" => {
+                extensions.clear();
+                extensions_changed = true;
+                options.php_extensions_json = Some("[]".to_string());
+                index += 1;
+            }
+            "--static" => {
+                options.target_kind = Some("static".to_string());
+                index += 1;
+            }
+            "--spa" | "--spa-fallback" => {
+                options.spa_fallback = Some(true);
+                index += 1;
+            }
+            "--no-spa" => {
+                options.spa_fallback = Some(false);
+                index += 1;
+            }
+            "--app" => {
+                let name = value()?;
+                let app = store
+                    .app_by_name(user_id, name)?
+                    .ok_or_else(|| format!("app `{name}` does not exist"))?;
+                options.target_kind = Some("app".to_string());
+                options.app_id = Some(app.id);
+                if app.port.is_some() && options.target_port.is_none() {
+                    options.target_port = app.port;
+                }
+                index += 2;
+            }
+            "--app-id" => {
+                let id: i64 = value()?.parse()?;
+                options.target_kind = Some("app".to_string());
+                options.app_id = Some(id);
+                index += 2;
+            }
+            "--port" => {
+                let port: u16 = value()?.parse()?;
+                options.target_port = Some(port);
+                if options.target_kind.is_none() {
+                    options.target_kind = Some("app".to_string());
+                }
+                index += 2;
+            }
+            other => return Err(format!("unknown option `{other}`").into()),
+        }
+    }
+    if settings_changed && options.php_settings_json.is_none() {
+        options.php_settings_json = Some(serde_json::to_string(&settings)?);
+    }
+    if extensions_changed && options.php_extensions_json.is_none() {
+        options.php_extensions_json = Some(serde_json::to_string(&extensions)?);
+    }
+    Ok(options)
+}
+
 fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
@@ -837,41 +1016,20 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     store.migrate()?;
     let json = json_flag(args);
     let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    if args.first().map(|arg| arg.as_str()) == Some("route") {
+        return domain_route(&config, &mut store, &args[1..], json);
+    }
     match args.first().map(|arg| arg.as_str()) {
         Some("add") => {
             let id = resolve_user(&store, args.get(1).ok_or("domain add needs a username or id")?)?;
             let host = args.get(2).ok_or("domain add needs a host")?;
-            let mut web_path = None;
-            let mut php = None;
-            let mut index = 3;
-            while index < args.len() {
-                match args[index].as_str() {
-                    "--web-path" => {
-                        web_path = Some(
-                            args.get(index + 1)
-                                .ok_or("--web-path needs a value")?
-                                .as_str(),
-                        );
-                        index += 2;
-                    }
-                    "--php" => {
-                        php = Some(
-                            args.get(index + 1)
-                                .ok_or("--php needs a value")?
-                                .as_str(),
-                        );
-                        index += 2;
-                    }
-                    other => return Err(format!("unknown option `{other}`").into()),
-                }
-            }
-            let domain = control::create_domain(
+            let options = parse_domain_options(&store, id, &args, 3)?;
+            let domain = control::create_domain_with_options(
                 &mut store,
                 &config,
                 id,
                 host,
-                web_path,
-                php,
+                &options,
                 None,
                 now()?,
             )?;
@@ -879,8 +1037,13 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::domain(&domain));
             } else {
                 println!(
-                    "domain {} -> user {} web_path={} php={} ({})",
-                    domain.host, id, domain.web_path, domain.php, domain.status
+                    "domain {} -> user {} kind={} web_path={} php={} ({})",
+                    domain.host,
+                    id,
+                    domain.target_kind,
+                    domain.web_path,
+                    domain.php,
+                    domain.status
                 );
                 if domain.status != "verified" {
                     println!(
@@ -896,37 +1059,16 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("update") => {
             let id = resolve_user(&store, args.get(1).ok_or("domain update needs a username or id")?)?;
             let host = args.get(2).ok_or("domain update needs a host")?;
-            let mut web_path = None;
-            let mut php = None;
-            let mut index = 3;
-            while index < args.len() {
-                match args[index].as_str() {
-                    "--web-path" => {
-                        web_path = Some(
-                            args.get(index + 1)
-                                .ok_or("--web-path needs a value")?
-                                .as_str(),
-                        );
-                        index += 2;
-                    }
-                    "--php" => {
-                        php = Some(
-                            args.get(index + 1)
-                                .ok_or("--php needs a value")?
-                                .as_str(),
-                        );
-                        index += 2;
-                    }
-                    other => return Err(format!("unknown option `{other}`").into()),
-                }
+            let options = parse_domain_options(&store, id, &args, 3)?;
+            if options == (control::DomainOptions::default()) {
+                return Err("domain update needs at least one option".into());
             }
-            let domain = control::update_domain(
+            let domain = control::update_domain_with_options(
                 &mut store,
                 &config,
                 id,
                 host,
-                web_path,
-                php,
+                &options,
                 None,
                 now()?,
             )?;
@@ -934,8 +1076,8 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::domain(&domain));
             } else {
                 println!(
-                    "domain {} user={} web_path={} php={}",
-                    domain.host, domain.user_id, domain.web_path, domain.php
+                    "domain {} user={} kind={} web_path={} php={}",
+                    domain.host, domain.user_id, domain.target_kind, domain.web_path, domain.php
                 );
             }
             Ok(())
@@ -972,24 +1114,191 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 for domain in domains {
                     match domain.status.as_str() {
                         "verified" => println!(
-                            "{} user={} web_path={} php={} verified",
-                            domain.host, domain.user_id, domain.web_path, domain.php
+                            "{} user={} kind={} web_path={} php={} app={} port={} verified",
+                            domain.host,
+                            domain.user_id,
+                            domain.target_kind,
+                            domain.web_path,
+                            domain.php,
+                            domain.app_id.map(|id| id.to_string()).unwrap_or_else(|| "-".to_string()),
+                            domain.target_port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string())
                         ),
                         "failing" => println!(
-                            "{} user={} web_path={} php={} failing (routing continues during grace)",
-                            domain.host, domain.user_id, domain.web_path, domain.php
+                            "{} user={} kind={} web_path={} php={} failing (routing continues during grace)",
+                            domain.host, domain.user_id, domain.target_kind, domain.web_path, domain.php
                         ),
                         _ => println!(
-                            "{} user={} web_path={} php={} pending token={}",
-                            domain.host, domain.user_id, domain.web_path, domain.php, domain.token
+                            "{} user={} kind={} web_path={} php={} pending token={}",
+                            domain.host, domain.user_id, domain.target_kind, domain.web_path, domain.php, domain.token
                         ),
                     }
                 }
             }
             Ok(())
         }
-        _ => Err("usage: domain add <user> <host> [--web-path PATH] [--php V] | domain update <user> <host> [--web-path PATH] [--php V] | domain verify <host> | domain remove <host> | domain list".into()),
+        _ => Err("usage: domain add|update <user> <host> [target options] | domain route add|delete|list <user> <host> ... | domain verify <host> | domain remove <host> | domain list".into()),
     }
+}
+
+fn domain_route(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[&String],
+    json: bool,
+) -> Result<(), Box<dyn Error>> {
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let user_id = resolve_user(store, args.get(1).ok_or("domain route list needs a user")?)?;
+            let host = args.get(2).ok_or("domain route list needs a host")?;
+            no_extra_args(args, 3, "usage: domain route list <user> <host> [--json]")?;
+            let domain = store
+                .domain(host)?
+                .filter(|domain| domain.user_id == user_id)
+                .ok_or_else(|| format!("domain `{host}` does not exist for user {user_id}"))?;
+            let routes = store.domain_path_routes(Some(&domain.host))?;
+            if json {
+                print_json(json!(routes.iter().map(present::domain_route).collect::<Vec<_>>()));
+            } else {
+                for route in routes {
+                    println!(
+                        "{} {} {} kind={} app={} port={} web_path={}",
+                        route.id,
+                        route.domain_host,
+                        route.path_prefix,
+                        route.target_kind,
+                        route.app_id.map(|id| id.to_string()).unwrap_or_else(|| "-".to_string()),
+                        route.target_port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string()),
+                        route.web_path
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let user_id = resolve_user(store, args.get(1).ok_or("domain route add needs a user")?)?;
+            let host = args.get(2).ok_or("domain route add needs a host")?;
+            let prefix = args.get(3).ok_or("domain route add needs a path prefix")?;
+            let mut options = control::DomainRouteOptions {
+                path_prefix: prefix.to_string(),
+                target_kind: String::new(),
+                app_id: None,
+                target_port: None,
+                web_path: None,
+            };
+            let mut index = 4;
+            while index < args.len() {
+                let flag = args[index].as_str();
+                let value = || -> Result<&str, Box<dyn Error>> {
+                    args.get(index + 1)
+                        .map(|value| value.as_str())
+                        .ok_or_else(|| format!("{flag} needs a value").into())
+                };
+                match flag {
+                    "--static" => {
+                        options.target_kind = "static".to_string();
+                        index += 1;
+                    }
+                    "--app" => {
+                        let app_name = value()?;
+                        let app = store
+                            .app_by_name(user_id, app_name)?
+                            .ok_or_else(|| format!("app `{app_name}` does not exist"))?;
+                        options.target_kind = "app".to_string();
+                        options.app_id = Some(app.id);
+                        if app.port.is_some() && options.target_port.is_none() {
+                            options.target_port = app.port;
+                        }
+                        index += 2;
+                    }
+                    "--app-id" => {
+                        options.target_kind = "app".to_string();
+                        options.app_id = Some(value()?.parse()?);
+                        index += 2;
+                    }
+                    "--port" => {
+                        if options.target_kind.is_empty() {
+                            options.target_kind = "app".to_string();
+                        }
+                        options.target_port = Some(value()?.parse()?);
+                        index += 2;
+                    }
+                    "--web-path" => {
+                        options.web_path = Some(value()?.to_string());
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown option `{other}`").into()),
+                }
+            }
+            if options.target_kind.is_empty() {
+                return Err("domain route add needs --static, --app or --port".into());
+            }
+            let route = control::add_domain_route(
+                store,
+                config,
+                user_id,
+                host,
+                &options,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::domain_route(&route));
+            } else {
+                println!(
+                    "route {} {} {} kind={}",
+                    route.id, route.domain_host, route.path_prefix, route.target_kind
+                );
+            }
+            Ok(())
+        }
+        Some("delete") => {
+            let user_id = resolve_user(store, args.get(1).ok_or("domain route delete needs a user")?)?;
+            let host = args.get(2).ok_or("domain route delete needs a host")?;
+            let route_id: i64 = args
+                .get(3)
+                .ok_or("domain route delete needs a route id")?
+                .parse()?;
+            no_extra_args(
+                args,
+                4,
+                "usage: domain route delete <user> <host> <route-id> [--json]",
+            )?;
+            control::delete_domain_route(store, config, user_id, host, route_id, None, now()?)?;
+            if json {
+                print_json(json!({"id": route_id, "removed": true}));
+            } else {
+                println!("route {route_id} removed from {host}");
+            }
+            Ok(())
+        }
+        _ => Err("usage: domain route list <user> <host> | domain route add <user> <host> <prefix> --static --web-path P | --app NAME | --port N | domain route delete <user> <host> <route-id>".into()),
+    }
+}
+
+fn php_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    if args.first().map(String::as_str) != Some("versions") {
+        return Err("usage: php versions [--json]".into());
+    }
+    if args.iter().skip(1).any(|arg| arg != "--json") {
+        return Err("usage: php versions [--json]".into());
+    }
+    let infos = r3panel::php::version_infos(&config);
+    if json_flag(args) {
+        print_json(json!(infos
+            .iter()
+            .map(present::php_version)
+            .collect::<Vec<_>>()));
+    } else {
+        for info in infos {
+            println!(
+                "{} extensions={}",
+                info.version,
+                info.global_extensions.join(",")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn key(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {

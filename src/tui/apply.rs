@@ -327,44 +327,28 @@ fn execute(
             user_id,
             username,
             host,
-            web_path,
-            php,
+            options,
         } => {
-            let domain = ctrl(control::create_domain(
-                store,
-                config,
-                *user_id,
-                host,
-                web_path.as_deref(),
-                php.as_deref(),
-                None,
-                now(),
+            let domain = ctrl(control::create_domain_with_options(
+                store, config, *user_id, host, options, None, now(),
             ))?;
             Ok(format!(
-                "domain {} added for {username} (status {})",
-                domain.host, domain.status
+                "domain {} added for {username} (kind {} status {})",
+                domain.host, domain.target_kind, domain.status
             ))
         }
         Effect::UpdateDomain {
             user_id,
             username,
             host,
-            web_path,
-            php,
+            options,
         } => {
-            let domain = ctrl(control::update_domain(
-                store,
-                config,
-                *user_id,
-                host,
-                web_path.as_deref(),
-                php.as_deref(),
-                None,
-                now(),
+            let domain = ctrl(control::update_domain_with_options(
+                store, config, *user_id, host, options, None, now(),
             ))?;
             Ok(format!(
-                "domain {} updated for {username} (web_path {} php {})",
-                domain.host, domain.web_path, domain.php
+                "domain {} updated for {username} (kind {} web_path {} php {})",
+                domain.host, domain.target_kind, domain.web_path, domain.php
             ))
         }
         Effect::VerifyDomain { username, host, .. } => {
@@ -620,6 +604,73 @@ fn execute(
                 now(),
             ))?;
             Ok(format!("cron job {job_id} removed from {username}"))
+        }
+        Effect::AddApp {
+            user_id,
+            username,
+            fields,
+        } => {
+            let app = ctrl(control::add_app(store, config, *user_id, fields, None, now()))?;
+            Ok(format!("app {} added for {username}", app.name))
+        }
+        Effect::UpdateApp {
+            user_id,
+            username,
+            app_id,
+            fields,
+        } => {
+            let app = ctrl(control::update_app(
+                store, config, *user_id, *app_id, fields, None, now(),
+            ))?;
+            Ok(format!("app {} updated for {username}", app.name))
+        }
+        Effect::DeleteApp {
+            user_id,
+            username,
+            app_id,
+            name,
+        } => {
+            ctrl(control::delete_app(
+                store, config, *user_id, *app_id, None, now(),
+            ))?;
+            Ok(format!("app {name} deleted for {username}"))
+        }
+        Effect::AppAction {
+            user_id,
+            username,
+            app_id,
+            name,
+            action,
+        } => {
+            ctrl(control::app_action(
+                store, config, *user_id, *app_id, action, None, now(),
+            ))?;
+            Ok(format!("app {name} {action} queued for {username}"))
+        }
+        Effect::AddDomainRoute {
+            user_id,
+            username,
+            host,
+            options,
+        } => {
+            let route = ctrl(control::add_domain_route(
+                store, config, *user_id, host, options, None, now(),
+            ))?;
+            Ok(format!(
+                "route {} mounted on {host} for {username}",
+                route.path_prefix
+            ))
+        }
+        Effect::DeleteDomainRoute {
+            user_id,
+            username,
+            host,
+            route_id,
+        } => {
+            ctrl(control::delete_domain_route(
+                store, config, *user_id, host, *route_id, None, now(),
+            ))?;
+            Ok(format!("route {route_id} removed from {host} ({username})"))
         }
     }
 }

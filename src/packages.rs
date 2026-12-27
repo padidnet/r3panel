@@ -20,6 +20,10 @@ pub enum PackageError {
     Limit(&'static str),
     /// Default PHP version is not a valid version string.
     Php(String),
+    /// PHP mode is not `shared` or `isolated`.
+    PhpMode(String),
+    /// Feature flags form an invalid combination.
+    Feature(&'static str),
 }
 
 impl fmt::Display for PackageError {
@@ -31,6 +35,8 @@ impl fmt::Display for PackageError {
             ),
             Self::Limit(field) => write!(f, "package limit `{field}` is too large"),
             Self::Php(value) => write!(f, "invalid package PHP version `{value}`"),
+            Self::PhpMode(value) => write!(f, "package php_mode `{value}` must be shared or isolated"),
+            Self::Feature(message) => write!(f, "invalid package feature combination: {message}"),
         }
     }
 }
@@ -77,6 +83,20 @@ pub struct Package {
     pub max_ssh_keys: u32,
     /// Maximum cron jobs (`0` unlimited).
     pub max_cron_jobs: u32,
+    /// Whether SFTP/SSH key access is enabled.
+    pub sftp_enabled: bool,
+    /// Whether Dufs/WebDAV file access is enabled.
+    pub webdav_enabled: bool,
+    /// Whether interactive SSH shell access is enabled (requires sftp_enabled).
+    pub ssh_shell_enabled: bool,
+    /// Whether PHP pools and PHP domains are enabled.
+    pub php_enabled: bool,
+    /// PHP execution mode: `shared` or `isolated`.
+    pub php_mode: String,
+    /// Maximum long-running apps (`0` disabled).
+    pub max_apps: u32,
+    /// Whether cron jobs are enabled.
+    pub cron_enabled: bool,
     /// Default PHP version for users in this package.
     pub default_php: String,
     /// Creation timestamp.
@@ -114,6 +134,20 @@ pub struct PackageFields {
     pub max_ssh_keys: u32,
     /// Maximum cron jobs.
     pub max_cron_jobs: u32,
+    /// Whether SFTP/SSH key access is enabled.
+    pub sftp_enabled: bool,
+    /// Whether Dufs/WebDAV file access is enabled.
+    pub webdav_enabled: bool,
+    /// Whether interactive SSH shell access is enabled.
+    pub ssh_shell_enabled: bool,
+    /// Whether PHP pools and PHP domains are enabled.
+    pub php_enabled: bool,
+    /// PHP execution mode.
+    pub php_mode: String,
+    /// Maximum apps (`0` disabled).
+    pub max_apps: u32,
+    /// Whether cron jobs are enabled.
+    pub cron_enabled: bool,
     /// Default PHP version.
     pub default_php: String,
 }
@@ -147,6 +181,20 @@ pub struct UserOverrides {
     pub max_cron_jobs: Option<u32>,
     /// PHP version override.
     pub php: Option<String>,
+    /// SFTP/SSH key access override.
+    pub sftp_enabled: Option<bool>,
+    /// Dufs/WebDAV file access override.
+    pub webdav_enabled: Option<bool>,
+    /// Interactive SSH shell override.
+    pub ssh_shell_enabled: Option<bool>,
+    /// PHP availability override.
+    pub php_enabled: Option<bool>,
+    /// PHP execution mode override.
+    pub php_mode: Option<String>,
+    /// App limit override.
+    pub max_apps: Option<u32>,
+    /// Cron availability override.
+    pub cron_enabled: Option<bool>,
 }
 
 impl UserOverrides {
@@ -165,6 +213,13 @@ impl UserOverrides {
             && self.max_ssh_keys.is_none()
             && self.max_cron_jobs.is_none()
             && self.php.is_none()
+            && self.sftp_enabled.is_none()
+            && self.webdav_enabled.is_none()
+            && self.ssh_shell_enabled.is_none()
+            && self.php_enabled.is_none()
+            && self.php_mode.is_none()
+            && self.max_apps.is_none()
+            && self.cron_enabled.is_none()
     }
 }
 
@@ -197,6 +252,20 @@ pub struct EffectiveLimits {
     pub max_cron_jobs: u32,
     /// Effective PHP version.
     pub php: String,
+    /// Effective SFTP/SSH access flag.
+    pub sftp_enabled: bool,
+    /// Effective Dufs/WebDAV flag.
+    pub webdav_enabled: bool,
+    /// Effective interactive SSH shell flag.
+    pub ssh_shell_enabled: bool,
+    /// Effective PHP availability flag.
+    pub php_enabled: bool,
+    /// Effective PHP mode.
+    pub php_mode: String,
+    /// Effective app limit (`0` disabled).
+    pub max_apps: u32,
+    /// Effective cron availability flag.
+    pub cron_enabled: bool,
 }
 
 /// Validate a package name.
@@ -241,6 +310,13 @@ pub fn validate_fields(fields: &PackageFields) -> Result<PackageFields, PackageE
     }
     hosting::validate_php(&fields.default_php)
         .map_err(|_| PackageError::Php(fields.default_php.clone()))?;
+    let php_mode = crate::php::validate_mode(&fields.php_mode)
+        .map_err(|_| PackageError::PhpMode(fields.php_mode.clone()))?;
+    if fields.ssh_shell_enabled && !fields.sftp_enabled {
+        return Err(PackageError::Feature(
+            "ssh_shell_enabled requires sftp_enabled",
+        ));
+    }
     Ok(PackageFields {
         name,
         quota_mb,
@@ -275,6 +351,17 @@ pub fn validate_fields(fields: &PackageFields) -> Result<PackageFields, PackageE
             u64::from(fields.max_cron_jobs),
         )?)
         .map_err(|_| PackageError::Limit("max_cron_jobs"))?,
+        sftp_enabled: fields.sftp_enabled,
+        webdav_enabled: fields.webdav_enabled,
+        ssh_shell_enabled: fields.ssh_shell_enabled,
+        php_enabled: fields.php_enabled,
+        php_mode,
+        max_apps: u32::try_from(validate_limit(
+            "max_apps",
+            u64::from(fields.max_apps),
+        )?)
+        .map_err(|_| PackageError::Limit("max_apps"))?,
+        cron_enabled: fields.cron_enabled,
         default_php: fields.default_php.trim().to_string(),
     })
 }
@@ -328,6 +415,32 @@ pub fn validate_overrides(overrides: &mut UserOverrides) -> Result<(), PackageEr
     if let Some(php) = &overrides.php {
         hosting::validate_php(php).map_err(|_| PackageError::Php(php.clone()))?;
     }
+    if let Some(mode) = overrides.php_mode.clone() {
+        let normalized = crate::php::validate_mode(&mode)
+            .map_err(|_| PackageError::PhpMode(mode.clone()))?;
+        overrides.php_mode = Some(normalized);
+    }
+    if let Some(apps) = overrides.max_apps {
+        validate_limit("max_apps", u64::from(apps))?;
+    }
+    if overrides.ssh_shell_enabled == Some(true) && overrides.sftp_enabled == Some(false) {
+        return Err(PackageError::Feature(
+            "ssh_shell_enabled requires sftp_enabled",
+        ));
+    }
+    Ok(())
+}
+
+
+/// Validate an effective feature resolution (after package + overrides).
+pub fn validate_effective(effective: &EffectiveLimits) -> Result<(), PackageError> {
+    if effective.ssh_shell_enabled && !effective.sftp_enabled {
+        return Err(PackageError::Feature(
+            "ssh_shell_enabled requires sftp_enabled",
+        ));
+    }
+    crate::php::validate_mode(&effective.php_mode)
+        .map_err(|_| PackageError::PhpMode(effective.php_mode.clone()))?;
     Ok(())
 }
 
@@ -375,11 +488,11 @@ pub fn resolve(
         max_domains: overrides
             .max_domains
             .or_else(|| package.map(|package| package.max_domains))
-            .unwrap_or(0),
+            .unwrap_or(1),
         max_databases: overrides
             .max_databases
             .or_else(|| package.map(|package| package.max_databases))
-            .unwrap_or(0),
+            .unwrap_or(1),
         max_ssh_keys: overrides
             .max_ssh_keys
             .or_else(|| package.map(|package| package.max_ssh_keys))
@@ -393,6 +506,35 @@ pub fn resolve(
             .clone()
             .or_else(|| package.map(|package| package.default_php.clone()))
             .unwrap_or_else(|| current_php.to_string()),
+        sftp_enabled: overrides
+            .sftp_enabled
+            .or_else(|| package.map(|package| package.sftp_enabled))
+            .unwrap_or(true),
+        webdav_enabled: overrides
+            .webdav_enabled
+            .or_else(|| package.map(|package| package.webdav_enabled))
+            .unwrap_or(true),
+        ssh_shell_enabled: overrides
+            .ssh_shell_enabled
+            .or_else(|| package.map(|package| package.ssh_shell_enabled))
+            .unwrap_or(false),
+        php_enabled: overrides
+            .php_enabled
+            .or_else(|| package.map(|package| package.php_enabled))
+            .unwrap_or(true),
+        php_mode: overrides
+            .php_mode
+            .clone()
+            .or_else(|| package.map(|package| package.php_mode.clone()))
+            .unwrap_or_else(|| "shared".to_string()),
+        max_apps: overrides
+            .max_apps
+            .or_else(|| package.map(|package| package.max_apps))
+            .unwrap_or(0),
+        cron_enabled: overrides
+            .cron_enabled
+            .or_else(|| package.map(|package| package.cron_enabled))
+            .unwrap_or(true),
     }
 }
 
@@ -416,6 +558,13 @@ mod tests {
             max_databases: 5,
             max_ssh_keys: 5,
             max_cron_jobs: 10,
+            sftp_enabled: true,
+            webdav_enabled: true,
+            ssh_shell_enabled: false,
+            php_enabled: true,
+            php_mode: "shared".to_string(),
+            max_apps: 0,
+            cron_enabled: true,
             default_php: "8.2".to_string(),
             created_at: 1,
             updated_at: 1,
@@ -442,6 +591,13 @@ mod tests {
             max_databases: 2,
             max_ssh_keys: 3,
             max_cron_jobs: 4,
+            sftp_enabled: true,
+            webdav_enabled: true,
+            ssh_shell_enabled: false,
+            php_enabled: true,
+            php_mode: "shared".into(),
+            max_apps: 0,
+            cron_enabled: true,
             default_php: "8.3".into(),
         };
         assert!(validate_fields(&fields).is_ok());
@@ -478,6 +634,14 @@ mod tests {
         assert_eq!(limits.quota_mb, 4096);
         assert_eq!(limits.quota_inodes, 10);
         assert_eq!(limits.max_domains, 20);
-        assert_eq!(limits.max_databases, 0);
+        assert_eq!(limits.max_databases, 1);
+        assert!(limits.sftp_enabled && limits.webdav_enabled && limits.php_enabled);
+        assert_eq!(limits.php_mode, "shared");
+        assert!(limits.cron_enabled);
+        assert!(!limits.ssh_shell_enabled);
+        let mut invalid = limits.clone();
+        invalid.ssh_shell_enabled = true;
+        invalid.sftp_enabled = false;
+        assert!(validate_effective(&invalid).is_err());
     }
 }

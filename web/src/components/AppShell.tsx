@@ -1,6 +1,9 @@
 import { A } from "@solidjs/router";
-import { For, type ParentProps } from "solid-js";
+import { For, createResource, type ParentProps } from "solid-js";
 import { useRole } from "../lib/role";
+import { api } from "../lib/api";
+import { currentUser } from "../lib/session";
+import type { UserLimits } from "../lib/types";
 import { AppHeader, type NavItem } from "./AppHeader";
 import {
   AccountIcon,
@@ -12,21 +15,33 @@ import {
   GlobeIcon,
   JobsIcon,
   MetricsIcon,
+  MonitorIcon,
   PackageIcon,
   ShieldIcon,
   UsersIcon,
 } from "./ui/Icons";
 import { ToastHost } from "./ui/Toast";
 
-function userNav(href: (suffix: string) => string): NavItem[] {
-  return [
-    { href: href("/files"), label: "Files", icon: <FilesIcon /> },
-    { href: href("/databases"), label: "Databases", icon: <DatabaseIcon /> },
-    { href: href("/domains"), label: "Domains", icon: <GlobeIcon /> },
-    { href: href("/cronjobs"), label: "Cronjobs", icon: <ClockIcon /> },
-    { href: href("/security"), label: "Security", icon: <ShieldIcon /> },
-    { href: href("/account"), label: "Account", icon: <AccountIcon /> },
-  ];
+function userNav(href: (suffix: string) => string, limits: UserLimits | null | undefined): NavItem[] {
+  const items: NavItem[] = [];
+  if (limits?.effective.webdav_enabled) {
+    items.push({ href: href("/files"), label: "Files", icon: <FilesIcon /> });
+  }
+  if (limits?.effective.max_databases !== 0) {
+    items.push({ href: href("/databases"), label: "Databases", icon: <DatabaseIcon /> });
+  }
+  if (limits?.effective.max_domains !== 0) {
+    items.push({ href: href("/domains"), label: "Domains", icon: <GlobeIcon /> });
+  }
+  if ((limits?.effective.max_apps ?? 0) > 0) {
+    items.push({ href: href("/apps"), label: "Apps", icon: <MonitorIcon /> });
+  }
+  if (limits?.effective.cron_enabled) {
+    items.push({ href: href("/cronjobs"), label: "Cronjobs", icon: <ClockIcon /> });
+  }
+  items.push({ href: href("/security"), label: "Security", icon: <ShieldIcon /> });
+  items.push({ href: href("/account"), label: "Account", icon: <AccountIcon /> });
+  return items;
 }
 
 function rootNav(href: (suffix: string) => string): NavItem[] {
@@ -42,7 +57,11 @@ function rootNav(href: (suffix: string) => string): NavItem[] {
 
 export function AppShell(props: ParentProps) {
   const role = useRole();
-  const nav = () => (role.role() === "root" ? rootNav(role.href) : userNav(role.href));
+  const [limits] = createResource(
+    () => (role.role() === "user" ? currentUser()?.id : undefined),
+    (id) => (id ? api.get<UserLimits>(`/v1/users/${id}/limits`) : Promise.resolve(undefined)),
+  );
+  const nav = () => (role.role() === "root" ? rootNav(role.href) : userNav(role.href, limits()));
 
   return (
     <div class="shell">

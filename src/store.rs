@@ -36,7 +36,8 @@ const SCHEMA_V16: &str = include_str!("../migrations/0016.sql");
 const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
 const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
 const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_V20: &str = include_str!("../migrations/0020.sql");
+const SCHEMA_VERSION: i64 = 20;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,10 +96,22 @@ pub struct Domain {
     pub host: String,
     /// User that owns the hostname.
     pub user_id: i64,
+    /// Routing target kind: `php`, `static` or `app`.
+    pub target_kind: String,
     /// Web root relative to the user's home, for example `public_html`.
     pub web_path: String,
-    /// PHP version used by this domain's FPM pool.
+    /// PHP version used by this domain's FPM pool (php targets).
     pub php: String,
+    /// Canonical validated per-domain PHP settings JSON object.
+    pub php_settings_json: String,
+    /// Canonical validated per-domain PHP extension JSON array.
+    pub php_extensions_json: String,
+    /// Static SPA fallback to `index.html`.
+    pub spa_fallback: bool,
+    /// Optional app backing an `app` target.
+    pub app_id: Option<i64>,
+    /// Target TCP port for app/static? app reverse-proxy target.
+    pub target_port: Option<u16>,
     /// Public DNS TXT token.
     pub token: String,
     /// `pending`, `verified` or `failing`; advisory only, the map trusts root.
@@ -109,6 +122,79 @@ pub struct Domain {
     pub checked_at: Option<i64>,
     /// When re-validation started failing (advisory).
     pub failed_at: Option<i64>,
+}
+
+/// One long-running user application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App {
+    /// Immutable app row id.
+    pub id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// Unique per-user app slug.
+    pub name: String,
+    /// `python`, `node`, `lua`, `binary` or `custom`.
+    pub runtime: String,
+    /// Relative working directory under the home.
+    pub working_dir: String,
+    /// Command line executed directly (never through a shell).
+    pub command: String,
+    /// Canonical validated environment JSON object.
+    pub env_json: String,
+    /// Optional HTTP/WebSocket port inside the user's netns.
+    pub port: Option<u16>,
+    /// Start automatically with the user's slice/app lifecycle.
+    pub autostart: bool,
+    /// Desired running state.
+    pub enabled: bool,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last update timestamp.
+    pub updated_at: i64,
+}
+
+/// Fields for creating or replacing an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppFields {
+    /// App slug.
+    pub name: String,
+    /// Runtime label.
+    pub runtime: String,
+    /// Relative working directory.
+    pub working_dir: String,
+    /// Direct command line.
+    pub command: String,
+    /// Canonical env JSON.
+    pub env_json: String,
+    /// Optional port.
+    pub port: Option<u16>,
+    /// Autostart flag.
+    pub autostart: bool,
+    /// Enabled flag.
+    pub enabled: bool,
+}
+
+/// One optional sub-path route mounted on a verified domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainPathRoute {
+    /// Immutable route id.
+    pub id: i64,
+    /// Owning domain host.
+    pub domain_host: String,
+    /// Normalized path prefix such as `/api/`.
+    pub path_prefix: String,
+    /// `app` or `static`.
+    pub target_kind: String,
+    /// Optional app backing an `app` route.
+    pub app_id: Option<i64>,
+    /// Target port for an `app` route.
+    pub target_port: Option<u16>,
+    /// Relative static directory for a `static` route.
+    pub web_path: String,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Last update timestamp.
+    pub updated_at: i64,
 }
 
 /// One user-owned MariaDB database.
@@ -374,6 +460,12 @@ pub enum StoreError {
     PackageInUse(i64),
     /// The API token name is already used by this user.
     DuplicateTokenName(String),
+    /// The app name is already used by this user.
+    DuplicateAppName(String),
+    /// A sub-path route already exists for this domain/prefix.
+    DuplicateDomainRoute(String),
+    /// The app id does not exist for this user.
+    MissingApp(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -407,6 +499,11 @@ impl fmt::Display for StoreError {
             Self::DuplicateTokenName(name) => {
                 write!(f, "store: API token `{name}` already exists")
             }
+            Self::DuplicateAppName(name) => write!(f, "store: app `{name}` already exists"),
+            Self::DuplicateDomainRoute(prefix) => {
+                write!(f, "store: route `{prefix}` already exists on this domain")
+            }
+            Self::MissingApp(id) => write!(f, "store: app {id} does not exist"),
         }
     }
 }
@@ -454,6 +551,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V17)?;
             self.conn.execute_batch(SCHEMA_V18)?;
             self.conn.execute_batch(SCHEMA_V19)?;
+            self.conn.execute_batch(SCHEMA_V20)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -526,6 +624,10 @@ impl Store {
         }
         if version == 18 {
             self.conn.execute_batch(SCHEMA_V19)?;
+            version = 19;
+        }
+        if version == 19 {
+            self.conn.execute_batch(SCHEMA_V20)?;
         }
         self.schema_version()
     }
@@ -646,7 +748,9 @@ impl Store {
             "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
                     cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
                     bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
-                    max_cron_jobs, default_php, created_at, updated_at
+                    max_cron_jobs, sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                    php_enabled, php_mode, max_apps, cron_enabled, default_php,
+                    created_at, updated_at
                FROM packages ORDER BY name",
         )?;
         let rows = statement.query_map([], row_to_package)?;
@@ -665,7 +769,9 @@ impl Store {
                 "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
                     cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
                     bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
-                    max_cron_jobs, default_php, created_at, updated_at
+                    max_cron_jobs, sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                    php_enabled, php_mode, max_apps, cron_enabled, default_php,
+                    created_at, updated_at
                FROM packages WHERE id = ?1",
                 params![id],
                 row_to_package,
@@ -681,7 +787,9 @@ impl Store {
                 "SELECT id, name, quota_mb, quota_inodes, bandwidth_mb,
                     cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
                     bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
-                    max_cron_jobs, default_php, created_at, updated_at
+                    max_cron_jobs, sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                    php_enabled, php_mode, max_apps, cron_enabled, default_php,
+                    created_at, updated_at
                FROM packages WHERE name = ?1",
                 params![name],
                 row_to_package,
@@ -696,8 +804,11 @@ impl Store {
                  (name, quota_mb, quota_inodes, bandwidth_mb,
                   cpu_quota_percent, memory_limit_mb, io_weight, max_processes,
                   bandwidth_rate_kbps, max_domains, max_databases, max_ssh_keys,
-                  max_cron_jobs, default_php, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+                  max_cron_jobs, sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                  php_enabled, php_mode, max_apps, cron_enabled, default_php,
+                  created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22)",
             params![
                 fields.name,
                 fields.quota_mb as i64,
@@ -712,6 +823,13 @@ impl Store {
                 i64::from(fields.max_databases),
                 i64::from(fields.max_ssh_keys),
                 i64::from(fields.max_cron_jobs),
+                fields.sftp_enabled as i64,
+                fields.webdav_enabled as i64,
+                fields.ssh_shell_enabled as i64,
+                fields.php_enabled as i64,
+                fields.php_mode,
+                i64::from(fields.max_apps),
+                fields.cron_enabled as i64,
                 fields.default_php,
                 now
             ],
@@ -742,9 +860,11 @@ impl Store {
                     bandwidth_mb = ?4, cpu_quota_percent = ?5,
                     memory_limit_mb = ?6, io_weight = ?7, max_processes = ?8,
                     bandwidth_rate_kbps = ?9, max_domains = ?10, max_databases = ?11,
-                    max_ssh_keys = ?12, max_cron_jobs = ?13, default_php = ?14,
-                    updated_at = ?15
-              WHERE id = ?16",
+                    max_ssh_keys = ?12, max_cron_jobs = ?13, sftp_enabled = ?14,
+                    webdav_enabled = ?15, ssh_shell_enabled = ?16,
+                    php_enabled = ?17, php_mode = ?18, max_apps = ?19,
+                    cron_enabled = ?20, default_php = ?21, updated_at = ?22
+              WHERE id = ?23",
             params![
                 fields.name,
                 fields.quota_mb as i64,
@@ -759,6 +879,13 @@ impl Store {
                 i64::from(fields.max_databases),
                 i64::from(fields.max_ssh_keys),
                 i64::from(fields.max_cron_jobs),
+                fields.sftp_enabled as i64,
+                fields.webdav_enabled as i64,
+                fields.ssh_shell_enabled as i64,
+                fields.php_enabled as i64,
+                fields.php_mode,
+                i64::from(fields.max_apps),
+                fields.cron_enabled as i64,
                 fields.default_php,
                 now,
                 id
@@ -801,7 +928,9 @@ impl Store {
                 "SELECT quota_mb, quota_inodes, bandwidth_mb,
                         cpu_quota_percent, memory_limit_mb, io_weight,
                         max_processes, bandwidth_rate_kbps, max_domains,
-                        max_databases, max_ssh_keys, max_cron_jobs, php
+                        max_databases, max_ssh_keys, max_cron_jobs, php,
+                        sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                        php_enabled, php_mode, max_apps, cron_enabled
                    FROM user_overrides WHERE user_id = ?1",
                 params![user_id],
                 |row| {
@@ -819,6 +948,13 @@ impl Store {
                         max_ssh_keys: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
                         max_cron_jobs: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
                         php: row.get(12)?,
+                        sftp_enabled: row.get::<_, Option<i64>>(13)?.map(|v| v != 0),
+                        webdav_enabled: row.get::<_, Option<i64>>(14)?.map(|v| v != 0),
+                        ssh_shell_enabled: row.get::<_, Option<i64>>(15)?.map(|v| v != 0),
+                        php_enabled: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
+                        php_mode: row.get(17)?,
+                        max_apps: row.get::<_, Option<i64>>(18)?.map(|v| v as u32),
+                        cron_enabled: row.get::<_, Option<i64>>(19)?.map(|v| v != 0),
                     })
                 },
             )
@@ -867,8 +1003,11 @@ impl Store {
                      (user_id, quota_mb, quota_inodes, bandwidth_mb,
                       cpu_quota_percent, memory_limit_mb, io_weight,
                       max_processes, bandwidth_rate_kbps, max_domains,
-                      max_databases, max_ssh_keys, max_cron_jobs, php)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                      max_databases, max_ssh_keys, max_cron_jobs, php,
+                      sftp_enabled, webdav_enabled, ssh_shell_enabled,
+                      php_enabled, php_mode, max_apps, cron_enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                         ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                  ON CONFLICT(user_id) DO UPDATE SET
                      quota_mb = excluded.quota_mb,
                      quota_inodes = excluded.quota_inodes,
@@ -882,7 +1021,14 @@ impl Store {
                      max_databases = excluded.max_databases,
                      max_ssh_keys = excluded.max_ssh_keys,
                      max_cron_jobs = excluded.max_cron_jobs,
-                     php = excluded.php",
+                     php = excluded.php,
+                     sftp_enabled = excluded.sftp_enabled,
+                     webdav_enabled = excluded.webdav_enabled,
+                     ssh_shell_enabled = excluded.ssh_shell_enabled,
+                     php_enabled = excluded.php_enabled,
+                     php_mode = excluded.php_mode,
+                     max_apps = excluded.max_apps,
+                     cron_enabled = excluded.cron_enabled",
                 params![
                     user_id,
                     overrides.quota_mb.map(|v| v as i64),
@@ -898,6 +1044,13 @@ impl Store {
                     overrides.max_ssh_keys.map(i64::from),
                     overrides.max_cron_jobs.map(i64::from),
                     overrides.php,
+                    overrides.sftp_enabled.map(i64::from),
+                    overrides.webdav_enabled.map(i64::from),
+                    overrides.ssh_shell_enabled.map(i64::from),
+                    overrides.php_enabled.map(i64::from),
+                    overrides.php_mode,
+                    overrides.max_apps.map(i64::from),
+                    overrides.cron_enabled.map(i64::from),
                 ],
             )?;
         }
@@ -990,13 +1143,58 @@ impl Store {
         php: &str,
         token: &str,
     ) -> Result<(), StoreError> {
+        self.add_domain_full(
+            host,
+            user_id,
+            "php",
+            web_path,
+            php,
+            "{}",
+            "[]",
+            false,
+            None,
+            None,
+            token,
+        )
+    }
+
+    /// Bind a hostname with an explicit three-kind target in pending state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_domain_full(
+        &mut self,
+        host: &str,
+        user_id: i64,
+        target_kind: &str,
+        web_path: &str,
+        php: &str,
+        php_settings_json: &str,
+        php_extensions_json: &str,
+        spa_fallback: bool,
+        app_id: Option<i64>,
+        target_port: Option<u16>,
+        token: &str,
+    ) -> Result<(), StoreError> {
         if self.user(user_id)?.is_none() {
             return Err(StoreError::NotFound(user_id));
         }
         let inserted = self.conn.execute(
-            "INSERT INTO domains (host, user_id, web_path, php, verify_token)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![host, user_id, web_path, php, token],
+            "INSERT INTO domains
+                 (host, user_id, target_kind, web_path, php, php_settings_json,
+                  php_extensions_json, spa_fallback, app_id, target_port, verify_token)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                host,
+                user_id,
+                target_kind,
+                web_path,
+                php,
+                php_settings_json,
+                php_extensions_json,
+                spa_fallback as i64,
+                app_id,
+                target_port.map(i64::from),
+                token
+            ],
         );
         match inserted {
             Ok(_) => Ok(()),
@@ -1048,8 +1246,9 @@ impl Store {
     /// Every hostname binding, ordered by host.
     pub fn domains(&self) -> Result<Vec<Domain>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT host, user_id, web_path, php, verify_token, verify_status,
-                    verified_at, checked_at, failed_at
+            "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
+                    php_extensions_json, spa_fallback, app_id, target_port,
+                    verify_token, verify_status, verified_at, checked_at, failed_at
                FROM domains ORDER BY host",
         )?;
         let rows = statement.query_map([], row_to_domain)?;
@@ -1065,8 +1264,9 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT host, user_id, web_path, php, verify_token, verify_status,
-                        verified_at, checked_at, failed_at
+                "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
+                        php_extensions_json, spa_fallback, app_id, target_port,
+                        verify_token, verify_status, verified_at, checked_at, failed_at
                    FROM domains WHERE host = ?1",
                 params![host],
                 row_to_domain,
@@ -1074,7 +1274,7 @@ impl Store {
             .optional()?)
     }
 
-    /// Update a domain's web path and PHP version.
+    /// Update a domain's web path and PHP version (php target compatibility).
     pub fn update_domain(
         &mut self,
         host: &str,
@@ -1086,6 +1286,43 @@ impl Store {
             "UPDATE domains SET web_path = ?1, php = ?2
               WHERE host = ?3 AND user_id = ?4",
             params![web_path, php, host, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Replace a domain's explicit target fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_domain_full(
+        &mut self,
+        host: &str,
+        user_id: i64,
+        target_kind: &str,
+        web_path: &str,
+        php: &str,
+        php_settings_json: &str,
+        php_extensions_json: &str,
+        spa_fallback: bool,
+        app_id: Option<i64>,
+        target_port: Option<u16>,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE domains
+                SET target_kind = ?1, web_path = ?2, php = ?3,
+                    php_settings_json = ?4, php_extensions_json = ?5,
+                    spa_fallback = ?6, app_id = ?7, target_port = ?8
+              WHERE host = ?9 AND user_id = ?10",
+            params![
+                target_kind,
+                web_path,
+                php,
+                php_settings_json,
+                php_extensions_json,
+                spa_fallback as i64,
+                app_id,
+                target_port.map(i64::from),
+                host,
+                user_id
+            ],
         )?;
         Ok(changed == 1)
     }
@@ -2284,6 +2521,322 @@ impl Store {
         )?;
         Ok(changed == 1)
     }
+
+    /// All apps ordered by owner then name.
+    pub fn apps(&self) -> Result<Vec<App>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, runtime, working_dir, command, env_json,
+                    port, autostart, enabled, created_at, updated_at
+               FROM apps ORDER BY user_id, name",
+        )?;
+        let rows = statement.query_map([], row_to_app)?;
+        let mut apps = Vec::new();
+        for row in rows {
+            apps.push(row?);
+        }
+        Ok(apps)
+    }
+
+    /// Apps for one user ordered by id.
+    pub fn user_apps(&self, user_id: i64) -> Result<Vec<App>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, name, runtime, working_dir, command, env_json,
+                    port, autostart, enabled, created_at, updated_at
+               FROM apps WHERE user_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_app)?;
+        let mut apps = Vec::new();
+        for row in rows {
+            apps.push(row?);
+        }
+        Ok(apps)
+    }
+
+    /// One app by id.
+    pub fn app_by_id(&self, id: i64) -> Result<Option<App>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, name, runtime, working_dir, command, env_json,
+                        port, autostart, enabled, created_at, updated_at
+                   FROM apps WHERE id = ?1",
+                params![id],
+                row_to_app,
+            )
+            .optional()?)
+    }
+
+    /// One app by owner and slug.
+    pub fn app_by_name(&self, user_id: i64, name: &str) -> Result<Option<App>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, name, runtime, working_dir, command, env_json,
+                        port, autostart, enabled, created_at, updated_at
+                   FROM apps WHERE user_id = ?1 AND name = ?2",
+                params![user_id, name],
+                row_to_app,
+            )
+            .optional()?)
+    }
+
+    /// Insert one app row.
+    pub fn add_app(
+        &mut self,
+        user_id: i64,
+        fields: &AppFields,
+        now: i64,
+    ) -> Result<App, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = self.conn.execute(
+            "INSERT INTO apps
+                 (user_id, name, runtime, working_dir, command, env_json, port,
+                  autostart, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                user_id,
+                fields.name,
+                fields.runtime,
+                fields.working_dir,
+                fields.command,
+                fields.env_json,
+                fields.port.map(i64::from),
+                fields.autostart as i64,
+                fields.enabled as i64,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateAppName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.app_by_id(id)?.ok_or(StoreError::MissingApp(id))
+    }
+
+    /// Replace an app's validated fields.
+    pub fn update_app(
+        &mut self,
+        user_id: i64,
+        app_id: i64,
+        fields: &AppFields,
+        now: i64,
+    ) -> Result<Option<App>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE apps
+                SET name = ?1, runtime = ?2, working_dir = ?3, command = ?4,
+                    env_json = ?5, port = ?6, autostart = ?7, enabled = ?8,
+                    updated_at = ?9
+              WHERE id = ?10 AND user_id = ?11",
+            params![
+                fields.name,
+                fields.runtime,
+                fields.working_dir,
+                fields.command,
+                fields.env_json,
+                fields.port.map(i64::from),
+                fields.autostart as i64,
+                fields.enabled as i64,
+                now,
+                app_id,
+                user_id
+            ],
+        );
+        match updated {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateAppName(fields.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.app_by_id(app_id)
+    }
+
+    /// Update an app's runtime enabled/autostart flags.
+    pub fn set_app_runtime(
+        &mut self,
+        user_id: i64,
+        app_id: i64,
+        enabled: bool,
+        autostart: bool,
+        now: i64,
+    ) -> Result<Option<App>, StoreError> {
+        let updated = self.conn.execute(
+            "UPDATE apps SET enabled = ?1, autostart = ?2, updated_at = ?3
+              WHERE id = ?4 AND user_id = ?5",
+            params![
+                enabled as i64,
+                autostart as i64,
+                now,
+                app_id,
+                user_id
+            ],
+        )?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.app_by_id(app_id)
+    }
+
+    /// Remove one app row.
+    pub fn remove_app(&mut self, user_id: i64, app_id: i64) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM apps WHERE id = ?1 AND user_id = ?2",
+            params![app_id, user_id],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Whether any domain or path route references an app.
+    pub fn app_in_use(&self, app_id: i64) -> Result<bool, StoreError> {
+        let domains: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM domains WHERE app_id = ?1",
+            params![app_id],
+            |row| row.get(0),
+        )?;
+        let routes: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM domain_path_routes WHERE app_id = ?1",
+            params![app_id],
+            |row| row.get(0),
+        )?;
+        Ok(domains > 0 || routes > 0)
+    }
+
+    /// All sub-path routes, optionally filtered to one domain host.
+    pub fn domain_path_routes(&self, host: Option<&str>) -> Result<Vec<DomainPathRoute>, StoreError> {
+        let sql = if host.is_some() {
+            "SELECT id, domain_host, path_prefix, target_kind, app_id, target_port,
+                    web_path, created_at, updated_at
+               FROM domain_path_routes WHERE domain_host = ?1 ORDER BY path_prefix, id"
+        } else {
+            "SELECT id, domain_host, path_prefix, target_kind, app_id, target_port,
+                    web_path, created_at, updated_at
+               FROM domain_path_routes ORDER BY domain_host, path_prefix, id"
+        };
+        let mut statement = self.conn.prepare(sql)?;
+        let rows = match host {
+            Some(host) => statement.query_map(params![host], row_to_domain_route)?,
+            None => statement.query_map([], row_to_domain_route)?,
+        };
+        let mut routes = Vec::new();
+        for row in rows {
+            routes.push(row?);
+        }
+        Ok(routes)
+    }
+
+    /// One sub-path route by domain and id.
+    pub fn domain_path_route(
+        &self,
+        host: &str,
+        route_id: i64,
+    ) -> Result<Option<DomainPathRoute>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, domain_host, path_prefix, target_kind, app_id,
+                        target_port, web_path, created_at, updated_at
+                   FROM domain_path_routes WHERE domain_host = ?1 AND id = ?2",
+                params![host, route_id],
+                row_to_domain_route,
+            )
+            .optional()?)
+    }
+
+    /// Insert one domain sub-path route.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_domain_path_route(
+        &mut self,
+        host: &str,
+        path_prefix: &str,
+        target_kind: &str,
+        app_id: Option<i64>,
+        target_port: Option<u16>,
+        web_path: &str,
+        now: i64,
+    ) -> Result<DomainPathRoute, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO domain_path_routes
+                 (domain_host, path_prefix, target_kind, app_id, target_port,
+                  web_path, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                host,
+                path_prefix,
+                target_kind,
+                app_id,
+                target_port.map(i64::from),
+                web_path,
+                now
+            ],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::DuplicateDomainRoute(path_prefix.to_string()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.domain_path_route(host, id)?
+            .ok_or(StoreError::DuplicateDomainRoute(path_prefix.to_string()))
+    }
+
+    /// Remove one domain sub-path route.
+    pub fn remove_domain_path_route(
+        &mut self,
+        host: &str,
+        route_id: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM domain_path_routes WHERE domain_host = ?1 AND id = ?2",
+            params![host, route_id],
+        )?;
+        Ok(changed == 1)
+    }
+}
+
+fn row_to_app(row: &Row<'_>) -> rusqlite::Result<App> {
+    Ok(App {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        name: row.get(2)?,
+        runtime: row.get(3)?,
+        working_dir: row.get(4)?,
+        command: row.get(5)?,
+        env_json: row.get(6)?,
+        port: row.get::<_, Option<i64>>(7)?.map(|value| value as u16),
+        autostart: row.get::<_, i64>(8)? != 0,
+        enabled: row.get::<_, i64>(9)? != 0,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
+fn row_to_domain_route(row: &Row<'_>) -> rusqlite::Result<DomainPathRoute> {
+    Ok(DomainPathRoute {
+        id: row.get(0)?,
+        domain_host: row.get(1)?,
+        path_prefix: row.get(2)?,
+        target_kind: row.get(3)?,
+        app_id: row.get(4)?,
+        target_port: row.get::<_, Option<i64>>(5)?.map(|value| value as u16),
+        web_path: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
 }
 
 fn row_to_package(row: &Row<'_>) -> rusqlite::Result<Package> {
@@ -2302,9 +2855,16 @@ fn row_to_package(row: &Row<'_>) -> rusqlite::Result<Package> {
         max_databases: row.get::<_, i64>(11)? as u32,
         max_ssh_keys: row.get::<_, i64>(12)? as u32,
         max_cron_jobs: row.get::<_, i64>(13)? as u32,
-        default_php: row.get(14)?,
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        sftp_enabled: row.get::<_, i64>(14)? != 0,
+        webdav_enabled: row.get::<_, i64>(15)? != 0,
+        ssh_shell_enabled: row.get::<_, i64>(16)? != 0,
+        php_enabled: row.get::<_, i64>(17)? != 0,
+        php_mode: row.get(18)?,
+        max_apps: row.get::<_, i64>(19)? as u32,
+        cron_enabled: row.get::<_, i64>(20)? != 0,
+        default_php: row.get(21)?,
+        created_at: row.get(22)?,
+        updated_at: row.get(23)?,
     })
 }
 
@@ -2331,13 +2891,19 @@ fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
     Ok(Domain {
         host: row.get(0)?,
         user_id: row.get(1)?,
-        web_path: row.get(2)?,
-        php: row.get(3)?,
-        token: row.get(4)?,
-        status: row.get(5)?,
-        verified_at: row.get(6)?,
-        checked_at: row.get(7)?,
-        failed_at: row.get(8)?,
+        target_kind: row.get(2)?,
+        web_path: row.get(3)?,
+        php: row.get(4)?,
+        php_settings_json: row.get(5)?,
+        php_extensions_json: row.get(6)?,
+        spa_fallback: row.get::<_, i64>(7)? != 0,
+        app_id: row.get(8)?,
+        target_port: row.get::<_, Option<i64>>(9)?.map(|value| value as u16),
+        token: row.get(10)?,
+        status: row.get(11)?,
+        verified_at: row.get(12)?,
+        checked_at: row.get(13)?,
+        failed_at: row.get(14)?,
     })
 }
 

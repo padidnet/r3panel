@@ -11,6 +11,14 @@ impl App {
         &mut self,
         request: &super::Request,
     ) -> Result<super::Response, ApiError> {
-        self.authorize_uri_tenant(request, "files")
+        self.authorize_uri_tenant(request, "files")?;
+        self.require_feature_for_uri(request, "files", "webdav_enabled")?;
+        Ok(super::Response {
+            status: 204,
+            body: String::new(),
+            content_type: None,
+            set_cookie: None,
+            www_authenticate: None,
+        })
     }
 }

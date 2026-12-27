@@ -15,6 +15,21 @@ pub const BANDWIDTH_LIMITED_FILE: &str = "bandwidth-limited";
 /// Group that may connect to user FastCGI/file sockets.
 pub const WEB_GROUP: &str = "r3panel-web";
 
+/// Static sshd group for chrooted internal-sftp only accounts.
+pub const SFTP_GROUP: &str = "r3panel-sftp";
+
+/// Static sshd group for interactive shell accounts.
+pub const SSH_GROUP: &str = "r3panel-ssh";
+
+/// Directory holding named network namespaces.
+pub const NETNS_DIR: &str = "/run/netns";
+
+/// Directory holding shared/isolated php-fpm listening sockets.
+pub const PHP_SOCKET_DIR: &str = "/run/php";
+
+/// Lowest uid used by the deterministic veth subnet allocator.
+const VETH_UID_MIN: u32 = 20_000;
+
 /// User home: `<root>/<username>`.
 pub fn home(root: &Path, username: &str) -> PathBuf {
     root.join(username)
@@ -35,23 +50,132 @@ pub fn bandwidth_limited(run: &Path, username: &str) -> PathBuf {
     run_dir(run, username).join(BANDWIDTH_LIMITED_FILE)
 }
 
-/// Default FastCGI socket: `<run>/<username>/web.sock`.
+/// Legacy per-user FastCGI socket path retained for compatibility only.
+///
+/// New shared and isolated pools bind the unified versioned path from
+/// [`php_socket`]; nothing in the helper writes this legacy socket.
 pub fn socket(run: &Path, username: &str) -> PathBuf {
     run_dir(run, username).join("web.sock")
 }
 
-/// Sockets for a non-default PHP version: `<run>/<username>/web-<version>.sock`.
-pub fn php_socket(run: &Path, username: &str, php: &str) -> PathBuf {
-    run_dir(run, username).join(format!("web-{php}.sock"))
+/// Unified PHP-FPM socket used by both shared and isolated pools:
+/// `/run/php/php<version>-fpm-<username>.sock`.
+///
+/// The `_run_dir` parameter is accepted for call-site compatibility; the path
+/// is deliberately fixed so switching php_mode requires no nginx change.
+pub fn php_socket(_run: &Path, username: &str, php: &str) -> PathBuf {
+    PathBuf::from(PHP_SOCKET_DIR).join(format!("php{php}-fpm-{username}.sock"))
 }
 
-/// Socket selected for a domain's PHP version relative to the user default.
-pub fn domain_socket(run: &Path, username: &str, domain_php: &str, user_php: &str) -> PathBuf {
-    if domain_php == user_php {
-        socket(run, username)
-    } else {
-        php_socket(run, username, domain_php)
+/// Socket selected for a domain's PHP version.
+pub fn domain_socket(_run: &Path, username: &str, domain_php: &str, _user_php: &str) -> PathBuf {
+    php_socket(Path::new(PHP_SOCKET_DIR), username, domain_php)
+}
+
+/// Network namespace name for a user: `r3panel-<username>`.
+pub fn netns_name(username: &str) -> String {
+    format!("{NAMESPACE}-{username}")
+}
+
+/// Named network namespace path: `/run/netns/r3panel-<username>`.
+pub fn netns_path(username: &str) -> PathBuf {
+    Path::new(NETNS_DIR).join(netns_name(username))
+}
+
+/// Host-side veth interface name (`r3h<uid>`, strictly <= 15 chars).
+pub fn veth_host_name(uid: u32) -> String {
+    format!("r3h{uid}")
+}
+
+/// Netns-side veth interface name (`r3n<uid>`, strictly <= 15 chars).
+pub fn veth_ns_name(uid: u32) -> String {
+    format!("r3n{uid}")
+}
+
+/// Deterministic per-uid `/30` address plan inside `10.200.0.0/16`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VethSubnet {
+    /// Network address (`10.200.x.y`), the `/30` base.
+    pub network: String,
+    /// Host-side veth address (`.1`), also the user's default gateway.
+    pub host_ip: String,
+    /// Netns-side veth address (`.2`).
+    pub user_ip: String,
+    /// Prefix length (`30`).
+    pub prefix: u8,
+}
+
+impl VethSubnet {
+    /// Host veth address in CIDR notation.
+    pub fn host_cidr(&self) -> String {
+        format!("{}/{}", self.host_ip, self.prefix)
     }
+
+    /// Netns veth address in CIDR notation.
+    pub fn user_cidr(&self) -> String {
+        format!("{}/{}", self.user_ip, self.prefix)
+    }
+}
+
+/// Deterministic `/30` subnet for a uid inside `10.200.0.0/16`.
+///
+/// The `/16` contains 16,384 non-overlapping `/30` blocks; ids wrap modulo
+/// that space so the mapping is pure and stable for the whole uid range.
+pub fn veth_subnet(uid: u32) -> VethSubnet {
+    let index = uid.saturating_sub(VETH_UID_MIN) % 16_384;
+    let third = (index / 64) as u8;
+    let fourth = ((index % 64) * 4) as u8;
+    VethSubnet {
+        network: format!("10.200.{third}.{fourth}"),
+        host_ip: format!("10.200.{third}.{}", fourth + 1),
+        user_ip: format!("10.200.{third}.{}", fourth + 2),
+        prefix: 30,
+    }
+}
+
+/// Per-user isolated PHP-FPM service: `r3panel-php-<username>-<ver>.service`.
+pub fn isolated_php_service(username: &str, php: &str) -> String {
+    format!("{NAMESPACE}-php-{username}-{php}.service")
+}
+
+/// Per-user isolated PHP configuration directory:
+/// `/etc/r3panel/php/<username>-<ver>`.
+pub fn isolated_php_config_dir(username: &str, php: &str) -> PathBuf {
+    PathBuf::from("/etc/r3panel/php").join(format!("{username}-{php}"))
+}
+
+/// Per-user isolated PHP extension scan directory:
+/// `/etc/r3panel/php/<username>-<ver>/conf.d`.
+pub fn isolated_php_conf_dir(username: &str, php: &str) -> PathBuf {
+    isolated_php_config_dir(username, php).join("conf.d")
+}
+
+/// Per-user app service: `r3panel-app-<username>-<app>.service`.
+pub fn app_service(username: &str, app: &str) -> String {
+    format!("{NAMESPACE}-app-{username}-{app}.service")
+}
+
+/// Per-user app log path: `<home>/logs/apps/<app>.log`.
+pub fn app_log(user_root: &Path, username: &str, app: &str) -> PathBuf {
+    home(user_root, username)
+        .join("logs")
+        .join("apps")
+        .join(format!("{app}.log"))
+}
+
+/// Per-user environment-file directory under the runtime tree.
+pub fn app_env_dir(run: &Path, username: &str) -> PathBuf {
+    run_dir(run, username).join("env")
+}
+
+/// Per-user app environment file: `<run>/<username>/env/<app>.env`.
+pub fn app_env_file(run: &Path, username: &str, app: &str) -> PathBuf {
+    app_env_dir(run, username).join(format!("{app}.env"))
+}
+
+/// Per-user app restart/apply stamp file.
+pub fn app_stamp(run: &Path, username: &str, app: &str) -> PathBuf {
+    run_dir(run, username).join("apps").join(format!("{app}.stamp"))
 }
 
 /// Public file-access socket: `<run>/<username>/files.sock`.
@@ -140,15 +264,27 @@ mod tests {
         );
         assert_eq!(
             php_socket(Path::new("/run/r3panel"), "shop", "8.5"),
-            PathBuf::from("/run/r3panel/shop/web-8.5.sock")
+            PathBuf::from("/run/php/php8.5-fpm-shop.sock")
         );
         assert_eq!(
             domain_socket(Path::new("/run/r3panel"), "shop", "8.2", "8.2"),
-            PathBuf::from("/run/r3panel/shop/web.sock")
+            PathBuf::from("/run/php/php8.2-fpm-shop.sock")
         );
         assert_eq!(
             domain_socket(Path::new("/run/r3panel"), "shop", "8.5", "8.2"),
-            PathBuf::from("/run/r3panel/shop/web-8.5.sock")
+            PathBuf::from("/run/php/php8.5-fpm-shop.sock")
+        );
+        assert_eq!(
+            isolated_php_conf_dir("shop", "8.2"),
+            PathBuf::from("/etc/r3panel/php/shop-8.2/conf.d")
+        );
+        assert_eq!(
+            app_log(Path::new("/home"), "shop", "bot"),
+            PathBuf::from("/home/shop/logs/apps/bot.log")
+        );
+        assert_eq!(
+            app_env_file(Path::new("/run/r3panel"), "shop", "bot"),
+            PathBuf::from("/run/r3panel/shop/env/bot.env")
         );
     }
 
@@ -165,5 +301,35 @@ mod tests {
         assert_eq!(dufs_service("shop"), "r3panel-dufs@shop.service");
         assert_eq!(files_socket_unit("shop"), "r3panel-files@shop.socket");
         assert_eq!(files_proxy_service("shop"), "r3panel-files@shop.service");
+        assert_eq!(
+            isolated_php_service("shop", "8.2"),
+            "r3panel-php-shop-8.2.service"
+        );
+        assert_eq!(app_service("shop", "bot"), "r3panel-app-shop-bot.service");
+        assert_eq!(netns_name("shop"), "r3panel-shop");
+        assert_eq!(
+            netns_path("shop"),
+            PathBuf::from("/run/netns/r3panel-shop")
+        );
+    }
+
+    #[test]
+    fn veth_names_and_subnets_are_deterministic_and_bounded() {
+        let first = veth_subnet(30_000);
+        let next = veth_subnet(30_001);
+        assert_eq!(veth_host_name(30_000), "r3h30000");
+        assert_eq!(veth_ns_name(30_000), "r3n30000");
+        assert!(veth_host_name(59_999).len() <= 15);
+        assert_eq!(first.network, "10.200.156.64");
+        assert_eq!(first.host_ip, "10.200.156.65");
+        assert_eq!(first.user_ip, "10.200.156.66");
+        assert_eq!(first.host_cidr(), "10.200.156.65/30");
+        assert_eq!(next.host_ip, "10.200.156.69");
+        assert_eq!(veth_subnet(30_000), first);
+        for uid in [20_000, 30_000, 59_999, 60_000] {
+            let subnet = veth_subnet(uid);
+            assert!(subnet.network.starts_with("10.200."));
+            assert!(subnet.host_ip.ends_with(".1") || subnet.host_ip.rsplit('.').next().unwrap().parse::<u8>().unwrap() % 4 == 1);
+        }
     }
 }

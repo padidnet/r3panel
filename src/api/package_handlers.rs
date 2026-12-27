@@ -53,10 +53,29 @@ fn package_fields(
             "bandwidth_rate_kbps",
             existing.map_or(0, |p| p.bandwidth_rate_kbps),
         )?,
-        max_domains: count("max_domains", existing.map_or(0, |p| p.max_domains))?,
-        max_databases: count("max_databases", existing.map_or(0, |p| p.max_databases))?,
+        max_domains: count("max_domains", existing.map_or(1, |p| p.max_domains))?,
+        max_databases: count("max_databases", existing.map_or(1, |p| p.max_databases))?,
         max_ssh_keys: count("max_ssh_keys", existing.map_or(0, |p| p.max_ssh_keys))?,
         max_cron_jobs: count("max_cron_jobs", existing.map_or(0, |p| p.max_cron_jobs))?,
+        sftp_enabled: package_bool(&body, "sftp_enabled", existing.map_or(true, |p| p.sftp_enabled))?,
+        webdav_enabled: package_bool(
+            &body,
+            "webdav_enabled",
+            existing.map_or(true, |p| p.webdav_enabled),
+        )?,
+        ssh_shell_enabled: package_bool(
+            &body,
+            "ssh_shell_enabled",
+            existing.map_or(false, |p| p.ssh_shell_enabled),
+        )?,
+        php_enabled: package_bool(&body, "php_enabled", existing.map_or(true, |p| p.php_enabled))?,
+        php_mode: package_text(
+            &body,
+            "php_mode",
+            existing.map_or("shared", |p| p.php_mode.as_str()),
+        )?,
+        max_apps: count("max_apps", existing.map_or(0, |p| p.max_apps))?,
+        cron_enabled: package_bool(&body, "cron_enabled", existing.map_or(true, |p| p.cron_enabled))?,
         default_php,
     })
 }
@@ -85,6 +104,45 @@ fn optional_override_u32(
                 u32::try_from(value).map_err(|_| ApiError::bad(format!("`{key}` is too large")))?;
             Ok(Some(Some(value)))
         }
+    }
+}
+
+fn optional_override_bool(
+    body: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<bool>>, ApiError> {
+    match body.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(value) => Ok(Some(Some(
+            value
+                .as_bool()
+                .ok_or_else(|| ApiError::bad(format!("`{key}` must be a boolean")))?,
+        ))),
+    }
+}
+
+fn package_bool(
+    body: &serde_json::Map<String, Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, ApiError> {
+    match body.get(key) {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| ApiError::bad(format!("`{key}` must be a boolean"))),
+        None => Ok(default),
+    }
+}
+
+fn package_text(
+    body: &serde_json::Map<String, Value>,
+    key: &str,
+    default: &str,
+) -> Result<String, ApiError> {
+    match body.get(key) {
+        Some(value) => Ok(field_str_value(value, key)?.to_string()),
+        None => Ok(default.to_string()),
     }
 }
 
@@ -126,6 +184,13 @@ impl App {
                 "max_databases",
                 "max_ssh_keys",
                 "max_cron_jobs",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "default_php",
             ],
         )?;
@@ -188,6 +253,13 @@ impl App {
                 "max_databases",
                 "max_ssh_keys",
                 "max_cron_jobs",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "default_php",
             ],
         )?;
@@ -294,6 +366,13 @@ impl App {
                 "max_ssh_keys",
                 "max_cron_jobs",
                 "php",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "clear",
             ],
         )?;
@@ -313,6 +392,11 @@ impl App {
             Some(Value::Null) => Some(None),
             Some(value) => Some(Some(field_str_value(value, "php")?.to_string())),
         };
+        let php_mode = match body.get("php_mode") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(field_str_value(value, "php_mode")?.to_string())),
+        };
         let patch = control::OverridePatch {
             quota_mb: optional_override_u64(&body, "quota_mb")?,
             quota_inodes: optional_override_u64(&body, "quota_inodes")?,
@@ -327,6 +411,13 @@ impl App {
             max_ssh_keys: optional_override_u32(&body, "max_ssh_keys")?,
             max_cron_jobs: optional_override_u32(&body, "max_cron_jobs")?,
             php,
+            sftp_enabled: optional_override_bool(&body, "sftp_enabled")?,
+            webdav_enabled: optional_override_bool(&body, "webdav_enabled")?,
+            ssh_shell_enabled: optional_override_bool(&body, "ssh_shell_enabled")?,
+            php_enabled: optional_override_bool(&body, "php_enabled")?,
+            php_mode,
+            max_apps: optional_override_u32(&body, "max_apps")?,
+            cron_enabled: optional_override_bool(&body, "cron_enabled")?,
         };
         control::update_user_overrides(
             &mut self.store,

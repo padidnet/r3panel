@@ -8,10 +8,13 @@ import {
   ExternalLinkIcon,
   GlobeIcon,
   KeyIcon,
+  MonitorIcon,
   SlidersIcon,
   TokenIcon,
 } from "../components/ui/Icons";
 import { api, apiErrorMessage } from "../lib/api";
+import { UserAppsPanel } from "../components/user/UserAppsPanel";
+import type { UserLimits } from "../lib/types";
 import { currentUser } from "../lib/session";
 import { useRole } from "../lib/role";
 import type { User } from "../lib/types";
@@ -23,7 +26,7 @@ import { UserCronPanel } from "../components/user/UserCronPanel";
 import { UserKeysPanel } from "../components/user/UserKeysPanel";
 import { UserTokensPanel } from "../components/user/UserTokensPanel";
 
-type TabId = "account" | "limits" | "domains" | "databases" | "cron" | "keys" | "tokens";
+type TabId = "account" | "limits" | "domains" | "apps" | "databases" | "cron" | "keys" | "tokens";
 
 export function UserDetailPage() {
   const params = useParams();
@@ -53,18 +56,31 @@ export function UserDetailContent(props: {
     api.get<User>(`/v1/users/${id}`),
   );
   const [tab, setTab] = createSignal<TabId>("account");
+  const [limits] = createResource(() => props.id, (id) =>
+    api.get<UserLimits>(`/v1/users/${id}/limits`),
+  );
   const isSelf = () => currentUser()?.id === props.id;
   const root = () => role.role() === "root";
 
   const tabs = () => {
+    const effective = limits()?.effective;
     const items: { id: TabId; label: string; icon: JSX.Element }[] = [
       { id: "account", label: "Account", icon: <AccountIcon /> },
       { id: "limits", label: "Limits & bandwidth", icon: <SlidersIcon /> },
-      { id: "domains", label: "Domains", icon: <GlobeIcon /> },
-      { id: "databases", label: "Databases", icon: <DatabaseIcon /> },
-      { id: "cron", label: "Cronjobs", icon: <ClockIcon /> },
-      { id: "keys", label: "SSH keys", icon: <KeyIcon /> },
     ];
+    if (effective?.max_domains !== 0) {
+      items.push({ id: "domains", label: "Domains", icon: <GlobeIcon /> });
+    }
+    if ((effective?.max_apps ?? 0) > 0) {
+      items.push({ id: "apps", label: "Apps", icon: <MonitorIcon /> });
+    }
+    if (effective?.max_databases !== 0) {
+      items.push({ id: "databases", label: "Databases", icon: <DatabaseIcon /> });
+    }
+    if (effective?.cron_enabled !== false) {
+      items.push({ id: "cron", label: "Cronjobs", icon: <ClockIcon /> });
+    }
+    items.push({ id: "keys", label: "SSH keys", icon: <KeyIcon /> });
     if (isSelf()) items.push({ id: "tokens", label: "API tokens", icon: <TokenIcon /> });
     return items;
   };
@@ -89,24 +105,28 @@ export function UserDetailContent(props: {
                   <Show when={root()}>
                     <A href={role.href("/users")} class="btn btn-secondary btn-sm">Back to users</A>
                   </Show>
-                  <a
-                    class="btn btn-secondary btn-sm btn-external"
-                    href={`/files/${account().username}/`}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    Files
-                    <ExternalLinkIcon class="btn-external-icon" />
-                  </a>
-                  <a
-                    class="btn btn-secondary btn-sm btn-external"
-                    href={`/adminer/${account().username}/`}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    Adminer
-                    <ExternalLinkIcon class="btn-external-icon" />
-                  </a>
+                  <Show when={limits()?.effective.webdav_enabled !== false}>
+                    <a
+                      class="btn btn-secondary btn-sm btn-external"
+                      href={`/files/${account().username}/`}
+                      target="_blank"
+                      rel="noopener"
+                    >
+                      Files
+                      <ExternalLinkIcon class="btn-external-icon" />
+                    </a>
+                  </Show>
+                  <Show when={limits()?.effective.php_enabled !== false}>
+                    <a
+                      class="btn btn-secondary btn-sm btn-external"
+                      href={`/adminer/${account().username}/`}
+                      target="_blank"
+                      rel="noopener"
+                    >
+                      Adminer
+                      <ExternalLinkIcon class="btn-external-icon" />
+                    </a>
+                  </Show>
                 </div>
               }
             />
@@ -125,6 +145,9 @@ export function UserDetailContent(props: {
               </Match>
               <Match when={tab() === "domains"}>
                 <UserDomainsPanel user={account()} />
+              </Match>
+              <Match when={tab() === "apps"}>
+                <UserAppsPanel user={account()} />
               </Match>
               <Match when={tab() === "databases"}>
                 <UserDatabasesPanel user={account()} />

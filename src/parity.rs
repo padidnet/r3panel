@@ -212,6 +212,12 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "removePackage" => RemovePackage,
         "setUserPackage" => SetUserPackage,
         "updateUserLimits" => UpdateUserLimits,
+        "createApp" => CreateApp,
+        "updateApp" => UpdateApp,
+        "deleteApp" => DeleteApp,
+        "appAction" => AppAction,
+        "addDomainRoute" => AddDomainRoute,
+        "deleteDomainRoute" => DeleteDomainRoute,
         _ => return None,
     };
     Some(operation.params())
@@ -242,6 +248,12 @@ enum Operation {
     RemovePackage,
     SetUserPackage,
     UpdateUserLimits,
+    CreateApp,
+    UpdateApp,
+    DeleteApp,
+    AppAction,
+    AddDomainRoute,
+    DeleteDomainRoute,
 }
 
 impl Operation {
@@ -308,8 +320,30 @@ impl Operation {
                 "memory_mb",
             ],
             RemoveCronJob => &["user_id", "job_id"],
-            CreateDomain => &["user_id", "host", "web_path", "php"],
-            UpdateDomain => &["user_id", "host", "web_path", "php"],
+            CreateDomain => &[
+                "user_id",
+                "host",
+                "target_kind",
+                "web_path",
+                "php",
+                "php_settings_json",
+                "php_extensions_json",
+                "spa_fallback",
+                "app_id",
+                "target_port",
+            ],
+            UpdateDomain => &[
+                "user_id",
+                "host",
+                "target_kind",
+                "web_path",
+                "php",
+                "php_settings_json",
+                "php_extensions_json",
+                "spa_fallback",
+                "app_id",
+                "target_port",
+            ],
             // CLI resolves the owning user_id from the unique host target.
             VerifyDomain => &["user_id", "host"],
             DeleteDomain => &["user_id", "host"],
@@ -327,6 +361,13 @@ impl Operation {
                 "max_databases",
                 "max_ssh_keys",
                 "max_cron_jobs",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "default_php",
             ],
             UpdatePackage => &[
@@ -344,6 +385,13 @@ impl Operation {
                 "max_databases",
                 "max_ssh_keys",
                 "max_cron_jobs",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "default_php",
             ],
             RemovePackage => &["package_id"],
@@ -363,8 +411,50 @@ impl Operation {
                 "max_ssh_keys",
                 "max_cron_jobs",
                 "php",
+                "sftp_enabled",
+                "webdav_enabled",
+                "ssh_shell_enabled",
+                "php_enabled",
+                "php_mode",
+                "max_apps",
+                "cron_enabled",
                 "clear",
             ],
+            CreateApp => &[
+                "user_id",
+                "name",
+                "runtime",
+                "working_dir",
+                "command",
+                "env_json",
+                "port",
+                "autostart",
+                "enabled",
+            ],
+            UpdateApp => &[
+                "user_id",
+                "app_id",
+                "name",
+                "runtime",
+                "working_dir",
+                "command",
+                "env_json",
+                "port",
+                "autostart",
+                "enabled",
+            ],
+            DeleteApp => &["user_id", "app_id"],
+            AppAction => &["user_id", "app_id", "action"],
+            AddDomainRoute => &[
+                "user_id",
+                "host",
+                "path_prefix",
+                "target_kind",
+                "app_id",
+                "target_port",
+                "web_path",
+            ],
+            DeleteDomainRoute => &["user_id", "host", "route_id"],
         }
     }
 }
@@ -548,6 +638,13 @@ fn sample_data() -> Data {
             max_databases: 4,
             max_ssh_keys: 4,
             max_cron_jobs: 4,
+            sftp_enabled: true,
+            webdav_enabled: true,
+            ssh_shell_enabled: false,
+            php_enabled: true,
+            php_mode: "shared".to_string(),
+            max_apps: 2,
+            cron_enabled: true,
             default_php: "8.2".to_string(),
             created_at: 1,
             updated_at: 1,
@@ -555,8 +652,14 @@ fn sample_data() -> Data {
         domains: vec![store::Domain {
             host: "shop.example.com".to_string(),
             user_id: 30_000,
+            target_kind: "php".to_string(),
             web_path: "public_html".to_string(),
             php: "8.2".to_string(),
+            php_settings_json: "{}".to_string(),
+            php_extensions_json: "[]".to_string(),
+            spa_fallback: false,
+            app_id: None,
+            target_port: None,
             token: "a".repeat(64),
             status: "pending".to_string(),
             verified_at: None,
@@ -668,7 +771,9 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         AddUser | AddPackage => ActionContext::default(),
         UpdatePackage | RemovePackage => package,
         UpdateDomain | VerifyDomain | RemoveDomain => domain,
-        AddDomain | AddKey | AddDatabase | AddCronJob => user,
+        AddDomain | AddKey | AddDatabase | AddCronJob | AddApp => user,
+        UpdateApp | DeleteApp | AppAction => user,
+        AddDomainRoute | DeleteDomainRoute => domain,
         RemoveKey => key,
         RemoveDatabase
         | SetDatabasePasswordUser
@@ -711,6 +816,26 @@ fn fill_valid_form(form: &mut FormState) {
             "label" => "nightly",
             "backup_id" => "9",
             "default_php" => "8.2",
+            "runtime" => "python",
+            "working_dir" => ".",
+            "env_json" => "{}",
+            "target_kind" => match form.kind {
+                ActionKind::AddDomain | ActionKind::UpdateDomain => "php",
+                ActionKind::AddDomainRoute => "app",
+                _ => continue,
+            },
+            "action" => "restart",
+            "path_prefix" => "/api/",
+            "app_id" => match form.kind {
+                ActionKind::UpdateApp
+                | ActionKind::DeleteApp
+                | ActionKind::AppAction => "1",
+                _ => continue,
+            },
+            "route_id" => match form.kind {
+                ActionKind::DeleteDomainRoute => "1",
+                _ => continue,
+            },
             _ => continue,
         };
         field.value = value.to_string();
@@ -882,6 +1007,11 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "listCronJobs" => ("cron list", "Cron screen"),
         "listUserDomains" => ("domain list", "Domains screen"),
         "getUserDomain" => ("domain list", "Domains detail"),
+        "phpVersions" => ("php versions", "Dashboard PHP baseline"),
+        "listUserApps" => ("app list", "Users detail apps"),
+        "getUserApp" => ("app list", "Users detail apps"),
+        "getUserAppLogs" => ("app logs", "Users detail app logs"),
+        "listDomainRoutes" => ("domain route list", "Domains detail routes"),
         _ => return None,
     })
 }
@@ -929,7 +1059,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 20);
+    assert_eq!(mapped_reads, 25);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -991,6 +1121,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         include_str!("api/user_handlers.rs"),
         include_str!("api/users.rs"),
         include_str!("api/package_handlers.rs"),
+        include_str!("api/app_handlers.rs"),
         include_str!("api/token_handlers.rs"),
     ] {
         actual.extend(extract_only_sets(source));
@@ -1012,7 +1143,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 20);
+    assert_eq!(expected.len(), 24);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {
@@ -1144,14 +1275,19 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
         .collect();
 
     let config = crate::config::Config::default();
-    let rows = vec![(
-        "shop.example.com".to_string(),
-        "shop".to_string(),
-        "public_html".to_string(),
-        "/run/r3panel/shop/web.sock".to_string(),
-        0,
-    )];
-    let rendered = crate::map::render(&rows, &config);
+    let rows = vec![crate::map::MapRow {
+        host: "shop.example.com".to_string(),
+        uid: 30_000,
+        username: "shop".to_string(),
+        kind: "php".to_string(),
+        web_path: "public_html".to_string(),
+        socket: "/run/php/php8.2-fpm-shop.sock".to_string(),
+        proxy: String::new(),
+        spa: false,
+        php_value: String::new(),
+        rate: 0,
+    }];
+    let rendered = crate::map::render(&rows, &[], &config);
     let rendered_vars: BTreeSet<String> = rendered
         .lines()
         .filter_map(|line| {

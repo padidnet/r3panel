@@ -887,23 +887,28 @@ impl App {
         require_csrf(&auth, request)?;
         self.user_target(&auth, id)?;
         let body = object(request)?;
-        only(&body, &["host", "web_path", "php"])?;
+        only(
+            &body,
+            &[
+                "host",
+                "target_kind",
+                "web_path",
+                "php",
+                "php_settings_json",
+                "php_extensions_json",
+                "spa_fallback",
+                "app_id",
+                "target_port",
+            ],
+        )?;
         let host = field_str(&body, "host")?;
-        let web_path = match body.get("web_path") {
-            Some(value) => Some(field_str_value(value, "web_path")?),
-            None => None,
-        };
-        let php = match body.get("php") {
-            Some(value) => Some(field_str_value(value, "php")?),
-            None => None,
-        };
-        let domain = control::create_domain(
+        let options = domain_options(&body)?;
+        let domain = control::create_domain_with_options(
             &mut self.store,
             &self.config,
             id,
             host,
-            web_path,
-            php,
+            &options,
             Some(auth.user.id),
             now(),
         )
@@ -922,25 +927,29 @@ impl App {
         require_csrf(&auth, request)?;
         let domain = self.owned_domain(&auth, id, host)?;
         let body = object(request)?;
-        only(&body, &["web_path", "php"])?;
+        only(
+            &body,
+            &[
+                "target_kind",
+                "web_path",
+                "php",
+                "php_settings_json",
+                "php_extensions_json",
+                "spa_fallback",
+                "app_id",
+                "target_port",
+            ],
+        )?;
         if body.is_empty() {
-            return Err(ApiError::bad("provide `web_path` or `php`"));
+            return Err(ApiError::bad("provide at least one domain field to update"));
         }
-        let web_path = match body.get("web_path") {
-            Some(value) => Some(field_str_value(value, "web_path")?),
-            None => None,
-        };
-        let php = match body.get("php") {
-            Some(value) => Some(field_str_value(value, "php")?),
-            None => None,
-        };
-        let domain = control::update_domain(
+        let options = domain_options(&body)?;
+        let domain = control::update_domain_with_options(
             &mut self.store,
             &self.config,
             id,
             &domain.host,
-            web_path,
-            php,
+            &options,
             Some(auth.user.id),
             now(),
         )
@@ -996,7 +1005,7 @@ impl App {
         ))
     }
 
-    fn owned_domain(
+    pub(super) fn owned_domain(
         &self,
         _auth: &super::Auth,
         user_id: i64,
@@ -1011,6 +1020,52 @@ impl App {
             .ok_or_else(ApiError::not_found)?;
         Ok(domain)
     }
+}
+
+fn domain_options(
+    body: &serde_json::Map<String, Value>,
+) -> Result<control::DomainOptions, ApiError> {
+    let text = |key: &str| -> Result<Option<String>, ApiError> {
+        match body.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => Ok(Some(field_str_value(value, key)?.to_string())),
+        }
+    };
+    let app_id = match body.get("app_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let value = field_u64_value(value, "app_id")?;
+            Some(i64::try_from(value).map_err(|_| ApiError::bad("`app_id` is too large"))?)
+        }
+    };
+    let target_port = match body.get("target_port") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let value = field_u64_value(value, "target_port")?;
+            Some(
+                u16::try_from(value)
+                    .map_err(|_| ApiError::bad("`target_port` is out of range"))?,
+            )
+        }
+    };
+    let spa_fallback = match body.get("spa_fallback") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| ApiError::bad("`spa_fallback` must be a boolean"))?,
+        ),
+    };
+    Ok(control::DomainOptions {
+        target_kind: text("target_kind")?,
+        web_path: text("web_path")?,
+        php: text("php")?,
+        php_settings_json: text("php_settings_json")?,
+        php_extensions_json: text("php_extensions_json")?,
+        spa_fallback,
+        app_id,
+        target_port,
+    })
 }
 
 fn parse_positive_id(value: &str) -> Result<i64, ApiError> {

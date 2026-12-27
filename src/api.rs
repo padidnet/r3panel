@@ -20,6 +20,7 @@ use crate::present;
 use crate::{control, domains, hosting, store, token, tokens};
 
 mod adminer;
+mod app_handlers;
 mod bandwidth_handlers;
 mod files;
 mod metrics;
@@ -271,6 +272,25 @@ impl App {
             }
             routes::Handler::DeleteUserDomain => {
                 self.delete_user_domain(request, params[0], params[1])
+            }
+            routes::Handler::PhpVersions => self.php_versions(),
+            routes::Handler::ListUserApps => self.list_user_apps(request, params[0]),
+            routes::Handler::CreateApp => self.create_user_app(request, params[0]),
+            routes::Handler::GetUserApp => self.get_user_app(request, params[0], params[1]),
+            routes::Handler::UpdateApp => self.update_user_app(request, params[0], params[1]),
+            routes::Handler::DeleteApp => self.delete_user_app(request, params[0], params[1]),
+            routes::Handler::AppAction => self.user_app_action(request, params[0], params[1]),
+            routes::Handler::GetUserAppLogs => {
+                self.get_user_app_logs(request, params[0], params[1])
+            }
+            routes::Handler::ListUserDomainRoutes => {
+                self.list_user_domain_routes(request, params[0], params[1])
+            }
+            routes::Handler::AddUserDomainRoute => {
+                self.add_user_domain_route(request, params[0], params[1])
+            }
+            routes::Handler::DeleteUserDomainRoute => {
+                self.delete_user_domain_route(request, params[0], params[1], params[2])
             }
         }
     }
@@ -768,12 +788,13 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
     use routes::Handler::*;
     use tokens::Scope::*;
     match handler {
-        Health | Openapi | Branding | Login | MetricsPrometheus => RouteAccess::Public,
+        Health | Openapi | Branding | Login | MetricsPrometheus | PhpVersions => RouteAccess::Public,
         Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
             RouteAccess::SessionOnly
         }
         Me | GetUser | GetUserLimits | GetUserBandwidth | ListUserKeys | ListUserDatabases
-        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain => {
+        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain
+        | ListUserApps | GetUserApp | GetUserAppLogs | ListUserDomainRoutes => {
             RouteAccess::Scope(AccountRead)
         }
         UserAction
@@ -793,6 +814,12 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | UpdateUserDomain
         | VerifyUserDomain
         | DeleteUserDomain
+        | CreateApp
+        | UpdateApp
+        | DeleteApp
+        | AppAction
+        | AddUserDomainRoute
+        | DeleteUserDomainRoute
         | AdminerAuthorize => RouteAccess::Scope(AccountWrite),
         FilesAuthorize => {
             let method = request
@@ -1021,6 +1048,15 @@ fn map_control(error: control::ControlError) -> ApiError {
             crate::tokens::TokenError::Limit => ApiError::new(409, "conflict", error.to_string()),
             other => ApiError::bad(other.to_string()),
         },
+        control::ControlError::App(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Php(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Feature(message) => ApiError::new(403, "forbidden", message),
+        control::ControlError::AppInUse(_) => {
+            ApiError::new(409, "conflict", "app is still referenced by a domain or route")
+        }
+        control::ControlError::MissingApp(_) | control::ControlError::MissingRoute(_) => {
+            ApiError::not_found()
+        }
         control::ControlError::MissingToken(_) => ApiError::not_found(),
     }
 }
@@ -1051,6 +1087,13 @@ fn map_store(error: store::StoreError) -> ApiError {
         store::StoreError::DuplicateTokenName(_) => {
             ApiError::new(409, "conflict", "API token name already exists")
         }
+        store::StoreError::DuplicateAppName(_) => {
+            ApiError::new(409, "conflict", "app name already exists")
+        }
+        store::StoreError::DuplicateDomainRoute(_) => {
+            ApiError::new(409, "conflict", "route prefix already exists on this domain")
+        }
+        store::StoreError::MissingApp(_) => ApiError::not_found(),
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")
         }

@@ -152,6 +152,35 @@ pub fn normalize_web_path(input: &str) -> Result<String, DomainError> {
     Ok(path.to_string())
 }
 
+
+/// Maximum domain sub-path route prefix length.
+pub const MAX_ROUTE_PREFIX: usize = 255;
+
+/// Validate and normalize an optional domain sub-path route prefix.
+pub fn normalize_route_prefix(input: &str) -> Result<String, DomainError> {
+    let prefix = input.trim();
+    if prefix.len() < 2
+        || prefix.len() > MAX_ROUTE_PREFIX
+        || !prefix.starts_with('/')
+        || !prefix.ends_with('/')
+        || prefix.contains("//")
+    {
+        return Err(DomainError::WebPath);
+    }
+    for component in prefix.trim_start_matches('/').trim_end_matches('/').split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || !component.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~')
+            })
+        {
+            return Err(DomainError::WebPath);
+        }
+    }
+    Ok(prefix.to_string())
+}
+
 /// DNS name that must hold the verification TXT record.
 ///
 /// A wildcard is authorized by proving control of its base domain, because
@@ -276,6 +305,18 @@ mod tests {
             &"a".repeat(MAX_WEB_PATH + 1),
         ] {
             assert!(normalize_web_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn route_prefixes_are_safe_mount_points() {
+        assert_eq!(normalize_route_prefix("/api/").unwrap(), "/api/");
+        assert_eq!(
+            normalize_route_prefix("/v1/bot_ws/").unwrap(),
+            "/v1/bot_ws/"
+        );
+        for bad in ["", "/", "api/", "/api", "/a//b/", "/../x/", "/a b/", "/a?b/", &"/a".repeat(200)] {
+            assert!(normalize_route_prefix(bad).is_err(), "{bad:?}");
         }
     }
 }

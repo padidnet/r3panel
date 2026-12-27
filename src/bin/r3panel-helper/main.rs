@@ -29,8 +29,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
-    packages, plan, queue, quota, secrets, store, txt, update_job,
+    apps, auth, config, control, cron, databases, domains, hosting, keys, map, names,
+    os_password, packages, php, plan, queue, quota, secrets, store, txt, update_job,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1371,6 +1371,11 @@ fn sync_os_passwords(
             directory.remove_file(&name)?;
             continue;
         }
+        let effective = user_effective_limits(store, &user)?;
+        if !effective.sftp_enabled {
+            directory.remove_file(&name)?;
+            continue;
+        }
         let Some(bytes) = directory.read_private(&name, auth::MAX_PASSWORD)? else {
             continue;
         };
@@ -1396,12 +1401,15 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
     } else {
         Some(runner.group_gid(names::WEB_GROUP)?)
     };
+    ensure_user_root_mode(config, runner)?;
     let now = now();
     for user in store.users().map_err(|error| error.to_string())? {
         if user.state != "running" {
             continue;
         }
         derived_root(config, &user)?;
+        // Restore the user's netns/veth/nftables before app/php units start.
+        sync_netns(config, runner, &user)?;
         ensure_run_dir(config, &user, web_gid)?;
         let home = Dir::open(&names::home(&config.user_root, &user.username))?;
         ensure_web_dirs(config, store, &user, &home, web_gid)?;
@@ -1469,15 +1477,18 @@ fn converge(
     user: &store::User,
 ) -> Result<bool, String> {
     let root = derived_root(config, user)?;
+    let effective = user_effective_limits(store, user)?;
     match user.state.as_str() {
         "starting" | "running" => {
-            provision(config, store, runner, user, &root)?;
+            provision(config, store, runner, user, &root, &effective)?;
             Ok(true)
         }
         "stopping" | "stopped" => {
             remove_ready(config, user)?;
             bandwidth_tally::remove_marker(config, &user.username)?;
             remove_all_pools(config, runner, &user.username)?;
+            remove_isolated_php(config, runner, user, false)?;
+            sync_apps(config, store, runner, user, &effective, false)?;
             let web_gid = if runner.is_mock() {
                 None
             } else {
@@ -1488,10 +1499,18 @@ fn converge(
                 let home = Dir::open(&home_path)?;
                 ensure_web_dirs(config, store, user, &home, web_gid)?;
             }
-            write_authorized_keys(config, runner, store, user)?;
+            sync_ssh_access(runner, user, &effective, false)?;
+            if effective.sftp_enabled {
+                write_authorized_keys(config, runner, store, user)?;
+            } else {
+                remove_authorized_keys(config, &user.username)?;
+            }
             runner.sql(&plan::database_account_sql(&user.username))?;
             sync_databases(config, store, runner, user)?;
             clear_crontab(config, runner, &user.username)?;
+            if !effective.webdav_enabled {
+                disable_files_units(runner, &user.username);
+            }
             if user.state == "stopping" {
                 let now = now();
                 audit(store, Some(user.id), "helper.stop", "", now)?;
@@ -1540,44 +1559,60 @@ fn provision(
     runner: &mut Runner,
     user: &store::User,
     root: &Path,
+    effective: &packages::EffectiveLimits,
 ) -> Result<(), String> {
     let web_gid = if runner.is_mock() {
         None
     } else {
         Some(runner.group_gid(names::WEB_GROUP)?)
     };
-    // Validate stored cron rows before mutating the host; the root schedule is
-    // rendered globally after the queue drains.
-    let _ = validated_user_cron(store, user)?;
+    ensure_user_root_mode(config, runner)?;
+    // Validate stored cron rows before mutating the host only when the cron
+    // feature gate is enabled; a disabled cron user must never fail
+    // provisioning because of dormant rows.
+    if effective.cron_enabled {
+        let _ = validated_user_cron(store, user)?;
+    }
     remove_ready(config, user)?;
     ensure_user(runner, user, root, config.ssh_password_auth)?;
     let home = ensure_tree(config, user, web_gid)?;
     ensure_web_dirs(config, store, user, &home, web_gid)?;
     ensure_run_dir(config, user, web_gid)?;
     ensure_quota(config, runner, user, root)?;
+    sync_netns(config, runner, user)?;
+    sync_ssh_access(runner, user, effective, true)?;
     runner.sql(&plan::database_account_sql(&user.username))?;
     sync_databases(config, store, runner, user)?;
-    sync_pools(config, store, runner, user)?;
-    write_authorized_keys(config, runner, store, user)?;
+    sync_php(config, store, runner, user, effective)?;
+    sync_apps(config, store, runner, user, effective, true)?;
+    if effective.sftp_enabled {
+        write_authorized_keys(config, runner, store, user)?;
+    } else {
+        remove_authorized_keys(config, &user.username)?;
+    }
+    if effective.webdav_enabled {
+        runner.exec(
+            "systemctl",
+            &[
+                "enable".into(),
+                "--now".into(),
+                names::dufs_service(&user.username),
+            ],
+        )?;
+        runner.exec(
+            "systemctl",
+            &[
+                "enable".into(),
+                "--now".into(),
+                names::files_socket_unit(&user.username),
+            ],
+        )?;
+    } else {
+        disable_files_units(runner, &user.username);
+    }
     let now = now();
     bandwidth_tally::sync_marker_for_user(config, store, user, now)?;
     write_ready(config, user)?;
-    runner.exec(
-        "systemctl",
-        &[
-            "enable".into(),
-            "--now".into(),
-            names::dufs_service(&user.username),
-        ],
-    )?;
-    runner.exec(
-        "systemctl",
-        &[
-            "enable".into(),
-            "--now".into(),
-            names::files_socket_unit(&user.username),
-        ],
-    )?;
     audit(store, Some(user.id), "helper.provision", "", now)?;
     store
         .set_state(user.id, hosting::State::Running, now)
@@ -1653,6 +1688,128 @@ fn unlock_ssh_account(runner: &mut Runner, user: &str) -> Result<(), String> {
     )
 }
 
+/// Apply static sshd group membership, shell and lock state for one user.
+///
+/// The helper checks the effective gates before touching group membership:
+/// disabled SFTP/SSH removes both groups and locks the account.
+fn sync_ssh_access(
+    runner: &mut Runner,
+    user: &store::User,
+    effective: &packages::EffectiveLimits,
+    active: bool,
+) -> Result<(), String> {
+    let username = names::unix_user(&user.username);
+    let want_sftp = effective.sftp_enabled;
+    let want_shell = want_sftp && active && effective.ssh_shell_enabled;
+    if want_shell {
+        runner.exec_ok(
+            "gpasswd",
+            &["-a".into(), username.clone(), names::SSH_GROUP.into()],
+        );
+        runner.exec_ok(
+            "gpasswd",
+            &["-d".into(), username.clone(), names::SFTP_GROUP.into()],
+        );
+        runner.exec(
+            "usermod",
+            &["--shell".into(), "/bin/bash".into(), username.clone()],
+        )?;
+        runner.exec("usermod", &["--unlock".into(), username.clone()])?;
+    } else if want_sftp {
+        runner.exec_ok(
+            "gpasswd",
+            &["-a".into(), username.clone(), names::SFTP_GROUP.into()],
+        );
+        runner.exec_ok(
+            "gpasswd",
+            &["-d".into(), username.clone(), names::SSH_GROUP.into()],
+        );
+        runner.exec(
+            "usermod",
+            &[
+                "--shell".into(),
+                "/usr/sbin/nologin".into(),
+                username.clone(),
+            ],
+        )?;
+        runner.exec("usermod", &["--unlock".into(), username.clone()])?;
+    } else {
+        runner.exec_ok(
+            "gpasswd",
+            &["-d".into(), username.clone(), names::SFTP_GROUP.into()],
+        );
+        runner.exec_ok(
+            "gpasswd",
+            &["-d".into(), username.clone(), names::SSH_GROUP.into()],
+        );
+        runner.exec(
+            "usermod",
+            &[
+                "--shell".into(),
+                "/usr/sbin/nologin".into(),
+                username.clone(),
+            ],
+        )?;
+        runner.exec("usermod", &["--lock".into(), username.clone()])?;
+    }
+    Ok(())
+}
+
+fn ensure_user_root_mode(config: &config::Config, runner: &mut Runner) -> Result<(), String> {
+    if runner.is_mock() {
+        return Ok(());
+    }
+    let root = &config.user_root;
+    let meta = fs::symlink_metadata(root)
+        .map_err(|error| format!("{}: {error}", root.display()))?;
+    if !meta.file_type().is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+    runner.exec("chmod", &["0711".into(), root.display().to_string()])?;
+    runner.exec("chown", &["root:root".into(), root.display().to_string()])?;
+    Ok(())
+}
+
+fn sync_netns(
+    config: &config::Config,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<(), String> {
+    let uid = u32::try_from(user.id)
+        .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+    if !runner.is_mock() && names::netns_path(&user.username).exists() {
+        return Ok(());
+    }
+    if !runner.is_mock() {
+        let netns_dir = Path::new(names::NETNS_DIR);
+        if !netns_dir.is_dir() {
+            fs::create_dir_all(netns_dir)
+                .map_err(|error| format!("{}: {error}", netns_dir.display()))?;
+            fs::set_permissions(netns_dir, fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("{}: {error}", netns_dir.display()))?;
+        }
+    }
+    for command in plan::netns_setup_commands(uid, &user.username) {
+        let (program, args) = command.split_first().ok_or("empty netns command")?;
+        runner.exec(program, args)?;
+    }
+    let _ = config;
+    Ok(())
+}
+
+fn cleanup_netns(runner: &mut Runner, user: &store::User) -> Result<(), String> {
+    let uid = u32::try_from(user.id)
+        .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
+    if !runner.is_mock() && !names::netns_path(&user.username).exists() {
+        return Ok(());
+    }
+    for command in plan::netns_cleanup_commands(uid, &user.username) {
+        let (program, args) = command.split_first().ok_or("empty netns command")?;
+        runner.exec_ok(program, args);
+    }
+    Ok(())
+}
+
 fn ensure_run_dir(
     config: &config::Config,
     user: &store::User,
@@ -1673,14 +1830,17 @@ fn ensure_tree(
     web_gid: Option<u32>,
 ) -> Result<Dir, String> {
     let anchor = Dir::open(&config.user_root)?;
-    let home_owner = web_gid.map(|gid| (user.id as u32, gid));
-    let home_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
-    let home = anchor.ensure_child(&user.username, home_mode, home_owner)?;
+    // The home directory is private 0700 <user>:<user>; /home itself is 0711
+    // root:root so neighbours can traverse known paths without listing names.
     let own_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
+    let home = anchor.ensure_child(&user.username, 0o700, own_owner)?;
     home.ensure_child("tmp", 0o700, own_owner)?;
-    home.ensure_child("public_html", home_mode, home_owner)?;
+    let web_owner = web_gid.map(|gid| (user.id as u32, gid));
+    let web_mode = if web_gid.is_some() { 0o2750 } else { 0o750 };
+    home.ensure_child("public_html", web_mode, web_owner)?;
     let logs = home.ensure_child("logs", 0o700, own_owner)?;
     logs.ensure_child("cron", 0o700, own_owner)?;
+    logs.ensure_child("apps", 0o700, own_owner)?;
     Ok(home)
 }
 
@@ -1771,9 +1931,36 @@ fn ensure_quota(
     Ok(())
 }
 
-fn write_pool(config: &config::Config, user: &store::User, php: &str) -> Result<bool, String> {
+fn write_atomic_file(path: &Path, content: &str, mode: u32) -> Result<bool, String> {
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", path.display()))?;
+    if !parent.is_dir() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, content.as_bytes())
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(true)
+}
+
+fn write_pool(
+    config: &config::Config,
+    user: &store::User,
+    php: &str,
+    limits: &packages::EffectiveLimits,
+) -> Result<bool, String> {
     let path = plan::pool_path(config, php, &user.username);
-    let content = plan::pool_config(user, php, config);
+    let content = plan::pool_config(user, php, config, limits);
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(false);
     }
@@ -1791,43 +1978,179 @@ fn write_pool(config: &config::Config, user: &store::User, php: &str) -> Result<
     Ok(true)
 }
 
-fn sync_pools(
+fn isolated_php_root(config: &config::Config, runner: &Runner) -> PathBuf {
+    if runner.is_mock() {
+        config.state_dir.join("etc-php")
+    } else {
+        PathBuf::from("/etc/r3panel/php")
+    }
+}
+
+fn sync_isolated_php_unit(
+    config: &config::Config,
+    runner: &mut Runner,
+    user: &store::User,
+    php: &str,
+    limits: &packages::EffectiveLimits,
+    domains: &[store::Domain],
+    wanted: bool,
+) -> Result<bool, String> {
+    let unit = names::isolated_php_service(&user.username, php);
+    let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+    let root = isolated_php_root(config, runner);
+    let config_dir = root.join(format!("{}-{php}", user.username));
+    let conf_dir = config_dir.join("conf.d");
+    let mut unit_changed = false;
+    if wanted {
+        let mut extensions = Vec::new();
+        for domain in domains.iter().filter(|domain| {
+            domain.user_id == user.id && domain.target_kind == "php" && domain.php == php
+        }) {
+            let canonical =
+                php::validate_extensions_json(&domain.php_extensions_json, "isolated", php)
+                    .map_err(|error| format!("domain {}: {error}", domain.host))?;
+            let parsed: Vec<String> = serde_json::from_str(&canonical)
+                .map_err(|error| format!("domain {} extensions: {error}", domain.host))?;
+            extensions.extend(parsed);
+        }
+        fs::create_dir_all(&conf_dir)
+            .map_err(|error| format!("{}: {error}", conf_dir.display()))?;
+        fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("{}: {error}", config_dir.display()))?;
+        fs::set_permissions(&conf_dir, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("{}: {error}", conf_dir.display()))?;
+        let _ = write_atomic_file(
+            &conf_dir.join("90-extensions.ini"),
+            &plan::isolated_php_extensions_ini(&extensions),
+            0o644,
+        )?;
+        let fpm = plan::isolated_php_fpm_config(user, php, config, limits);
+        let _ = write_atomic_file(&config_dir.join("php-fpm.conf"), &fpm, 0o644)?;
+        let unit_text = plan::isolated_php_service_unit(user, php, config)?;
+        if write_atomic_file(&unit_path, &unit_text, 0o644)? {
+            unit_changed = true;
+        }
+        let binary = config.php_fpm_bin.replace("{version}", php);
+        runner.exec(
+            &binary,
+            &[
+                "-t".into(),
+                "--fpm-config".into(),
+                config_dir.join("php-fpm.conf").display().to_string(),
+            ],
+        )?;
+        if unit_changed {
+            runner.exec("systemctl", &["daemon-reload".to_string()])?;
+        }
+        runner.exec(
+            "systemctl",
+            &["enable".into(), "--now".into(), unit.clone()],
+        )?;
+    } else {
+        if unit_path.exists() {
+            runner.exec_ok(
+                "systemctl",
+                &["disable".into(), "--now".into(), unit.clone()],
+            );
+            remove_owned_file(&unit_path)?;
+            unit_changed = true;
+        }
+        if config_dir.exists() {
+            fs::remove_dir_all(&config_dir)
+                .map_err(|error| format!("{}: {error}", config_dir.display()))?;
+        }
+    }
+    Ok(unit_changed)
+}
+
+fn sync_php(
     config: &config::Config,
     store: &store::Store,
     runner: &mut Runner,
     user: &store::User,
+    limits: &packages::EffectiveLimits,
 ) -> Result<(), String> {
     let domains = store.domains().map_err(|error| error.to_string())?;
-    if !config.php_versions.iter().any(|php| php == &user.php) {
-        return Err(format!("user PHP version {} is not configured", user.php));
-    }
-    for domain in domains.iter().filter(|domain| domain.user_id == user.id) {
-        if !config.php_versions.iter().any(|php| php == &domain.php) {
+    let user_domains: Vec<store::Domain> = domains
+        .into_iter()
+        .filter(|domain| domain.user_id == user.id)
+        .collect();
+    for domain in &user_domains {
+        if domain.target_kind == "php" && !config.php_versions.contains(&domain.php) {
             return Err(format!(
                 "domain {} PHP version {} is not configured",
                 domain.host, domain.php
             ));
         }
     }
-    let mut changed = Vec::new();
-    for php in &config.php_versions {
-        let wanted = php.as_str() == user.php
-            || domains
-                .iter()
-                .any(|domain| domain.user_id == user.id && domain.php == *php);
-        let path = plan::pool_path(config, php, &user.username);
-        if wanted {
-            if write_pool(config, user, php)? {
-                changed.push(php);
+    let used_versions: std::collections::BTreeSet<String> = if limits.php_enabled {
+        user_domains
+            .iter()
+            .filter(|domain| domain.target_kind == "php")
+            .map(|domain| domain.php.clone())
+            .collect()
+    } else {
+        std::collections::BTreeSet::new()
+    };
+    let mut shared_changed = Vec::new();
+    let mut any_unit_changed = false;
+    if limits.php_mode == "isolated" {
+        for php_version in &config.php_versions {
+            let path = plan::pool_path(config, php_version, &user.username);
+            if path.exists() {
+                trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+                fs::remove_file(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                shared_changed.push(php_version.clone());
             }
-        } else if path.exists() {
-            trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
-            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            changed.push(php);
+        }
+        for php_version in &config.php_versions {
+            let wanted = used_versions.contains(php_version);
+            any_unit_changed |=
+                sync_isolated_php_unit(config, runner, user, php_version, limits, &user_domains, wanted)?;
+        }
+    } else {
+        for php_version in &config.php_versions {
+            let unit_path = config
+                .systemd_unit_dir
+                .join(format!("{}.service", names::isolated_php_service(&user.username, php_version)));
+            if unit_path.exists() {
+                runner.exec_ok(
+                    "systemctl",
+                    &[
+                        "disable".into(),
+                        "--now".into(),
+                        names::isolated_php_service(&user.username, php_version),
+                    ],
+                );
+                remove_owned_file(&unit_path)?;
+                any_unit_changed = true;
+            }
+            let root = isolated_php_root(config, runner);
+            let config_dir = root.join(format!("{}-{php_version}", user.username));
+            if config_dir.exists() {
+                fs::remove_dir_all(&config_dir)
+                    .map_err(|error| format!("{}: {error}", config_dir.display()))?;
+            }
+            let path = plan::pool_path(config, php_version, &user.username);
+            let wanted = used_versions.contains(php_version);
+            if wanted {
+                if write_pool(config, user, php_version, limits)? {
+                    shared_changed.push(php_version.clone());
+                }
+            } else if path.exists() {
+                trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
+                fs::remove_file(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                shared_changed.push(php_version.clone());
+            }
         }
     }
-    for php in changed {
-        validate_and_reload_fpm(config, runner, php)?;
+    if any_unit_changed {
+        runner.exec("systemctl", &["daemon-reload".to_string()])?;
+    }
+    for php_version in shared_changed {
+        validate_and_reload_fpm(config, runner, &php_version)?;
     }
     Ok(())
 }
@@ -1837,13 +2160,173 @@ fn remove_all_pools(
     runner: &mut Runner,
     username: &str,
 ) -> Result<(), String> {
+    let mut reload = Vec::new();
     for php in &config.php_versions {
         let path = plan::pool_path(config, php, username);
         if path.exists() {
             trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
             fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            validate_and_reload_fpm(config, runner, php)?;
+            reload.push(php.clone());
         }
+    }
+    for php in reload {
+        validate_and_reload_fpm(config, runner, &php)?;
+    }
+    Ok(())
+}
+
+fn remove_isolated_php(
+    config: &config::Config,
+    runner: &mut Runner,
+    user: &store::User,
+    remove_config: bool,
+) -> Result<(), String> {
+    let mut changed = false;
+    let root = isolated_php_root(config, runner);
+    for php in &config.php_versions {
+        let unit = names::isolated_php_service(&user.username, php);
+        let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+        if unit_path.exists() {
+            runner.exec_ok(
+                "systemctl",
+                &["disable".into(), "--now".into(), unit.clone()],
+            );
+            remove_owned_file(&unit_path)?;
+            changed = true;
+        } else if runner.is_mock() {
+            // Keep the mocked convergence explicit about isolated units even
+            // before the first unit file is written.
+            runner.exec_ok(
+                "systemctl",
+                &["disable".into(), "--now".into(), unit],
+            );
+        }
+        if remove_config {
+            let config_dir = root.join(format!("{}-{php}", user.username));
+            if config_dir.exists() {
+                fs::remove_dir_all(&config_dir)
+                    .map_err(|error| format!("{}: {error}", config_dir.display()))?;
+            }
+        }
+    }
+    if changed {
+        runner.exec("systemctl", &["daemon-reload".to_string()])?;
+    }
+    Ok(())
+}
+
+fn sync_apps(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+    limits: &packages::EffectiveLimits,
+    active: bool,
+) -> Result<(), String> {
+    let mut apps_list = store.user_apps(user.id).map_err(|error| error.to_string())?;
+    apps_list.sort_by_key(|app| app.id);
+    let mut desired_ids = std::collections::BTreeSet::new();
+    let mut unit_changed = false;
+    let owner = if runner.is_mock() {
+        None
+    } else {
+        Some((user.id as u32, user.id as u32))
+    };
+    if active && limits.max_apps > 0 {
+        for app in apps_list.iter().take(limits.max_apps as usize) {
+            if !app.enabled || !app.autostart {
+                continue;
+            }
+            apps::app_argv(&user.username, &config.user_root, &app.command)
+                .map_err(|error| format!("app {}: {error}", app.name))?;
+            desired_ids.insert(app.id);
+            let env_text = apps::render_env_file(&app.env_json)
+                .map_err(|error| format!("app {}: {error}", app.name))?;
+            let env_dir = names::app_env_dir(&config.run_dir, &user.username);
+            fs::create_dir_all(&env_dir)
+                .map_err(|error| format!("{}: {error}", env_dir.display()))?;
+            fs::set_permissions(&env_dir, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("{}: {error}", env_dir.display()))?;
+            if !runner.is_mock() {
+                if let Some((uid, gid)) = owner {
+                    let _ = std::os::unix::fs::chown(&env_dir, Some(uid), Some(gid));
+                }
+            }
+            let env_path = names::app_env_file(&config.run_dir, &user.username, &app.name);
+            let _ = write_atomic_file(&env_path, &env_text, 0o600)?;
+            if !runner.is_mock() {
+                if let Some((uid, gid)) = owner {
+                    let _ = std::os::unix::fs::chown(&env_path, Some(uid), Some(gid));
+                }
+            }
+            let log_path = names::app_log(&config.user_root, &user.username, &app.name);
+            if let Some(parent) = log_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+                    .map_err(|error| format!("{}: {error}", parent.display()))?;
+            }
+            if !log_path.exists() {
+                fs::write(&log_path, b"").map_err(|error| format!("{}: {error}", log_path.display()))?;
+                fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600))
+                    .map_err(|error| format!("{}: {error}", log_path.display()))?;
+            }
+            if !runner.is_mock() {
+                if let Some((uid, gid)) = owner {
+                    let _ = std::os::unix::fs::chown(&log_path, Some(uid), Some(gid));
+                    if let Some(parent) = log_path.parent() {
+                        let _ = std::os::unix::fs::chown(parent, Some(uid), Some(gid));
+                    }
+                }
+            }
+            let unit = names::app_service(&user.username, &app.name);
+            let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+            let unit_text = plan::app_unit(user, app, config)?;
+            if write_atomic_file(&unit_path, &unit_text, 0o644)? {
+                unit_changed = true;
+            }
+            runner.exec(
+                "systemctl",
+                &["enable".into(), "--now".into(), unit.clone()],
+            )?;
+            let stamp = names::app_stamp(&config.run_dir, &user.username, &app.name);
+            let stamp_value = app.updated_at.to_string();
+            let previous = fs::read_to_string(&stamp).unwrap_or_default();
+            if previous.trim().is_empty() {
+                let _ = write_atomic_file(&stamp, &stamp_value, 0o644)?;
+            } else if previous.trim() != stamp_value {
+                runner.exec("systemctl", &["restart".into(), unit])?;
+                let _ = write_atomic_file(&stamp, &stamp_value, 0o644)?;
+            }
+        }
+    }
+    for app in &apps_list {
+        if desired_ids.contains(&app.id) {
+            continue;
+        }
+        let unit = names::app_service(&user.username, &app.name);
+        let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
+        let feature_off = !active || limits.max_apps == 0 || app.enabled == false || app.autostart == false;
+        if unit_path.exists() || runner.is_mock() {
+            if feature_off && runner.is_mock() && !unit_path.exists() {
+                // Do not emit disable calls for apps that were never created in
+                // the mock filesystem and are not referenced at all.
+                continue;
+            }
+            runner.exec_ok(
+                "systemctl",
+                &["disable".into(), "--now".into(), unit.clone()],
+            );
+            if limits.max_apps == 0 || !app.enabled {
+                if unit_path.exists() {
+                    remove_owned_file(&unit_path)?;
+                    unit_changed = true;
+                }
+            }
+        }
+    }
+    if unit_changed {
+        runner.exec("systemctl", &["daemon-reload".to_string()])?;
     }
     Ok(())
 }
@@ -2043,32 +2526,167 @@ fn sync_map(
         .into_iter()
         .map(|user| (user.id, user))
         .collect();
-    let mut rates = std::collections::HashMap::new();
+    let mut limits = std::collections::HashMap::new();
     for user in users.values() {
-        let effective = user_effective_limits(store, user)?;
-        rates.insert(user.id, effective.bandwidth_rate_kbps);
-    }
-    let mut rows = Vec::new();
-    for domain in store.domains().map_err(|error| error.to_string())? {
-        if let Some(entry) = verified.get(&domain.host)? {
-            if entry.tenant_id == domain.user_id && entry.token == domain.token {
-                let Some(owner) = users.get(&domain.user_id) else {
-                    continue;
-                };
-                let socket =
-                    names::domain_socket(&config.run_dir, &owner.username, &domain.php, &owner.php);
-                let rate_bytes = u64::from(rates.get(&owner.id).copied().unwrap_or(0)) * 1024;
-                rows.push((
-                    domain.host,
-                    owner.username.clone(),
-                    domain.web_path.clone(),
-                    socket.display().to_string(),
-                    rate_bytes,
-                ));
-            }
+        if matches!(user.state.as_str(), "deleted" | "deleting") {
+            continue;
         }
+        limits.insert(user.id, user_effective_limits(store, user)?);
     }
-    let content = map::render_checked(&rows, config).map_err(|error| error.to_string())?;
+    let apps: std::collections::HashMap<i64, store::App> = store
+        .apps()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|app| (app.id, app))
+        .collect();
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    let mut rows = Vec::new();
+    for domain in &domains {
+        let Some(entry) = verified.get(&domain.host)? else {
+            continue;
+        };
+        if entry.tenant_id != domain.user_id || entry.token != domain.token {
+            continue;
+        }
+        let Some(owner) = users.get(&domain.user_id) else {
+            continue;
+        };
+        if matches!(owner.state.as_str(), "deleted" | "deleting") {
+            continue;
+        }
+        let Some(limit) = limits.get(&owner.id) else {
+            continue;
+        };
+        if limit.max_domains == 0 {
+            continue;
+        }
+        let uid = u32::try_from(owner.id)
+            .map_err(|_| format!("user {} id {} is not a valid uid", owner.username, owner.id))?;
+        let rate_bytes = u64::from(limit.bandwidth_rate_kbps) * 1024;
+        let web_path = domains::normalize_web_path(&domain.web_path)
+            .map_err(|error| format!("domain {}: {error}", domain.host))?;
+        let row = match domain.target_kind.as_str() {
+            "php" => {
+                if !limit.php_enabled {
+                    continue;
+                }
+                if !config.php_versions.contains(&domain.php) {
+                    return Err(format!(
+                        "domain {} PHP version {} is not configured",
+                        domain.host, domain.php
+                    ));
+                }
+                let settings = php::validate_settings_json(&domain.php_settings_json)
+                    .map_err(|error| format!("domain {}: {error}", domain.host))?;
+                let extensions = php::validate_extensions_json(
+                    &domain.php_extensions_json,
+                    &limit.php_mode,
+                    &domain.php,
+                )
+                .map_err(|error| format!("domain {}: {error}", domain.host))?;
+                let _ = extensions;
+                let php_value = php::render_php_value(&settings)
+                    .map_err(|error| format!("domain {}: {error}", domain.host))?;
+                let socket = names::php_socket(
+                    Path::new(names::PHP_SOCKET_DIR),
+                    &owner.username,
+                    &domain.php,
+                )
+                .display()
+                .to_string();
+                map::MapRow {
+                    host: domain.host.clone(),
+                    uid,
+                    username: owner.username.clone(),
+                    kind: "php".to_string(),
+                    web_path,
+                    socket,
+                    proxy: String::new(),
+                    spa: false,
+                    php_value,
+                    rate: rate_bytes,
+                }
+            }
+            "static" => map::MapRow {
+                host: domain.host.clone(),
+                uid,
+                username: owner.username.clone(),
+                kind: "static".to_string(),
+                web_path,
+                socket: String::new(),
+                proxy: String::new(),
+                spa: domain.spa_fallback,
+                php_value: String::new(),
+                rate: rate_bytes,
+            },
+            "app" => {
+                if limit.max_apps == 0 {
+                    continue;
+                }
+                let mut port = domain.target_port;
+                if let Some(app_id) = domain.app_id {
+                    let app = apps
+                        .get(&app_id)
+                        .filter(|app| app.user_id == owner.id)
+                        .ok_or_else(|| format!("domain {} app {app_id} is missing", domain.host))?;
+                    if port.is_none() {
+                        port = app.port;
+                    }
+                }
+                let Some(port) = port else {
+                    return Err(format!("domain {} app target has no port", domain.host));
+                };
+                let subnet = names::veth_subnet(uid);
+                map::MapRow {
+                    host: domain.host.clone(),
+                    uid,
+                    username: owner.username.clone(),
+                    kind: "app".to_string(),
+                    web_path,
+                    socket: String::new(),
+                    proxy: format!("http://{}:{port}", subnet.user_ip),
+                    spa: false,
+                    php_value: String::new(),
+                    rate: rate_bytes,
+                }
+            }
+            other => return Err(format!("domain {} has unknown target_kind {other}", domain.host)),
+        };
+        rows.push(row);
+    }
+    let mut adminer = Vec::new();
+    for owner in users.values() {
+        if matches!(owner.state.as_str(), "deleted" | "deleting") {
+            continue;
+        }
+        let Some(limit) = limits.get(&owner.id) else {
+            continue;
+        };
+        if !limit.php_enabled {
+            continue;
+        }
+        let mut versions: Vec<String> = domains
+            .iter()
+            .filter(|domain| {
+                domain.user_id == owner.id
+                    && domain.target_kind == "php"
+                    && config.php_versions.contains(&domain.php)
+            })
+            .map(|domain| domain.php.clone())
+            .collect();
+        versions.sort();
+        versions.dedup();
+        if versions.is_empty() {
+            continue;
+        }
+        let version = if versions.contains(&owner.php) {
+            owner.php.clone()
+        } else {
+            versions.remove(0)
+        };
+        adminer.push((owner.username.clone(), version));
+    }
+    let content = map::render_checked(&rows, &adminer, config).map_err(|error| error.to_string())?;
     let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
     if current == content {
         return Ok(false);
@@ -2089,13 +2707,15 @@ fn user_effective_limits(
     let overrides = store
         .user_overrides(user.id)
         .map_err(|error| error.to_string())?;
-    Ok(packages::resolve(
+    let effective = packages::resolve(
         user.quota_mb,
         user.quota_inodes,
         &user.php,
         package.as_ref(),
         &overrides,
-    ))
+    );
+    packages::validate_effective(&effective).map_err(|error| error.to_string())?;
+    Ok(effective)
 }
 
 fn sync_slices(
@@ -2119,12 +2739,16 @@ fn sync_slices(
                 (uid, content, effective.clone()),
             );
         }
-        let content = plan::unit_slice_dropin(uid);
-        for unit in [
-            names::dufs_service(&user.username),
-            names::files_proxy_service(&user.username),
-        ] {
-            desired_unit.insert(plan::unit_dropin_dir(&unit), (unit, content.clone()));
+        if effective.webdav_enabled
+            && !matches!(user.state.as_str(), "deleted" | "deleting")
+        {
+            let content = plan::unit_slice_dropin(uid);
+            for unit in [
+                names::dufs_service(&user.username),
+                names::files_proxy_service(&user.username),
+            ] {
+                desired_unit.insert(plan::unit_dropin_dir(&unit), (unit, content.clone()));
+            }
         }
     }
 
@@ -2440,10 +3064,21 @@ fn sync_cron_schedule(
         if user.state != "running" {
             continue;
         }
+        let effective = user_effective_limits(store, &user)?;
         let uid = u32::try_from(user.id)
             .map_err(|_| format!("user {} id {} is not a valid uid", user.username, user.id))?;
-        let specs = validated_user_cron(store, &user)?;
         let run = Dir::open(&config.run_dir)?;
+        if !effective.cron_enabled {
+            if let Ok(dir) = run.child(&user.username) {
+                if let Ok(cron_dir) = dir.child("cron") {
+                    for name in cron_dir.entry_names()? {
+                        cron_dir.remove_file(&name)?;
+                    }
+                }
+            }
+            continue;
+        }
+        let specs = validated_user_cron(store, &user)?;
         let dir = match run.child(&user.username) {
             Ok(dir) => dir,
             Err(_) if specs.is_empty() => continue,
@@ -2645,17 +3280,10 @@ fn remove_authorized_keys(config: &config::Config, username: &str) -> Result<(),
 
 fn sync_sshd(
     config: &config::Config,
-    store: &store::Store,
+    _store: &store::Store,
     runner: &mut Runner,
 ) -> Result<bool, String> {
-    let usernames: Vec<String> = store
-        .users()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|user| !matches!(user.state.as_str(), "deleted" | "deleting"))
-        .map(|user| user.username)
-        .collect();
-    let content = plan::sshd_config(&usernames, config)?;
+    let content = plan::sshd_config(config)?;
     let current = fs::read_to_string(&config.sshd_config).unwrap_or_default();
     if current == content {
         return Ok(false);
@@ -2713,6 +3341,10 @@ fn disable_files(runner: &mut Runner, username: &str) {
     );
 }
 
+fn disable_files_units(runner: &mut Runner, username: &str) {
+    disable_files(runner, username);
+}
+
 fn delete(
     config: &config::Config,
     store: &mut store::Store,
@@ -2723,7 +3355,11 @@ fn delete(
     runner.crontab_remove(&names::unix_user(&user.username));
     disable_files(runner, &user.username);
     remove_authorized_keys(config, &user.username)?;
-
+    cleanup_netns(runner, user)?;
+    let mut effective = user_effective_limits(store, user)?;
+    effective.max_apps = 0;
+    sync_apps(config, store, runner, user, &effective, false)?;
+    remove_isolated_php(config, runner, user, true)?;
     remove_all_pools(config, runner, &user.username)?;
 
     let database_rows = store
@@ -2782,6 +3418,8 @@ fn purge(
         let unix_name = names::unix_user(&user.username);
         runner.crontab_remove(&unix_name);
         remove_authorized_keys(config, &user.username)?;
+        cleanup_netns(runner, &user)?;
+        remove_isolated_php(config, runner, &user, true)?;
         let database_rows = store
             .user_databases(user.id)
             .map_err(|error| error.to_string())?;

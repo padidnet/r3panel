@@ -1,0 +1,337 @@
+//! PHP mode, per-domain INI settings and extension policy.
+//!
+//! Shared PHP uses the global per-version FPM master and its globally enabled
+//! extension baseline. Isolated PHP uses a per-user FPM master with a
+//! private `PHP_INI_SCAN_DIR`; only approved extension names from the baseline
+//! catalogue may be toggled. Security-sensitive directives are never exposed
+//! through `php_settings_json`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde_json::Value;
+
+use crate::config::Config;
+
+/// Globally installed production extension baseline enabled by `install.sh`.
+pub const BASELINE_EXTENSIONS: &[&str] = &[
+    "bcmath",
+    "curl",
+    "exif",
+    "fileinfo",
+    "gd",
+    "imagick",
+    "intl",
+    "mbstring",
+    "mysqli",
+    "opcache",
+    "pdo_mysql",
+    "pdo_sqlite",
+    "redis",
+    "soap",
+    "sockets",
+    "xml",
+    "zip",
+];
+
+/// Allowed PHP execution modes.
+pub const PHP_MODES: &[&str] = &["shared", "isolated"];
+
+/// Whitelisted per-domain PHP INI keys.
+pub const ALLOWED_SETTINGS: &[&str] = &[
+    "memory_limit",
+    "max_execution_time",
+    "upload_max_filesize",
+    "post_max_size",
+    "display_errors",
+    "max_input_vars",
+    "date.timezone",
+];
+
+/// PHP policy error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhpError {
+    /// Unsupported PHP mode.
+    Mode(String),
+    /// Invalid settings JSON or disallowed key/value.
+    Settings(String),
+    /// Invalid extension JSON or disallowed extension.
+    Extension(String),
+}
+
+impl fmt::Display for PhpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mode(mode) => write!(f, "php_mode must be shared or isolated, got `{mode}`"),
+            Self::Settings(message) => write!(f, "invalid php settings: {message}"),
+            Self::Extension(message) => write!(f, "invalid php extensions: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for PhpError {}
+
+/// Installed/configured PHP version and its global extension baseline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpVersionInfo {
+    /// PHP version string (`8.2`, `8.3`, ...).
+    pub version: String,
+    /// Globally enabled extensions for `shared` mode and approved toggles.
+    pub global_extensions: Vec<String>,
+}
+
+/// Validate and canonicalize a PHP mode.
+pub fn validate_mode(value: &str) -> Result<String, PhpError> {
+    let value = value.trim();
+    if PHP_MODES.contains(&value) {
+        Ok(value.to_string())
+    } else {
+        Err(PhpError::Mode(value.to_string()))
+    }
+}
+
+/// Global extensions enabled for every version by the installer baseline.
+pub fn global_extensions(_version: &str) -> Vec<String> {
+    BASELINE_EXTENSIONS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+/// Approved extension names (the shared baseline catalogue).
+pub fn is_approved_extension(name: &str) -> bool {
+    BASELINE_EXTENSIONS.contains(&name)
+}
+
+/// Configured PHP versions with their globally enabled extension baseline.
+pub fn version_infos(config: &Config) -> Vec<PhpVersionInfo> {
+    config
+        .php_versions
+        .iter()
+        .map(|version| PhpVersionInfo {
+            version: version.clone(),
+            global_extensions: global_extensions(version),
+        })
+        .collect()
+}
+
+fn setting_value_ok(key: &str, value: &str) -> bool {
+    if value.is_empty() || value.len() > 64 || value.chars().any(char::is_control) {
+        return false;
+    }
+    match key {
+        "memory_limit" => {
+            value == "-1"
+                || (!value.is_empty()
+                    && value.len() <= 18
+                    && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'K' | b'M' | b'G' | b'k' | b'm' | b'g'))
+                    && value.bytes().next().is_some_and(|byte| byte.is_ascii_digit()))
+        }
+        "max_execution_time" => value
+            .parse::<u32>()
+            .is_ok_and(|seconds| seconds <= 3_600),
+        "upload_max_filesize" | "post_max_size" => {
+            value.len() <= 18
+                && value.bytes().next().is_some_and(|byte| byte.is_ascii_digit())
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'K' | b'M' | b'G' | b'k' | b'm' | b'g'))
+        }
+        "display_errors" => matches!(value, "On" | "Off" | "1" | "0" | "stderr"),
+        "max_input_vars" => value
+            .parse::<u32>()
+            .is_ok_and(|count| (100..=10_000).contains(&count)),
+        "date.timezone" => {
+            value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-' | b'/'))
+        }
+        _ => false,
+    }
+}
+
+fn scalar_to_string(value: &Value, key: &str) -> Result<String, PhpError> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(flag) => Ok(if *flag { "1" } else { "0" }.to_string()),
+        _ => Err(PhpError::Settings(format!(
+            "`{key}` must be a string, number or boolean"
+        ))),
+    }
+}
+
+/// Validate, canonicalize and serialize per-domain PHP settings JSON.
+pub fn validate_settings_json(raw: &str) -> Result<String, PhpError> {
+    if raw.trim().is_empty() {
+        return Ok("{}".to_string());
+    }
+    let parsed: Value = serde_json::from_str(raw)
+        .map_err(|_| PhpError::Settings("must be a JSON object".to_string()))?;
+    let Value::Object(object) = parsed else {
+        return Err(PhpError::Settings("must be a JSON object".to_string()));
+    };
+    let mut settings = BTreeMap::new();
+    for (key, value) in object {
+        if !ALLOWED_SETTINGS.contains(&key.as_str()) {
+            return Err(PhpError::Settings(format!(
+                "key `{key}` is not editable per domain"
+            )));
+        }
+        let text = scalar_to_string(&value, &key)?;
+        if !setting_value_ok(&key, &text) {
+            return Err(PhpError::Settings(format!(
+                "value for `{key}` is invalid"
+            )));
+        }
+        settings.insert(key, text);
+    }
+    serde_json::to_string(&settings)
+        .map_err(|_| PhpError::Settings("could not serialize settings".to_string()))
+}
+
+/// Parse validated settings JSON into a sorted map.
+pub fn parse_settings(raw: &str) -> Result<BTreeMap<String, String>, PhpError> {
+    let canonical = validate_settings_json(raw)?;
+    serde_json::from_str(&canonical)
+        .map_err(|_| PhpError::Settings("could not parse settings".to_string()))
+}
+
+/// Render settings as newline-separated INI directives for FastCGI `PHP_VALUE`.
+pub fn render_php_value(raw: &str) -> Result<String, PhpError> {
+    let settings = parse_settings(raw)?;
+    Ok(settings
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Validate, canonicalize and serialize per-domain extension JSON.
+///
+/// Shared mode accepts only extensions already in the global baseline for the
+/// selected PHP version. Isolated mode accepts the approved baseline catalogue
+/// as user-toggleable extensions.
+pub fn validate_extensions_json(
+    raw: &str,
+    php_mode: &str,
+    php_version: &str,
+) -> Result<String, PhpError> {
+    let mode = validate_mode(php_mode)?;
+    let global = global_extensions(php_version);
+    if raw.trim().is_empty() {
+        return Ok("[]".to_string());
+    }
+    let parsed: Value = serde_json::from_str(raw)
+        .map_err(|_| PhpError::Extension("must be a JSON array".to_string()))?;
+    let Value::Array(items) = parsed else {
+        return Err(PhpError::Extension("must be a JSON array".to_string()));
+    };
+    let mut names = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else {
+            return Err(PhpError::Extension(
+                "extension names must be strings".to_string(),
+            ));
+        };
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty()
+            || name.len() > 32
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        {
+            return Err(PhpError::Extension(format!(
+                "`{name}` is not an extension name"
+            )));
+        }
+        if !is_approved_extension(&name) {
+            return Err(PhpError::Extension(format!(
+                "extension `{name}` is not approved"
+            )));
+        }
+        if mode == "shared" && !global.iter().any(|enabled| enabled == &name) {
+            return Err(PhpError::Extension(format!(
+                "extension `{name}` is not enabled globally on PHP {php_version}; use isolated php_mode"
+            )));
+        }
+        names.push(name);
+    }
+    names.sort();
+    names.dedup();
+    serde_json::to_string(&names)
+        .map_err(|_| PhpError::Extension("could not serialize extensions".to_string()))
+}
+
+/// Parse validated extension JSON.
+pub fn parse_extensions(raw: &str, php_mode: &str, php_version: &str) -> Result<Vec<String>, PhpError> {
+    let canonical = validate_extensions_json(raw, php_mode, php_version)?;
+    serde_json::from_str(&canonical)
+        .map_err(|_| PhpError::Extension("could not parse extensions".to_string()))
+}
+
+/// Render the isolated PHP scan-directory extension file.
+pub fn render_extensions_ini(extensions: &[String]) -> String {
+    let mut names: Vec<String> = extensions.iter().map(|name| name.to_ascii_lowercase()).collect();
+    names.sort();
+    names.dedup();
+    let mut out = String::from("; generated by r3panel-helper; do not edit\n");
+    for name in names {
+        if name == "opcache" {
+            out.push_str("zend_extension=opcache.so\n");
+        } else {
+            out.push_str(&format!("extension={name}.so\n"));
+        }
+    }
+    out
+}
+
+/// Hardened global php.ini settings for every installed PHP version.
+pub fn hardened_ini() -> String {
+    "; generated by r3panel; do not edit\n\
+     expose_php = Off\n\
+     disable_functions = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl\n"
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whitelist_and_value_validation() {
+        let canonical = validate_settings_json(
+            r#"{"memory_limit":"128M","max_execution_time":"30","display_errors":"Off","date.timezone":"UTC"}"#,
+        )
+        .unwrap();
+        assert!(canonical.contains("memory_limit"));
+        assert!(validate_settings_json(r#"{"disable_functions":""}"#).is_err());
+        assert!(validate_settings_json(r#"{"open_basedir":"/"}"#).is_err());
+        assert!(validate_settings_json(r#"{"memory_limit":"lots"}"#).is_err());
+        assert!(validate_settings_json("[]").is_err());
+        assert!(validate_settings_json("{}").unwrap() == "{}");
+    }
+
+    #[test]
+    fn extension_policy_distinguishes_shared_and_isolated() {
+        assert_eq!(validate_extensions_json("[]", "shared", "8.2").unwrap(), "[]");
+        assert_eq!(
+            validate_extensions_json(r#"["gd","gd","imagick"]"#, "isolated", "8.2").unwrap(),
+            r#"["gd","imagick"]"#
+        );
+        assert!(validate_extensions_json(r#"["ffi"]"#, "isolated", "8.2").is_err());
+        assert!(validate_extensions_json(r#"["redis"]"#, "shared", "8.2").is_ok());
+        assert!(validate_extensions_json(r#"["Redis"]"#, "shared", "8.2").is_ok());
+        let ini = render_extensions_ini(&["gd".into(), "opcache".into()]);
+        assert!(ini.contains("extension=gd.so\n"));
+        assert!(ini.contains("zend_extension=opcache.so\n"));
+    }
+
+    #[test]
+    fn modes_are_closed() {
+        assert_eq!(validate_mode("isolated").unwrap(), "isolated");
+        assert!(validate_mode("fpm").is_err());
+        assert!(version_infos(&Config::default()).iter().any(|v| v.version == "8.2"));
+    }
+}

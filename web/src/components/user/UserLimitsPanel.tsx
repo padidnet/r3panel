@@ -20,6 +20,23 @@ const overrideFields: FieldSpec[] = [
   { name: "max_databases", label: "Max databases override", type: "number", min: 0, nullable: true },
   { name: "max_ssh_keys", label: "Max SSH keys override", type: "number", min: 0, nullable: true },
   { name: "max_cron_jobs", label: "Max cron jobs override", type: "number", min: 0, nullable: true },
+  { name: "max_apps", label: "Max apps override", type: "number", min: 0, nullable: true },
+  { name: "sftp_enabled", label: "SFTP enabled override", type: "select", nullable: true, options: [
+    { label: "true", value: "true" }, { label: "false", value: "false" },
+  ] },
+  { name: "webdav_enabled", label: "WebDAV enabled override", type: "select", nullable: true, options: [
+    { label: "true", value: "true" }, { label: "false", value: "false" },
+  ] },
+  { name: "ssh_shell_enabled", label: "SSH shell enabled override", type: "select", nullable: true, options: [
+    { label: "true", value: "true" }, { label: "false", value: "false" },
+  ] },
+  { name: "php_enabled", label: "PHP enabled override", type: "select", nullable: true, options: [
+    { label: "true", value: "true" }, { label: "false", value: "false" },
+  ] },
+  { name: "php_mode", label: "PHP mode override", nullable: true, placeholder: "shared or isolated" },
+  { name: "cron_enabled", label: "Cron enabled override", type: "select", nullable: true, options: [
+    { label: "true", value: "true" }, { label: "false", value: "false" },
+  ] },
   { name: "php", label: "PHP override", nullable: true, placeholder: "8.3", hint: "Leave blank to clear the override." },
   { name: "clear", label: "Clear all overrides first", type: "checkbox", hint: "When checked, all other fields are ignored." },
 ];
@@ -59,6 +76,10 @@ export function UserLimitsPanel(props: {
   async function saveOverrides(values: Record<string, unknown>): Promise<void> {
     const payload: Record<string, unknown> = values.clear ? { clear: true } : { ...values };
     delete payload.clear;
+    for (const key of ["sftp_enabled", "webdav_enabled", "ssh_shell_enabled", "php_enabled", "cron_enabled"]) {
+      if (payload[key] === "true") payload[key] = true;
+      else if (payload[key] === "false") payload[key] = false;
+    }
     await api.patch<UserLimits>(`/v1/users/${props.user.id}/limits`, payload);
     toast.success(values.clear ? "All overrides cleared" : "Overrides updated");
     await refreshLocal();
@@ -123,6 +144,10 @@ export function UserLimitsPanel(props: {
                 <KeyValue label="Max databases">{view().effective.max_databases}</KeyValue>
                 <KeyValue label="Max SSH keys">{view().effective.max_ssh_keys}</KeyValue>
                 <KeyValue label="Max cron jobs">{view().effective.max_cron_jobs}</KeyValue>
+                <KeyValue label="Max apps">{view().effective.max_apps}</KeyValue>
+                <KeyValue label="Feature gates">
+                  {`SFTP ${view().effective.sftp_enabled ? "on" : "off"} · WebDAV ${view().effective.webdav_enabled ? "on" : "off"} · shell ${view().effective.ssh_shell_enabled ? "on" : "off"} · PHP ${view().effective.php_enabled ? view().effective.php_mode : "off"} · cron ${view().effective.cron_enabled ? "on" : "off"}`}
+                </KeyValue>
               </KeyValueGrid>
             )}
           </Show>
@@ -172,7 +197,7 @@ export function UserLimitsPanel(props: {
         <FormModal
           open={showOverrides()}
           title="Edit per-user overrides"
-          description="Blank fields clear that override. Zero is a real value and means unlimited for quota/count/bandwidth limits. Check “Clear all overrides first” to reset every override."
+          description="Blank fields clear that override. Zero disables domains, databases and apps; boolean gates are explicit true/false toggles. Check “Clear all overrides first” to reset every override."
           fields={overrideFields}
           initial={{ ...(limits()?.overrides ?? {}), clear: false }}
           onSubmit={saveOverrides}

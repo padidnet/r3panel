@@ -34,8 +34,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 19);
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.schema_version().unwrap(), 20);
+    assert_eq!(store.migrate().unwrap(), 20);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -72,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -579,6 +579,13 @@ fn packages_and_user_overrides_roundtrip_with_delete_guard() {
         max_databases: 1,
         max_ssh_keys: 1,
         max_cron_jobs: 1,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     };
     let package = store.add_package(&fields, 1).unwrap();
@@ -643,7 +650,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -660,6 +667,13 @@ fn v13_database_migrates_to_v14_with_packages() {
         max_databases: 0,
         max_ssh_keys: 0,
         max_cron_jobs: 0,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     };
     assert_eq!(store.add_package(&fields, 2).unwrap().name, "basic");
@@ -677,7 +691,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -767,7 +781,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -848,7 +862,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -874,6 +888,13 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         max_databases: 2,
         max_ssh_keys: 2,
         max_cron_jobs: 2,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     };
     let package = store.add_package(&fields, 1).unwrap();
@@ -906,7 +927,7 @@ fn v17_database_migrates_to_current_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -962,7 +983,7 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 19);
+    assert_eq!(copy.schema_version().unwrap(), 20);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());
@@ -997,7 +1018,7 @@ fn v18_database_migrates_to_v19_with_email() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 19);
+    assert_eq!(store.migrate().unwrap(), 20);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.email, "");
     store.set_email("shop", "shop@example.com", 2).unwrap();

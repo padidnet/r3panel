@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accounts;
+pub mod apps;
 pub mod api;
 pub mod auth;
 pub mod bandwidth;
@@ -38,6 +39,7 @@ pub mod modes;
 pub mod names;
 pub mod os_password;
 pub mod packages;
+pub mod php;
 pub mod plan;
 pub mod present;
 pub mod queue;

@@ -570,10 +570,8 @@ pub enum Effect {
         username: String,
         /// Hostname.
         host: String,
-        /// Optional relative web path.
-        web_path: Option<String>,
-        /// Optional PHP version.
-        php: Option<String>,
+        /// Target options.
+        options: crate::control::DomainOptions,
     },
     /// Update a domain binding.
     UpdateDomain {
@@ -583,10 +581,8 @@ pub enum Effect {
         username: String,
         /// Hostname.
         host: String,
-        /// Optional relative web path.
-        web_path: Option<String>,
-        /// Optional PHP version.
-        php: Option<String>,
+        /// Target options.
+        options: crate::control::DomainOptions,
     },
     /// Queue domain verification.
     VerifyDomain {
@@ -759,6 +755,72 @@ pub enum Effect {
         username: String,
         /// Job id.
         job_id: i64,
+    },
+    /// Add a long-running app.
+    AddApp {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Validated app fields.
+        fields: crate::store::AppFields,
+    },
+    /// Update a long-running app.
+    UpdateApp {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Target app id.
+        app_id: i64,
+        /// Validated app fields.
+        fields: crate::store::AppFields,
+    },
+    /// Delete a long-running app.
+    DeleteApp {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Target app id.
+        app_id: i64,
+        /// App name label.
+        name: String,
+    },
+    /// Start, stop or restart an app.
+    AppAction {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Target app id.
+        app_id: i64,
+        /// App name label.
+        name: String,
+        /// Action string.
+        action: String,
+    },
+    /// Add a domain sub-path route.
+    AddDomainRoute {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Domain host.
+        host: String,
+        /// Route options.
+        options: crate::control::DomainRouteOptions,
+    },
+    /// Delete a domain sub-path route.
+    DeleteDomainRoute {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Domain host.
+        host: String,
+        /// Route id.
+        route_id: i64,
     },
 }
 
@@ -1400,6 +1462,13 @@ mod tests {
             max_databases: 5,
             max_ssh_keys: 5,
             max_cron_jobs: 5,
+            sftp_enabled: true,
+            webdav_enabled: true,
+            ssh_shell_enabled: false,
+            php_enabled: true,
+            php_mode: "shared".to_string(),
+            max_apps: 0,
+            cron_enabled: true,
             default_php: "8.2".to_string(),
             created_at: 1,
             updated_at: 1,
@@ -1452,6 +1521,12 @@ mod tests {
             user_id: 30_000,
             web_path: "public_html".to_string(),
             php: "8.2".to_string(),
+            target_kind: "php".to_string(),
+            php_settings_json: "{}".to_string(),
+            php_extensions_json: "[]".to_string(),
+            spa_fallback: false,
+            app_id: None,
+            target_port: None,
             token: "a".repeat(64),
             status: "pending".to_string(),
             verified_at: None,
@@ -1820,7 +1895,8 @@ mod tests {
         let mut state = TuiState::new(data());
         state.screen = Screen::Users;
         apply_key(&mut state, Key::Char('a'));
-        // Users palette: Add user then Set password, Enable/disable, Set role...
+        // Users palette: Add user, Add app, Set password, Enable/disable...
+        apply_key(&mut state, Key::Down);
         apply_key(&mut state, Key::Down);
         apply_key(&mut state, Key::Down);
         apply_key(&mut state, Key::Enter);
@@ -1891,7 +1967,7 @@ mod tests {
         // Invalid override form stays open and records the error.
         state.screen = Screen::Users;
         apply_key(&mut state, Key::Char('a'));
-        for _ in 0..11 {
+        for _ in 0..12 {
             apply_key(&mut state, Key::Down);
         }
         apply_key(&mut state, Key::Enter);
@@ -1915,6 +1991,12 @@ mod tests {
             user_id: 30_000,
             web_path: "public_html".to_string(),
             php: "8.52".to_string(),
+            target_kind: "php".to_string(),
+            php_settings_json: "{}".to_string(),
+            php_extensions_json: "[]".to_string(),
+            spa_fallback: false,
+            app_id: None,
+            target_port: None,
             token: "a".repeat(64),
             status: "pending".to_string(),
             verified_at: None,

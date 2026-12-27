@@ -134,6 +134,13 @@ fn package_fields(quota_mb: u64) -> PackageFields {
         max_databases: 4,
         max_ssh_keys: 4,
         max_cron_jobs: 4,
+        sftp_enabled: true,
+        webdav_enabled: true,
+        ssh_shell_enabled: false,
+        php_enabled: true,
+        php_mode: "shared".to_string(),
+        max_apps: 0,
+        cron_enabled: true,
         default_php: "8.2".to_string(),
     }
 }
@@ -894,8 +901,11 @@ fn run_tui() -> Fixture {
             user_id,
             username: username.clone(),
             host: "shop.example.com".to_string(),
-            web_path: Some("sites/shop".to_string()),
-            php: Some("8.2".to_string()),
+            options: r3panel::control::DomainOptions {
+                web_path: Some("sites/shop".to_string()),
+                php: Some("8.2".to_string()),
+                ..r3panel::control::DomainOptions::default()
+            },
         },
     );
     tui_apply(
@@ -906,8 +916,11 @@ fn run_tui() -> Fixture {
             user_id,
             username: username.clone(),
             host: "shop.example.com".to_string(),
-            web_path: Some("public_html".to_string()),
-            php: Some("8.3".to_string()),
+            options: r3panel::control::DomainOptions {
+                web_path: Some("public_html".to_string()),
+                php: Some("8.3".to_string()),
+                ..r3panel::control::DomainOptions::default()
+            },
         },
     );
     tui_apply(

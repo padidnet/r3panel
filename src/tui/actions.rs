@@ -78,6 +78,18 @@ pub enum ActionKind {
     SetCronEnabled,
     /// Remove a cron job.
     RemoveCronJob,
+    /// Create a long-running app.
+    AddApp,
+    /// Update a long-running app.
+    UpdateApp,
+    /// Delete a long-running app.
+    DeleteApp,
+    /// Start, stop or restart an app.
+    AppAction,
+    /// Add a sub-path route to a domain.
+    AddDomainRoute,
+    /// Delete a sub-path route from a domain.
+    DeleteDomainRoute,
     /// Set the Audit screen record limit.
     SetAuditLimit,
 }
@@ -107,6 +119,12 @@ pub struct ActionContext {
     pub cron_job_id: Option<i64>,
     /// Target backup id.
     pub backup_id: Option<i64>,
+    /// Target app id.
+    pub app_id: Option<i64>,
+    /// Target app name.
+    pub app_name: Option<String>,
+    /// Target domain route id.
+    pub route_id: Option<i64>,
 }
 
 /// Form field input style.
@@ -204,6 +222,94 @@ const P_USER_JOB: &[&str] = &["user_id", "job_id"];
 const P_PACKAGE: &[&str] = &["package_id"];
 const P_NONE: &[&str] = &[];
 
+const P_USER_APP: &[&str] = &["user_id", "app_id"];
+const P_USER_ROUTE: &[&str] = &["user_id", "host", "route_id"];
+
+const B_APP: &[&str] = &[
+    "name",
+    "runtime",
+    "working_dir",
+    "command",
+    "env_json",
+    "port",
+    "autostart",
+    "enabled",
+];
+const F_APP_ADD: &[&str] = &[
+    "user_id",
+    "name",
+    "runtime",
+    "working_dir",
+    "command",
+    "env_json",
+    "port",
+    "autostart",
+    "enabled",
+];
+const F_APP: &[&str] = &[
+    "user_id",
+    "app_id",
+    "name",
+    "runtime",
+    "working_dir",
+    "command",
+    "env_json",
+    "port",
+    "autostart",
+    "enabled",
+];
+const F_APP_ACTION: &[&str] = &["user_id", "app_id", "action"];
+const B_DOMAIN_CREATE: &[&str] = &[
+    "host",
+    "target_kind",
+    "web_path",
+    "php",
+    "php_settings_json",
+    "php_extensions_json",
+    "spa_fallback",
+    "app_id",
+    "target_port",
+];
+const F_DOMAIN_CREATE: &[&str] = &[
+    "user_id",
+    "host",
+    "target_kind",
+    "web_path",
+    "php",
+    "php_settings_json",
+    "php_extensions_json",
+    "spa_fallback",
+    "app_id",
+    "target_port",
+];
+const B_DOMAIN_UPDATE: &[&str] = &[
+    "target_kind",
+    "web_path",
+    "php",
+    "php_settings_json",
+    "php_extensions_json",
+    "spa_fallback",
+    "app_id",
+    "target_port",
+];
+const F_DOMAIN_UPDATE: &[&str] = &[
+    "target_kind",
+    "web_path",
+    "php",
+    "php_settings_json",
+    "php_extensions_json",
+    "spa_fallback",
+    "app_id",
+    "target_port",
+];
+const B_ROUTE: &[&str] = &[
+    "path_prefix",
+    "target_kind",
+    "app_id",
+    "target_port",
+    "web_path",
+];
+
 const B_CREATE_USER: &[&str] = &[
     "username",
     "display_name",
@@ -237,6 +343,13 @@ const B_PACKAGE: &[&str] = &[
     "max_databases",
     "max_ssh_keys",
     "max_cron_jobs",
+    "sftp_enabled",
+    "webdav_enabled",
+    "ssh_shell_enabled",
+    "php_enabled",
+    "php_mode",
+    "max_apps",
+    "cron_enabled",
     "default_php",
 ];
 const F_PACKAGE: &[&str] = B_PACKAGE;
@@ -255,6 +368,13 @@ const B_OVERRIDES: &[&str] = &[
     "max_ssh_keys",
     "max_cron_jobs",
     "php",
+    "sftp_enabled",
+    "webdav_enabled",
+    "ssh_shell_enabled",
+    "php_enabled",
+    "php_mode",
+    "max_apps",
+    "cron_enabled",
     "clear",
 ];
 const F_OVERRIDES: &[&str] = B_OVERRIDES;
@@ -353,14 +473,14 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
         AddDomain => ActionSpec {
             operation_id: "createUserDomain",
             path_params: P_USER,
-            body_params: &["host", "web_path", "php"],
-            form_fields: &["user_id", "host", "web_path", "php"],
+            body_params: B_DOMAIN_CREATE,
+            form_fields: F_DOMAIN_CREATE,
         },
         UpdateDomain => ActionSpec {
             operation_id: "updateUserDomain",
             path_params: P_USER_HOST,
-            body_params: &["web_path", "php"],
-            form_fields: &["web_path", "php"],
+            body_params: B_DOMAIN_UPDATE,
+            form_fields: F_DOMAIN_UPDATE,
         },
         VerifyDomain => ActionSpec {
             operation_id: "verifyUserDomain",
@@ -459,6 +579,42 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: P_NONE,
             form_fields: P_NONE,
         },
+        AddApp => ActionSpec {
+            operation_id: "createApp",
+            path_params: P_USER,
+            body_params: B_APP,
+            form_fields: F_APP_ADD,
+        },
+        UpdateApp => ActionSpec {
+            operation_id: "updateApp",
+            path_params: P_USER_APP,
+            body_params: B_APP,
+            form_fields: F_APP,
+        },
+        DeleteApp => ActionSpec {
+            operation_id: "deleteApp",
+            path_params: P_USER_APP,
+            body_params: P_NONE,
+            form_fields: P_USER_APP,
+        },
+        AppAction => ActionSpec {
+            operation_id: "appAction",
+            path_params: P_USER_APP,
+            body_params: &["action"],
+            form_fields: F_APP_ACTION,
+        },
+        AddDomainRoute => ActionSpec {
+            operation_id: "addDomainRoute",
+            path_params: P_USER_HOST,
+            body_params: B_ROUTE,
+            form_fields: &["user_id", "host", "path_prefix", "target_kind", "app_id", "target_port", "web_path"],
+        },
+        DeleteDomainRoute => ActionSpec {
+            operation_id: "deleteDomainRoute",
+            path_params: P_USER_ROUTE,
+            body_params: P_NONE,
+            form_fields: &["user_id", "host", "route_id"],
+        },
         SetAuditLimit => ActionSpec {
             operation_id: "auditLimit",
             path_params: &["limit"],
@@ -469,7 +625,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 33] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 39] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -502,6 +658,12 @@ pub const ALL_ACTION_KINDS: [ActionKind; 33] = [
     ActionKind::UpdateCronJob,
     ActionKind::SetCronEnabled,
     ActionKind::RemoveCronJob,
+    ActionKind::AddApp,
+    ActionKind::UpdateApp,
+    ActionKind::DeleteApp,
+    ActionKind::AppAction,
+    ActionKind::AddDomainRoute,
+    ActionKind::DeleteDomainRoute,
     ActionKind::SetAuditLimit,
 ];
 
@@ -542,6 +704,12 @@ impl ActionKind {
             UpdateCronJob => "Update cron job",
             SetCronEnabled => "Enable/disable cron job",
             RemoveCronJob => "Remove cron job",
+            AddApp => "Add app",
+            UpdateApp => "Update app",
+            DeleteApp => "Delete app",
+            AppAction => "Start/stop/restart app",
+            AddDomainRoute => "Add domain path route",
+            DeleteDomainRoute => "Delete domain path route",
             SetAuditLimit => "Set audit limit",
         }
     }
@@ -562,6 +730,9 @@ impl ActionKind {
                 | RotateDatabasePassword
                 | RemoveBackup
                 | RemoveCronJob
+                | DeleteApp
+                | AppAction
+                | DeleteDomainRoute
         )
     }
 }
@@ -587,6 +758,7 @@ pub fn palette_for(
     match screen {
         Screen::Users => {
             add(AddUser, "Add user", ActionContext::default());
+            add(AddApp, "Add app", ActionContext::default());
             if let Some(user) = data.users.get(selected) {
                 let ctx = ActionContext {
                     user_id: Some(user.id),
@@ -605,6 +777,9 @@ pub fn palette_for(
                     (SetEmail, "Set email"),
                     (SetUserPackage, "Assign package"),
                     (SetUserOverrides, "Edit overrides"),
+                    (UpdateApp, "Edit app"),
+                    (DeleteApp, "Delete app"),
+                    (AppAction, "Start/stop/restart app"),
                 ] {
                     add(kind, label, ctx.clone());
                 }
@@ -630,8 +805,14 @@ pub fn palette_for(
                 ..ActionContext::default()
             });
             add(AddDomain, "Add domain", base.clone().unwrap_or_default());
+            add(
+                AddDomainRoute,
+                "Add domain path route",
+                base.clone().unwrap_or_default(),
+            );
             if let Some(ctx) = base {
                 add(UpdateDomain, "Update domain", ctx.clone());
+                add(DeleteDomainRoute, "Delete domain path route", ctx.clone());
                 add(VerifyDomain, "Verify domain", ctx.clone());
                 add(RemoveDomain, "Remove domain", ctx);
             }
@@ -848,6 +1029,13 @@ fn field_default(
             | "max_cron_jobs",
         ) => text(key, String::new(), "empty keep, clear or -, number"),
         (SetUserOverrides, "php") => text("PHP", String::new(), "empty keep, clear or -, version"),
+        (SetUserOverrides, "sftp_enabled") => bool_field("SFTP enabled", false, "true/false"),
+        (SetUserOverrides, "webdav_enabled") => bool_field("WebDAV enabled", false, "true/false"),
+        (SetUserOverrides, "ssh_shell_enabled") => bool_field("SSH shell enabled", false, "true/false"),
+        (SetUserOverrides, "php_enabled") => bool_field("PHP enabled", false, "true/false"),
+        (SetUserOverrides, "php_mode") => text("PHP mode", String::new(), "empty keep, clear or -, shared/isolated"),
+        (SetUserOverrides, "max_apps") => text("Max apps", String::new(), "empty keep, clear or -, number"),
+        (SetUserOverrides, "cron_enabled") => bool_field("Cron enabled", false, "true/false"),
         (SetUserOverrides, "clear") => bool_field("Clear all overrides", false, "true/false"),
         (AddPackage | UpdatePackage, "name") => text(
             "Name",
@@ -914,6 +1102,13 @@ fn field_default(
             package.map_or_else(|| "0".to_string(), |p| p.max_cron_jobs.to_string()),
             "0 = unlimited",
         ),
+        (AddPackage | UpdatePackage, "sftp_enabled") => bool_field("SFTP enabled", package.is_none_or(|p| p.sftp_enabled), "space toggles true/false"),
+        (AddPackage | UpdatePackage, "webdav_enabled") => bool_field("WebDAV enabled", package.is_none_or(|p| p.webdav_enabled), "space toggles true/false"),
+        (AddPackage | UpdatePackage, "ssh_shell_enabled") => bool_field("SSH shell enabled", package.is_some_and(|p| p.ssh_shell_enabled), "requires sftp_enabled"),
+        (AddPackage | UpdatePackage, "php_enabled") => bool_field("PHP enabled", package.is_none_or(|p| p.php_enabled), "space toggles true/false"),
+        (AddPackage | UpdatePackage, "php_mode") => text("PHP mode", package.map_or_else(|| "shared".to_string(), |p| p.php_mode.clone()), "shared or isolated"),
+        (AddPackage | UpdatePackage, "max_apps") => text("Max apps", package.map_or_else(|| "0".to_string(), |p| p.max_apps.to_string()), "0 = disabled"),
+        (AddPackage | UpdatePackage, "cron_enabled") => bool_field("Cron enabled", package.is_none_or(|p| p.cron_enabled), "space toggles true/false"),
         (AddPackage | UpdatePackage, "default_php") => text(
             "Default PHP",
             package.map_or_else(|| default_php.clone(), |p| p.default_php.clone()),
@@ -921,8 +1116,15 @@ fn field_default(
         ),
         (AddDomain, "user_id") => text("User", user_default, "username or numeric id"),
         (AddDomain, "host") => text("Host", String::new(), "canonical hostname"),
+        (AddDomain, "target_kind") => text("Target kind", "php".to_string(), "php, static or app"),
         (AddDomain, "web_path") => text("Web path", "public_html".to_string(), "relative to home"),
         (AddDomain, "php") => text("PHP", String::new(), "empty = user default"),
+        (AddDomain, "php_settings_json") => text("PHP settings JSON", "{}".to_string(), "whitelisted INI keys as JSON object"),
+        (AddDomain, "php_extensions_json") => text("PHP extensions JSON", "[]".to_string(), "approved extension names as JSON array"),
+        (AddDomain, "spa_fallback") => bool_field("SPA fallback", false, "static index.html fallback"),
+        (AddDomain, "app_id") => text("App id", String::new(), "app id or empty"),
+        (AddDomain, "target_port") => text("Target port", String::new(), "1024-65535 or empty"),
+        (UpdateDomain, "target_kind") => text("Target kind", domain.map(|d| d.target_kind.clone()).unwrap_or_default(), "php, static or app"),
         (UpdateDomain, "web_path") => text(
             "Web path",
             domain.map(|d| d.web_path.clone()).unwrap_or_default(),
@@ -933,6 +1135,11 @@ fn field_default(
             domain.map(|d| d.php.clone()).unwrap_or_default(),
             "configured PHP version",
         ),
+        (UpdateDomain, "php_settings_json") => text("PHP settings JSON", domain.map(|d| d.php_settings_json.clone()).unwrap_or_default(), "JSON object"),
+        (UpdateDomain, "php_extensions_json") => text("PHP extensions JSON", domain.map(|d| d.php_extensions_json.clone()).unwrap_or_default(), "JSON array"),
+        (UpdateDomain, "spa_fallback") => bool_field("SPA fallback", domain.is_some_and(|d| d.spa_fallback), "static index.html fallback"),
+        (UpdateDomain, "app_id") => text("App id", domain.and_then(|d| d.app_id).map(|id| id.to_string()).unwrap_or_default(), "empty keeps"),
+        (UpdateDomain, "target_port") => text("Target port", domain.and_then(|d| d.target_port).map(|p| p.to_string()).unwrap_or_default(), "empty keeps"),
         (AddKey, "user_id") => text("User", user_default, "username or numeric id"),
         (AddKey, "name") => text("Name", String::new(), "key label"),
         (AddKey, "public_key") => text("Public key", String::new(), "ssh-ed25519 AAAA..."),
@@ -994,6 +1201,27 @@ fn field_default(
             job.is_none_or(|row| !row.job.enabled),
             "space toggles true/false",
         ),
+        (AddApp | UpdateApp, "user_id") => text("User", user_default, "username or numeric id"),
+        (AddApp | UpdateApp, "app_id") => text("App id", context.app_id.map(|id| id.to_string()).unwrap_or_default(), "app id for update"),
+        (AddApp | UpdateApp, "name") => text("Name", context.app_name.clone().unwrap_or_default(), "slug [a-z0-9][a-z0-9_-]*"),
+        (AddApp | UpdateApp, "runtime") => text("Runtime", "python".to_string(), "python, node, lua, binary or custom"),
+        (AddApp | UpdateApp, "working_dir") => text("Working dir", ".".to_string(), "relative to home"),
+        (AddApp | UpdateApp, "command") => text("Command", String::new(), "executable + arguments (no shell)"),
+        (AddApp | UpdateApp, "env_json") => text("Env JSON", "{}".to_string(), "environment JSON object"),
+        (AddApp | UpdateApp, "port") => text("Port", String::new(), "1024-65535 or empty"),
+        (AddApp | UpdateApp, "autostart") => bool_field("Autostart", true, "space toggles true/false"),
+        (AddApp | UpdateApp, "enabled") => bool_field("Enabled", true, "space toggles true/false"),
+        (DeleteApp, "user_id") | (AppAction, "user_id") => text("User", user_default, "username or numeric id"),
+        (DeleteApp, "app_id") | (AppAction, "app_id") => text("App id", context.app_id.map(|id| id.to_string()).unwrap_or_default(), "app id"),
+        (AppAction, "action") => text("Action", "restart".to_string(), "start, stop or restart"),
+        (AddDomainRoute, "user_id") | (DeleteDomainRoute, "user_id") => text("User", user_default, "username or numeric id"),
+        (AddDomainRoute, "host") | (DeleteDomainRoute, "host") => text("Host", context.host.clone().unwrap_or_default(), "canonical hostname"),
+        (AddDomainRoute, "path_prefix") => text("Path prefix", "/api/".to_string(), "starts and ends with /"),
+        (AddDomainRoute, "target_kind") => text("Target kind", "app".to_string(), "app or static"),
+        (AddDomainRoute, "app_id") => text("App id", String::new(), "app id or empty"),
+        (AddDomainRoute, "target_port") => text("Target port", String::new(), "1024-65535 or empty"),
+        (AddDomainRoute, "web_path") => text("Web path", String::new(), "static directory (required for static)"),
+        (DeleteDomainRoute, "route_id") => text("Route id", context.route_id.map(|id| id.to_string()).unwrap_or_default(), "domain route id"),
         // Any unexpected key still gets a usable text field; parity tests catch drift.
         _ => text(key, String::new(), ""),
     }
@@ -1111,6 +1339,68 @@ fn optional_override_string(value: &str) -> Result<Option<Option<String>>, Strin
     } else {
         Ok(Some(Some(value.to_string())))
     }
+}
+
+fn optional_override_bool(value: &str, name: &str) -> Result<Option<Option<bool>>, String> {
+    let value = trim(value);
+    if value.is_empty() {
+        Ok(None)
+    } else if matches!(value, "clear" | "none" | "null" | "-") {
+        Ok(Some(None))
+    } else {
+        bool_value(value, name).map(|value| Some(Some(value)))
+    }
+}
+
+fn optional_i64(value: &str, name: &str) -> Result<Option<i64>, String> {
+    let value = trim(value);
+    if value.is_empty() || matches!(value, "none" | "null" | "-") {
+        Ok(None)
+    } else {
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(Some)
+            .ok_or_else(|| format!("`{name}` must be a positive integer or empty"))
+    }
+}
+
+fn optional_u16(value: &str, name: &str) -> Result<Option<u16>, String> {
+    let value = trim(value);
+    if value.is_empty() || matches!(value, "none" | "null" | "-") {
+        return Ok(None);
+    }
+    let port: u16 = value
+        .parse()
+        .map_err(|_| format!("`{name}` must be an integer or empty"))?;
+    if !(1024..=65_535).contains(&port) {
+        return Err(format!("`{name}` must be between 1024 and 65535"));
+    }
+    Ok(Some(port))
+}
+
+fn domain_options_from_form(form: &FormState) -> Result<crate::control::DomainOptions, String> {
+    let v = |key| form.value(key);
+    let target_kind = optional_string(v("target_kind"));
+    if let Some(kind) = &target_kind {
+        if !matches!(kind.as_str(), "php" | "static" | "app") {
+            return Err(format!(
+                "`target_kind` must be php, static or app, got `{kind}`"
+            ));
+        }
+    }
+    let spa_fallback = optional_bool(v("spa_fallback"), "spa_fallback")?;
+    Ok(crate::control::DomainOptions {
+        target_kind,
+        web_path: optional_string(v("web_path")),
+        php: optional_string(v("php")),
+        php_settings_json: optional_string(v("php_settings_json")),
+        php_extensions_json: optional_string(v("php_extensions_json")),
+        spa_fallback,
+        app_id: optional_i64(v("app_id"), "app_id")?,
+        target_port: optional_u16(v("target_port"), "target_port")?,
+    })
 }
 
 fn parse_user_id(value: &str, data: &Data) -> Result<i64, String> {
@@ -1335,7 +1625,17 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 max_ssh_keys: optional_override_u32(v("max_ssh_keys"), "max_ssh_keys")?,
                 max_cron_jobs: optional_override_u32(v("max_cron_jobs"), "max_cron_jobs")?,
                 php: optional_override_string(v("php"))?,
+                sftp_enabled: optional_override_bool(v("sftp_enabled"), "sftp_enabled")?,
+                webdav_enabled: optional_override_bool(v("webdav_enabled"), "webdav_enabled")?,
+                ssh_shell_enabled: optional_override_bool(v("ssh_shell_enabled"), "ssh_shell_enabled")?,
+                php_enabled: optional_override_bool(v("php_enabled"), "php_enabled")?,
+                php_mode: optional_override_string(v("php_mode"))?,
+                max_apps: optional_override_u32(v("max_apps"), "max_apps")?,
+                cron_enabled: optional_override_bool(v("cron_enabled"), "cron_enabled")?,
             };
+            if let Some(Some(mode)) = &patch.php_mode {
+                crate::php::validate_mode(mode).map_err(|error| error.to_string())?;
+            }
             if !clear_all
                 && patch.quota_mb.is_none()
                 && patch.quota_inodes.is_none()
@@ -1350,6 +1650,13 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 && patch.max_ssh_keys.is_none()
                 && patch.max_cron_jobs.is_none()
                 && patch.php.is_none()
+                && patch.sftp_enabled.is_none()
+                && patch.webdav_enabled.is_none()
+                && patch.ssh_shell_enabled.is_none()
+                && patch.php_enabled.is_none()
+                && patch.php_mode.is_none()
+                && patch.max_apps.is_none()
+                && patch.cron_enabled.is_none()
             {
                 return Err("provide an override value or clear=true".to_string());
             }
@@ -1361,6 +1668,8 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
             })
         }
         AddPackage | UpdatePackage => {
+            let php_mode = optional_string(v("php_mode")).unwrap_or_else(|| "shared".to_string());
+            crate::php::validate_mode(&php_mode).map_err(|error| error.to_string())?;
             let fields = packages::PackageFields {
                 name: required(v("name"), "name")?,
                 quota_mb: default_u64(v("quota_mb"), "quota_mb")?,
@@ -1375,6 +1684,13 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 max_databases: default_u32(v("max_databases"), "max_databases")?,
                 max_ssh_keys: default_u32(v("max_ssh_keys"), "max_ssh_keys")?,
                 max_cron_jobs: default_u32(v("max_cron_jobs"), "max_cron_jobs")?,
+                sftp_enabled: optional_bool(v("sftp_enabled"), "sftp_enabled")?.unwrap_or(true),
+                webdav_enabled: optional_bool(v("webdav_enabled"), "webdav_enabled")?.unwrap_or(true),
+                ssh_shell_enabled: optional_bool(v("ssh_shell_enabled"), "ssh_shell_enabled")?.unwrap_or(false),
+                php_enabled: optional_bool(v("php_enabled"), "php_enabled")?.unwrap_or(true),
+                php_mode,
+                max_apps: default_u32(v("max_apps"), "max_apps")?,
+                cron_enabled: optional_bool(v("cron_enabled"), "cron_enabled")?.unwrap_or(true),
                 default_php: required(v("default_php"), "default_php")?,
             };
             if form.kind == AddPackage {
@@ -1412,27 +1728,22 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
         AddDomain => {
             let user_id = parse_user_id(v("user_id"), data)?;
             let username = data.username(user_id);
+            let options = domain_options_from_form(form)?;
             Ok(Effect::AddDomain {
                 user_id,
                 username,
                 host: required(v("host"), "host")?,
-                web_path: optional_string(v("web_path")),
-                php: optional_string(v("php")),
+                options,
             })
         }
         UpdateDomain => {
             let (user_id, username, host) = context_domain(&form.context, data)?;
-            let web_path = optional_string(v("web_path"));
-            let php = optional_string(v("php"));
-            if web_path.is_none() && php.is_none() {
-                return Err("provide web_path or php".to_string());
-            }
+            let options = domain_options_from_form(form)?;
             Ok(Effect::UpdateDomain {
                 user_id,
                 username,
                 host,
-                web_path,
-                php,
+                options,
             })
         }
         VerifyDomain => {
@@ -1605,6 +1916,117 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 user_id,
                 username,
                 job_id,
+            })
+        }
+        AddApp | UpdateApp => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let name = required(v("name"), "name")?;
+            let runtime = required(v("runtime"), "runtime")?;
+            crate::apps::validate_runtime(&runtime).map_err(|error| error.to_string())?;
+            let command = required(v("command"), "command")?;
+            let fields = crate::store::AppFields {
+                name,
+                runtime,
+                working_dir: optional_string(v("working_dir")).unwrap_or_else(|| ".".to_string()),
+                command,
+                env_json: optional_string(v("env_json")).unwrap_or_else(|| "{}".to_string()),
+                port: optional_u16(v("port"), "port")?,
+                autostart: optional_bool(v("autostart"), "autostart")?.unwrap_or(true),
+                enabled: optional_bool(v("enabled"), "enabled")?.unwrap_or(true),
+            };
+            if form.kind == AddApp {
+                Ok(Effect::AddApp {
+                    user_id,
+                    username,
+                    fields,
+                })
+            } else {
+                let app_id = optional_i64(v("app_id"), "app_id")?
+                    .or(form.context.app_id)
+                    .ok_or_else(|| "`app_id` is required".to_string())?;
+                Ok(Effect::UpdateApp {
+                    user_id,
+                    username,
+                    app_id,
+                    fields,
+                })
+            }
+        }
+        DeleteApp => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let app_id = optional_i64(v("app_id"), "app_id")?
+                .or(form.context.app_id)
+                .ok_or_else(|| "`app_id` is required".to_string())?;
+            let name = form
+                .context
+                .app_name
+                .clone()
+                .unwrap_or_else(|| format!("#{app_id}"));
+            Ok(Effect::DeleteApp {
+                user_id,
+                username,
+                app_id,
+                name,
+            })
+        }
+        AppAction => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let app_id = optional_i64(v("app_id"), "app_id")?
+                .or(form.context.app_id)
+                .ok_or_else(|| "`app_id` is required".to_string())?;
+            let action = required(v("action"), "action")?;
+            if !matches!(action.as_str(), "start" | "stop" | "restart") {
+                return Err("`action` must be start, stop or restart".to_string());
+            }
+            let name = form
+                .context
+                .app_name
+                .clone()
+                .unwrap_or_else(|| format!("#{app_id}"));
+            Ok(Effect::AppAction {
+                user_id,
+                username,
+                app_id,
+                name,
+                action,
+            })
+        }
+        AddDomainRoute => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let target_kind = required(v("target_kind"), "target_kind")?;
+            if !matches!(target_kind.as_str(), "app" | "static") {
+                return Err("`target_kind` must be app or static".to_string());
+            }
+            let options = crate::control::DomainRouteOptions {
+                path_prefix: required(v("path_prefix"), "path_prefix")?,
+                target_kind,
+                app_id: optional_i64(v("app_id"), "app_id")?,
+                target_port: optional_u16(v("target_port"), "target_port")?,
+                web_path: optional_string(v("web_path")),
+            };
+            Ok(Effect::AddDomainRoute {
+                user_id,
+                username,
+                host: required(v("host"), "host")?,
+                options,
+            })
+        }
+        DeleteDomainRoute => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let host = required(v("host"), "host")?;
+            let route_id = optional_i64(v("route_id"), "route_id")?
+                .or(form.context.route_id)
+                .ok_or_else(|| "`route_id` is required".to_string())?;
+            Ok(Effect::DeleteDomainRoute {
+                user_id,
+                username,
+                host,
+                route_id,
             })
         }
         SetAuditLimit => {

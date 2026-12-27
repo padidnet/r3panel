@@ -174,6 +174,13 @@ mod tests {
                     max_databases: 1,
                     max_ssh_keys: 1,
                     max_cron_jobs: 1,
+                    sftp_enabled: true,
+                    webdav_enabled: true,
+                    ssh_shell_enabled: false,
+                    php_enabled: true,
+                    php_mode: "shared".to_string(),
+                    max_apps: 0,
+                    cron_enabled: true,
                     default_php: "8.2".to_string(),
                 },
                 1,
@@ -282,6 +289,13 @@ mod tests {
             max_databases: 5,
             max_ssh_keys: 5,
             max_cron_jobs: 5,
+            sftp_enabled: true,
+            webdav_enabled: true,
+            ssh_shell_enabled: false,
+            php_enabled: true,
+            php_mode: "shared".to_string(),
+            max_apps: 0,
+            cron_enabled: true,
             default_php: "8.2".to_string(),
         };
         apply_effect(
@@ -399,8 +413,11 @@ mod tests {
                 user_id,
                 username: username.clone(),
                 host: "shop.example.com".to_string(),
-                web_path: Some("sites/shop".to_string()),
-                php: Some("8.2".to_string()),
+                options: crate::control::DomainOptions {
+                    web_path: Some("sites/shop".to_string()),
+                    php: Some("8.2".to_string()),
+                    ..crate::control::DomainOptions::default()
+                },
             },
         );
         assert!(
@@ -416,8 +433,10 @@ mod tests {
                 user_id,
                 username: username.clone(),
                 host: "shop.example.com".to_string(),
-                web_path: Some("public_html".to_string()),
-                php: None,
+                options: crate::control::DomainOptions {
+                    web_path: Some("public_html".to_string()),
+                    ..crate::control::DomainOptions::default()
+                },
             },
         );
         apply_effect(
@@ -643,6 +662,13 @@ mod tests {
                     max_databases: 5,
                     max_ssh_keys: 5,
                     max_cron_jobs: 5,
+                    sftp_enabled: true,
+                    webdav_enabled: true,
+                    ssh_shell_enabled: false,
+                    php_enabled: true,
+                    php_mode: "shared".to_string(),
+                    max_apps: 0,
+                    cron_enabled: true,
                     default_php: "8.2".to_string(),
                 },
             },

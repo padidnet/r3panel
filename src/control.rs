@@ -8,8 +8,8 @@ use std::fmt;
 use std::io;
 
 use crate::{
-    accounts, auth, config, cron, databases, domains, hosting, keys, os_password, packages, queue,
-    quota, secrets, store, token, tokens, update_job,
+    accounts, apps, auth, config, cron, databases, domains, hosting, keys, names, os_password,
+    packages, php, queue, quota, secrets, store, token, tokens, update_job,
 };
 
 /// User lifecycle operation.
@@ -106,6 +106,18 @@ pub enum ControlError {
     UpdateConflict(String),
     /// Update job input or state is invalid.
     UpdateInvalid(String),
+    /// App validation failed.
+    App(apps::AppError),
+    /// PHP settings/extension policy failed.
+    Php(php::PhpError),
+    /// No such app for this user.
+    MissingApp(i64),
+    /// No such domain route.
+    MissingRoute(i64),
+    /// App is still referenced by a domain or sub-path route.
+    AppInUse(i64),
+    /// A package feature gate rejects the requested mutation.
+    Feature(String),
 }
 
 impl fmt::Display for ControlError {
@@ -142,6 +154,12 @@ impl fmt::Display for ControlError {
             Self::Token(error) => write!(f, "{error}"),
             Self::MissingToken(id) => write!(f, "API token {id} does not exist"),
             Self::UpdateConflict(message) | Self::UpdateInvalid(message) => write!(f, "{message}"),
+            Self::App(error) => write!(f, "{error}"),
+            Self::Php(error) => write!(f, "{error}"),
+            Self::MissingApp(id) => write!(f, "app {id} does not exist"),
+            Self::MissingRoute(id) => write!(f, "domain route {id} does not exist"),
+            Self::AppInUse(id) => write!(f, "app {id} is still referenced by a domain or route"),
+            Self::Feature(message) => write!(f, "{message}"),
         }
     }
 }
@@ -226,6 +244,18 @@ impl From<tokens::TokenError> for ControlError {
     }
 }
 
+impl From<apps::AppError> for ControlError {
+    fn from(error: apps::AppError) -> Self {
+        Self::App(error)
+    }
+}
+
+impl From<php::PhpError> for ControlError {
+    fn from(error: php::PhpError) -> Self {
+        Self::Php(error)
+    }
+}
+
 /// Create and queue a hosting user.
 #[allow(clippy::too_many_arguments)]
 pub fn create_user(
@@ -257,6 +287,7 @@ pub fn create_user(
         package.as_ref(),
         &checked_overrides,
     );
+    packages::validate_effective(&effective)?;
     hosting::validate_php(&effective.php)?;
     require_php(config, &effective.php)?;
     auth::validate_password_with_policy(password, allow_weak_password)
@@ -344,6 +375,7 @@ pub fn user_limits(store: &store::Store, user_id: i64) -> Result<UserLimitView, 
         package.as_ref(),
         &overrides,
     );
+    packages::validate_effective(&effective)?;
     Ok(UserLimitView {
         package,
         overrides,
@@ -357,17 +389,33 @@ fn effective_limits(
 ) -> Result<packages::EffectiveLimits, ControlError> {
     let package = package_by_id(store, user.package_id)?;
     let overrides = store.user_overrides(user.id)?;
-    Ok(packages::resolve(
+    let effective = packages::resolve(
         user.quota_mb,
         user.quota_inodes,
         &user.php,
         package.as_ref(),
         &overrides,
-    ))
+    );
+    packages::validate_effective(&effective)?;
+    Ok(effective)
 }
 
 fn enforce_count_limit(current: usize, limit: u32, resource: &str) -> Result<(), ControlError> {
     if limit > 0 && current >= limit as usize {
+        return Err(ControlError::PackageLimit(format!(
+            "package limit reached: at most {limit} {resource}"
+        )));
+    }
+    Ok(())
+}
+
+fn enforce_enabled_limit(current: usize, limit: u32, resource: &str) -> Result<(), ControlError> {
+    if limit == 0 {
+        return Err(ControlError::PackageLimit(format!(
+            "package limit reached: {resource} are disabled (limit 0)"
+        )));
+    }
+    if current >= limit as usize {
         return Err(ControlError::PackageLimit(format!(
             "package limit reached: at most {limit} {resource}"
         )));
@@ -406,6 +454,49 @@ pub fn update_package(
 ) -> Result<packages::Package, ControlError> {
     let fields = packages::validate_fields(fields)?;
     require_php(config, &fields.default_php)?;
+    let existing = store
+        .package_by_id(package_id)?
+        .ok_or(ControlError::MissingPackage(package_id))?;
+    let candidate = packages::Package {
+        id: existing.id,
+        name: fields.name.clone(),
+        quota_mb: fields.quota_mb,
+        quota_inodes: fields.quota_inodes,
+        bandwidth_mb: fields.bandwidth_mb,
+        cpu_quota_percent: fields.cpu_quota_percent,
+        memory_limit_mb: fields.memory_limit_mb,
+        io_weight: fields.io_weight,
+        max_processes: fields.max_processes,
+        bandwidth_rate_kbps: fields.bandwidth_rate_kbps,
+        max_domains: fields.max_domains,
+        max_databases: fields.max_databases,
+        max_ssh_keys: fields.max_ssh_keys,
+        max_cron_jobs: fields.max_cron_jobs,
+        sftp_enabled: fields.sftp_enabled,
+        webdav_enabled: fields.webdav_enabled,
+        ssh_shell_enabled: fields.ssh_shell_enabled,
+        php_enabled: fields.php_enabled,
+        php_mode: fields.php_mode.clone(),
+        max_apps: fields.max_apps,
+        cron_enabled: fields.cron_enabled,
+        default_php: fields.default_php.clone(),
+        created_at: existing.created_at,
+        updated_at: now,
+    };
+    for user in store.users()? {
+        if user.package_id != Some(package_id) {
+            continue;
+        }
+        let overrides = store.user_overrides(user.id)?;
+        let effective = packages::resolve(
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            Some(&candidate),
+            &overrides,
+        );
+        packages::validate_effective(&effective)?;
+    }
     let package = store
         .update_package(package_id, &fields, now)?
         .ok_or(ControlError::MissingPackage(package_id))?;
@@ -421,6 +512,7 @@ pub fn update_package(
             Some(&package),
             &overrides,
         );
+        packages::validate_effective(&effective)?;
         store.set_user_limits(
             user.id,
             Some(package_id),
@@ -472,6 +564,7 @@ fn apply_user_limits(
         package.as_ref(),
         &checked,
     );
+    packages::validate_effective(&effective)?;
     require_php(config, &effective.php)?;
     store.set_user_limits(
         user.id,
@@ -554,6 +647,20 @@ pub struct OverridePatch {
     pub max_cron_jobs: Option<Option<u32>>,
     /// Set or clear php override.
     pub php: Option<Option<String>>,
+    /// Set or clear sftp_enabled override.
+    pub sftp_enabled: Option<Option<bool>>,
+    /// Set or clear webdav_enabled override.
+    pub webdav_enabled: Option<Option<bool>>,
+    /// Set or clear ssh_shell_enabled override.
+    pub ssh_shell_enabled: Option<Option<bool>>,
+    /// Set or clear php_enabled override.
+    pub php_enabled: Option<Option<bool>>,
+    /// Set or clear php_mode override.
+    pub php_mode: Option<Option<String>>,
+    /// Set or clear max_apps override.
+    pub max_apps: Option<Option<u32>>,
+    /// Set or clear cron_enabled override.
+    pub cron_enabled: Option<Option<bool>>,
 }
 
 /// Set or clear per-user overrides (optionally clearing all first).
@@ -614,6 +721,27 @@ pub fn update_user_overrides(
     }
     if let Some(value) = &patch.php {
         overrides.php = value.clone();
+    }
+    if let Some(value) = patch.sftp_enabled {
+        overrides.sftp_enabled = value;
+    }
+    if let Some(value) = patch.webdav_enabled {
+        overrides.webdav_enabled = value;
+    }
+    if let Some(value) = patch.ssh_shell_enabled {
+        overrides.ssh_shell_enabled = value;
+    }
+    if let Some(value) = patch.php_enabled {
+        overrides.php_enabled = value;
+    }
+    if let Some(value) = &patch.php_mode {
+        overrides.php_mode = value.clone();
+    }
+    if let Some(value) = patch.max_apps {
+        overrides.max_apps = value;
+    }
+    if let Some(value) = patch.cron_enabled {
+        overrides.cron_enabled = value;
     }
     apply_user_limits(
         store,
@@ -895,7 +1023,159 @@ pub fn request_rename(
     Ok(job)
 }
 
-/// Bind and queue a hostname to a user's web path.
+/// Per-domain target options accepted by create/update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DomainOptions {
+    /// `php`, `static` or `app`; absent keeps/defaults the current kind.
+    pub target_kind: Option<String>,
+    /// Relative web root under the user's home.
+    pub web_path: Option<String>,
+    /// PHP version for php targets.
+    pub php: Option<String>,
+    /// Per-domain PHP INI settings JSON.
+    pub php_settings_json: Option<String>,
+    /// Per-domain PHP extension JSON.
+    pub php_extensions_json: Option<String>,
+    /// Static SPA fallback toggle.
+    pub spa_fallback: Option<bool>,
+    /// App backing an app target.
+    pub app_id: Option<i64>,
+    /// Explicit port for an app target (defaults to the app's port).
+    pub target_port: Option<u16>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_domain_fields(
+    store: &store::Store,
+    config: &config::Config,
+    owner: &store::User,
+    limits: &packages::EffectiveLimits,
+    options: &DomainOptions,
+    current: Option<&store::Domain>,
+) -> Result<(String, String, String, String, String, bool, Option<i64>, Option<u16>), ControlError> {
+    let target_kind = options
+        .target_kind
+        .clone()
+        .or_else(|| current.map(|domain| domain.target_kind.clone()))
+        .unwrap_or_else(|| "php".to_string());
+    if !matches!(target_kind.as_str(), "php" | "static" | "app") {
+        return Err(ControlError::Feature(
+            "target_kind must be php, static or app".to_string(),
+        ));
+    }
+    let keep_current_kind = current.is_some_and(|domain| domain.target_kind == target_kind);
+    let default_web_path = current
+        .map(|domain| domain.web_path.clone())
+        .unwrap_or_else(|| domains::DEFAULT_WEB_PATH.to_string());
+    let web_path = domains::normalize_web_path(
+        options
+            .web_path
+            .as_deref()
+            .unwrap_or(&default_web_path),
+    )?;
+    match target_kind.as_str() {
+        "php" => {
+            if !limits.php_enabled {
+                return Err(ControlError::Feature(
+                    "PHP hosting is disabled for this user".to_string(),
+                ));
+            }
+            let php_version = options
+                .php
+                .clone()
+                .or_else(|| {
+                    (keep_current_kind && current.is_some_and(|d| !d.php.is_empty()))
+                        .then(|| current.map(|d| d.php.clone()).unwrap_or_default())
+                })
+                .unwrap_or_else(|| owner.php.clone());
+            hosting::validate_php(&php_version)?;
+            require_php(config, &php_version)?;
+            let settings_raw = options
+                .php_settings_json
+                .as_deref()
+                .or_else(|| keep_current_kind.then(|| current.map(|d| d.php_settings_json.as_str())).flatten())
+                .unwrap_or("{}");
+            let settings = php::validate_settings_json(settings_raw)?;
+            let extensions_raw = options
+                .php_extensions_json
+                .as_deref()
+                .or_else(|| keep_current_kind.then(|| current.map(|d| d.php_extensions_json.as_str())).flatten())
+                .unwrap_or("[]");
+            let extensions = php::validate_extensions_json(extensions_raw, &limits.php_mode, &php_version)?;
+            Ok((
+                "php".to_string(),
+                web_path,
+                php_version,
+                settings,
+                extensions,
+                false,
+                None,
+                None,
+            ))
+        }
+        "static" => {
+            let spa_fallback = options
+                .spa_fallback
+                .or_else(|| keep_current_kind.then(|| current.is_some_and(|d| d.spa_fallback)))
+                .unwrap_or(false);
+            Ok((
+                "static".to_string(),
+                web_path,
+                String::new(),
+                "{}".to_string(),
+                "[]".to_string(),
+                spa_fallback,
+                None,
+                None,
+            ))
+        }
+        _ => {
+            if limits.max_apps == 0 {
+                return Err(ControlError::Feature(
+                    "app hosting is disabled for this user (max_apps is 0)".to_string(),
+                ));
+            }
+            let app_id = options
+                .app_id
+                .or_else(|| keep_current_kind.then(|| current.and_then(|d| d.app_id)).flatten());
+            let app = match app_id {
+                Some(id) => {
+                    let app = store
+                        .app_by_id(id)?
+                        .filter(|app| app.user_id == owner.id)
+                        .ok_or(ControlError::MissingApp(id))?;
+                    Some(app)
+                }
+                None => None,
+            };
+            let requested_port = options
+                .target_port
+                .or_else(|| keep_current_kind.then(|| current.and_then(|d| d.target_port)).flatten());
+            let target_port = match (requested_port, app.as_ref().and_then(|app| app.port)) {
+                (Some(port), _) => apps::validate_port(i64::from(port))?,
+                (None, Some(port)) => port,
+                (None, None) => {
+                    return Err(ControlError::Feature(
+                        "app target needs an app with a port or an explicit target_port"
+                            .to_string(),
+                    ))
+                }
+            };
+            Ok((
+                "app".to_string(),
+                web_path,
+                String::new(),
+                "{}".to_string(),
+                "[]".to_string(),
+                false,
+                app_id,
+                Some(target_port),
+            ))
+        }
+    }
+}
+
+/// Bind and queue a hostname to a user's web path (default PHP target).
 #[allow(clippy::too_many_arguments)]
 pub fn create_domain(
     store: &mut store::Store,
@@ -907,39 +1187,67 @@ pub fn create_domain(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::Domain, ControlError> {
+    let options = DomainOptions {
+        web_path: web_path.map(str::to_string),
+        php: php.map(str::to_string),
+        ..DomainOptions::default()
+    };
+    create_domain_with_options(store, config, user_id, host, &options, actor, now)
+}
+
+/// Bind and queue a hostname with an explicit three-kind target.
+#[allow(clippy::too_many_arguments)]
+pub fn create_domain_with_options(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    options: &DomainOptions,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::Domain, ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
     let owner = store
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
     let host = domains::normalize(host)?;
-    let web_path = match web_path {
-        Some(path) => domains::normalize_web_path(path)?,
-        None => domains::DEFAULT_WEB_PATH.to_string(),
-    };
-    let php = match php {
-        Some(version) => {
-            hosting::validate_php(version)?;
-            require_php(config, version)?;
-            version.to_string()
-        }
-        None => owner.php.clone(),
-    };
     let limits = effective_limits(store, &owner)?;
+    let (target_kind, web_path, php_version, settings, extensions, spa, app_id, target_port) =
+        resolve_domain_fields(store, config, &owner, &limits, options, None)?;
     let domain_count = store
         .domains()?
         .into_iter()
         .filter(|domain| domain.user_id == user_id && domain.host != host)
         .count();
-    enforce_count_limit(domain_count, limits.max_domains, "domains")?;
+    enforce_enabled_limit(domain_count, limits.max_domains, "domains")?;
     let token = token::random_hex(32)?;
-    match store.add_domain(&host, user_id, &web_path, &php, &token) {
+    match store.add_domain_full(
+        &host,
+        user_id,
+        &target_kind,
+        &web_path,
+        &php_version,
+        &settings,
+        &extensions,
+        spa,
+        app_id,
+        target_port,
+        &token,
+    ) {
         Ok(()) => {}
         Err(store::StoreError::DuplicateDomain(_))
             if store.domain_owner(&host)? == Some(user_id)
-                && store
-                    .domain(&host)?
-                    .is_some_and(|domain| domain.web_path == web_path && domain.php == php) => {}
+                && store.domain(&host)?.is_some_and(|domain| {
+                    domain.target_kind == target_kind
+                        && domain.web_path == web_path
+                        && domain.php == php_version
+                        && domain.php_settings_json == settings
+                        && domain.php_extensions_json == extensions
+                        && domain.spa_fallback == spa
+                        && domain.app_id == app_id
+                        && domain.target_port == target_port
+                }) => {}
         Err(error) => return Err(error.into()),
     }
     queue::enqueue(&config.run_dir, user_id)?;
@@ -950,7 +1258,7 @@ pub fn create_domain(
     Ok(domain)
 }
 
-/// Update a domain's web path and/or PHP version.
+/// Update a domain's web path and/or PHP version (default PHP target).
 #[allow(clippy::too_many_arguments)]
 pub fn update_domain(
     store: &mut store::Store,
@@ -962,32 +1270,188 @@ pub fn update_domain(
     actor: Option<i64>,
     now: i64,
 ) -> Result<store::Domain, ControlError> {
+    let options = DomainOptions {
+        web_path: web_path.map(str::to_string),
+        php: php.map(str::to_string),
+        ..DomainOptions::default()
+    };
+    update_domain_with_options(store, config, user_id, host, &options, actor, now)
+}
+
+/// Update a domain target, settings and routing options.
+#[allow(clippy::too_many_arguments)]
+pub fn update_domain_with_options(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    options: &DomainOptions,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::Domain, ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
     let host = domains::normalize(host)?;
+    let owner = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
     let current = store
         .domain(&host)?
         .filter(|domain| domain.user_id == user_id)
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
-    let web_path = match web_path {
-        Some(path) => domains::normalize_web_path(path)?,
-        None => current.web_path,
-    };
-    let php = match php {
-        Some(version) => {
-            hosting::validate_php(version)?;
-            require_php(config, version)?;
-            version.to_string()
-        }
-        None => current.php,
-    };
-    store.update_domain(&host, user_id, &web_path, &php)?;
+    let limits = effective_limits(store, &owner)?;
+    let (target_kind, web_path, php_version, settings, extensions, spa, app_id, target_port) =
+        resolve_domain_fields(store, config, &owner, &limits, options, Some(&current))?;
+    store.update_domain_full(
+        &host,
+        user_id,
+        &target_kind,
+        &web_path,
+        &php_version,
+        &settings,
+        &extensions,
+        spa,
+        app_id,
+        target_port,
+    )?;
     queue::enqueue(&config.run_dir, user_id)?;
     let domain = store
         .domain(&host)?
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
     audit(store, actor, user_id, "domain.update", &host, now)?;
     Ok(domain)
+}
+
+/// Options for creating one domain sub-path route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainRouteOptions {
+    /// Normalized path prefix such as `/api/`.
+    pub path_prefix: String,
+    /// `app` or `static`.
+    pub target_kind: String,
+    /// Optional app backing the route.
+    pub app_id: Option<i64>,
+    /// Optional explicit port for an app route.
+    pub target_port: Option<u16>,
+    /// Required relative static directory for a static route.
+    pub web_path: Option<String>,
+}
+
+/// Add one validated sub-path route under an owned domain.
+#[allow(clippy::too_many_arguments)]
+pub fn add_domain_route(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    options: &DomainRouteOptions,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::DomainPathRoute, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let host = domains::normalize(host)?;
+    let owner = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let domain = store
+        .domain(&host)?
+        .filter(|domain| domain.user_id == user_id)
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    let limits = effective_limits(store, &owner)?;
+    let path_prefix = domains::normalize_route_prefix(&options.path_prefix)?;
+    let (target_kind, app_id, target_port, web_path) = match options.target_kind.as_str() {
+        "app" => {
+            if limits.max_apps == 0 {
+                return Err(ControlError::Feature(
+                    "app hosting is disabled for this user (max_apps is 0)".to_string(),
+                ));
+            }
+            let app = match options.app_id {
+                Some(id) => Some(
+                    store
+                        .app_by_id(id)?
+                        .filter(|app| app.user_id == owner.id)
+                        .ok_or(ControlError::MissingApp(id))?,
+                ),
+                None => None,
+            };
+            let port = match (options.target_port, app.as_ref().and_then(|app| app.port)) {
+                (Some(port), _) => apps::validate_port(i64::from(port))?,
+                (None, Some(port)) => port,
+                (None, None) => {
+                    return Err(ControlError::Feature(
+                        "app route needs an app with a port or an explicit target_port"
+                            .to_string(),
+                    ))
+                }
+            };
+            ("app".to_string(), options.app_id, Some(port), String::new())
+        }
+        "static" => {
+            let web = options.web_path.as_deref().ok_or_else(|| {
+                ControlError::Feature("static route needs a web_path".to_string())
+            })?;
+            let web = domains::normalize_web_path(web)?;
+            ("static".to_string(), None, None, web)
+        }
+        _ => {
+            return Err(ControlError::Feature(
+                "route target_kind must be app or static".to_string(),
+            ))
+        }
+    };
+    let route = store.add_domain_path_route(
+        &domain.host,
+        &path_prefix,
+        &target_kind,
+        app_id,
+        target_port,
+        &web_path,
+        now,
+    )?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "domain.route.add",
+        &format!("{} {}", domain.host, path_prefix),
+        now,
+    )?;
+    Ok(route)
+}
+
+/// Remove one sub-path route from an owned domain.
+pub fn delete_domain_route(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    route_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let host = domains::normalize(host)?;
+    let domain = store
+        .domain(&host)?
+        .filter(|domain| domain.user_id == user_id)
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    if !store.remove_domain_path_route(&domain.host, route_id)? {
+        return Err(ControlError::MissingRoute(route_id));
+    }
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "domain.route.remove",
+        &format!("{} {}", domain.host, route_id),
+        now,
+    )?;
+    Ok(())
 }
 
 /// Queue a DNS verification attempt, returning the canonical host and user.
@@ -1107,13 +1571,13 @@ pub fn add_user_database(
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
     let limits = effective_limits(store, &owner)?;
+    let name = databases::validate_name(&owner.username, name)?;
     let active_databases = store
         .user_databases(user_id)?
         .into_iter()
         .filter(|database| database.state == "active")
         .count();
-    enforce_count_limit(active_databases, limits.max_databases, "databases")?;
-    let name = databases::validate_name(&owner.username, name)?;
+    enforce_enabled_limit(active_databases, limits.max_databases, "databases")?;
     let sealed = if password_user {
         Some(new_database_secret(config, &name)?.0)
     } else {
@@ -1402,6 +1866,11 @@ pub fn add_cron_job(
         .user(user_id)?
         .ok_or(ControlError::MissingUser(user_id))?;
     let limits = effective_limits(store, &user)?;
+    if !limits.cron_enabled {
+        return Err(ControlError::Feature(
+            "cron is disabled for this user".to_string(),
+        ));
+    }
     enforce_count_limit(
         store.cron_jobs(user_id)?.len(),
         limits.max_cron_jobs,
@@ -1442,9 +1911,18 @@ pub fn update_cron_job(
 ) -> Result<store::CronJob, ControlError> {
     hosting::validate_id(user_id)?;
     reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let limits = effective_limits(store, &user)?;
     let current = store
         .cron_job(user_id, job_id)?
         .ok_or(ControlError::MissingCron(job_id))?;
+    if fields.enabled.unwrap_or(current.enabled) && !limits.cron_enabled {
+        return Err(ControlError::Feature(
+            "cron is disabled for this user".to_string(),
+        ));
+    }
     let schedule = match fields.schedule {
         Some(value) => cron::validate_schedule(value)?,
         None => current.schedule,
@@ -1505,6 +1983,195 @@ pub fn remove_cron_job(
         now,
     )?;
     Ok(())
+}
+
+fn validate_app_fields(
+    user: &store::User,
+    config: &config::Config,
+    fields: &store::AppFields,
+) -> Result<store::AppFields, ControlError> {
+    let name = apps::validate_name(&fields.name)?;
+    let runtime = apps::validate_runtime(&fields.runtime)?;
+    let working_dir = apps::validate_working_dir(&fields.working_dir)?;
+    let _ = apps::app_argv(&user.username, &config.user_root, &fields.command)?;
+    let command = fields.command.trim().to_string();
+    let env_json = apps::validate_env_json(&fields.env_json)?;
+    let port = match fields.port {
+        Some(port) => Some(apps::validate_port(i64::from(port))?),
+        None => None,
+    };
+    Ok(store::AppFields {
+        name,
+        runtime,
+        working_dir,
+        command,
+        env_json,
+        port,
+        autostart: fields.autostart,
+        enabled: fields.enabled,
+    })
+}
+
+/// Add a validated app to a user and queue helper convergence.
+pub fn add_app(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    fields: &store::AppFields,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::App, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    let limits = effective_limits(store, &user)?;
+    enforce_enabled_limit(store.user_apps(user_id)?.len(), limits.max_apps, "apps")?;
+    let validated = validate_app_fields(&user, config, fields)?;
+    let app = store.add_app(user_id, &validated, now)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "app.create",
+        &format!("{} {}", app.id, app.name),
+        now,
+    )?;
+    Ok(app)
+}
+
+/// Replace a validated app definition and queue helper convergence.
+pub fn update_app(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    app_id: i64,
+    fields: &store::AppFields,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::App, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if store
+        .app_by_id(app_id)?
+        .filter(|app| app.user_id == user_id)
+        .is_none()
+    {
+        return Err(ControlError::MissingApp(app_id));
+    }
+    let validated = validate_app_fields(&user, config, fields)?;
+    let app = store
+        .update_app(user_id, app_id, &validated, now)?
+        .ok_or(ControlError::MissingApp(app_id))?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "app.update",
+        &format!("{} {}", app.id, app.name),
+        now,
+    )?;
+    Ok(app)
+}
+
+/// Remove an unreferenced app and queue helper cleanup.
+pub fn delete_app(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    app_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let app = store
+        .app_by_id(app_id)?
+        .filter(|app| app.user_id == user_id)
+        .ok_or(ControlError::MissingApp(app_id))?;
+    if store.app_in_use(app_id)? {
+        return Err(ControlError::AppInUse(app_id));
+    }
+    store.remove_app(user_id, app_id)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "app.delete",
+        &format!("{} {}", app.id, app.name),
+        now,
+    )?;
+    Ok(())
+}
+
+/// Start, stop or restart an app through desired state and the helper.
+pub fn app_action(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    app_id: i64,
+    action: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::App, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let app = store
+        .app_by_id(app_id)?
+        .filter(|app| app.user_id == user_id)
+        .ok_or(ControlError::MissingApp(app_id))?;
+    let (enabled, autostart) = match action {
+        "start" => (true, true),
+        "stop" => (false, app.autostart),
+        "restart" => (true, true),
+        _ => {
+            return Err(ControlError::Feature(
+                "app action must be start, stop or restart".to_string(),
+            ))
+        }
+    };
+    let updated = store
+        .set_app_runtime(user_id, app_id, enabled, autostart, now)?
+        .ok_or(ControlError::MissingApp(app_id))?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "app.action",
+        &format!("{} {} {}", app.id, app.name, action),
+        now,
+    )?;
+    Ok(updated)
+}
+
+/// Read the last `limit` lines (1-1000) of an app log as text.
+pub fn app_log_lines(
+    config: &config::Config,
+    user: &store::User,
+    app: &store::App,
+    limit: u32,
+) -> Result<(String, Vec<String>), ControlError> {
+    let path = names::app_log(&config.user_root, &user.username, &app.name);
+    let path_text = path.display().to_string();
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => String::new(),
+    };
+    let max = limit.clamp(1, 1000) as usize;
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    if lines.len() > max {
+        lines = lines.split_off(lines.len() - max);
+    }
+    Ok((path_text, lines))
 }
 
 /// A newly created API token: metadata plus the one-time plaintext secret.

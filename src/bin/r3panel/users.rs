@@ -21,7 +21,7 @@ user start <username|id> | user stop <username|id> | user delete <username|id> -
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
 user display-name <username> <label> | user email <username> <address> | user role <username> <root|user> | user bandwidth <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
-user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--php V] [--clear] | \
+user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--max-apps N] [--sftp-enabled BOOL] [--webdav-enabled BOOL] [--ssh-shell-enabled BOOL] [--php-enabled BOOL] [--php-mode shared|isolated] [--cron-enabled BOOL] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
 
 fn only_json_tail(args: &[String], used: usize, usage: &str) -> Result<(), Box<dyn Error>> {
@@ -445,6 +445,14 @@ fn bandwidth(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
+fn parse_bool(value: &str) -> Result<bool, Box<dyn Error>> {
+    match value {
+        "true" | "yes" | "1" => Ok(true),
+        "false" | "no" | "0" => Ok(false),
+        _ => Err(format!("`{value}` must be true or false").into()),
+    }
+}
+
 fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), Box<dyn Error>> {
     if super::json_flag(args) {
         super::print_json(present::user_limits(view));
@@ -456,7 +464,7 @@ fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), B
             .unwrap_or("none");
         println!("package {package}");
         println!(
-            "effective quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} php={}",
+            "effective quota_mb={} quota_inodes={} bandwidth_mb={} cpu_quota_percent={} memory_limit_mb={} io_weight={} max_processes={} bandwidth_rate_kbps={} max_domains={} max_databases={} max_ssh_keys={} max_cron_jobs={} max_apps={} sftp_enabled={} webdav_enabled={} ssh_shell_enabled={} php_enabled={} php_mode={} cron_enabled={} php={}",
             view.effective.quota_mb,
             view.effective.quota_inodes,
             view.effective.bandwidth_mb,
@@ -469,11 +477,18 @@ fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), B
             view.effective.max_databases,
             view.effective.max_ssh_keys,
             view.effective.max_cron_jobs,
+            view.effective.max_apps,
+            view.effective.sftp_enabled,
+            view.effective.webdav_enabled,
+            view.effective.ssh_shell_enabled,
+            view.effective.php_enabled,
+            view.effective.php_mode,
+            view.effective.cron_enabled,
             view.effective.php
         );
         let o = &view.overrides;
         println!(
-            "overrides quota_mb={:?} quota_inodes={:?} bandwidth_mb={:?} cpu_quota_percent={:?} memory_limit_mb={:?} io_weight={:?} max_processes={:?} bandwidth_rate_kbps={:?} max_domains={:?} max_databases={:?} max_ssh_keys={:?} max_cron_jobs={:?} php={:?}",
+            "overrides quota_mb={:?} quota_inodes={:?} bandwidth_mb={:?} cpu_quota_percent={:?} memory_limit_mb={:?} io_weight={:?} max_processes={:?} bandwidth_rate_kbps={:?} max_domains={:?} max_databases={:?} max_ssh_keys={:?} max_cron_jobs={:?} max_apps={:?} sftp_enabled={:?} webdav_enabled={:?} ssh_shell_enabled={:?} php_enabled={:?} php_mode={:?} cron_enabled={:?} php={:?}",
             o.quota_mb,
             o.quota_inodes,
             o.bandwidth_mb,
@@ -486,6 +501,13 @@ fn output_limits(args: &[String], view: &control::UserLimitView) -> Result<(), B
             o.max_databases,
             o.max_ssh_keys,
             o.max_cron_jobs,
+            o.max_apps,
+            o.sftp_enabled,
+            o.webdav_enabled,
+            o.ssh_shell_enabled,
+            o.php_enabled,
+            o.php_mode,
+            o.cron_enabled,
             o.php
         );
     }
@@ -548,6 +570,36 @@ fn user_override(
                 .map(String::as_str)
                 .ok_or_else(|| format!("{flag} needs a value").into())
         };
+        if matches!(
+            flag,
+            "--sftp-enabled"
+                | "--webdav-enabled"
+                | "--ssh-shell-enabled"
+                | "--php-enabled"
+                | "--cron-enabled"
+        ) {
+            let value = if let Some(next) = args.get(index + 1) {
+                if matches!(next.as_str(), "true" | "false" | "yes" | "no" | "1" | "0") {
+                    index += 2;
+                    parse_bool(next)?
+                } else {
+                    index += 1;
+                    true
+                }
+            } else {
+                index += 1;
+                true
+            };
+            match flag {
+                "--sftp-enabled" => patch.sftp_enabled = Some(Some(value)),
+                "--webdav-enabled" => patch.webdav_enabled = Some(Some(value)),
+                "--ssh-shell-enabled" => patch.ssh_shell_enabled = Some(Some(value)),
+                "--php-enabled" => patch.php_enabled = Some(Some(value)),
+                _ => patch.cron_enabled = Some(Some(value)),
+            }
+            changed = true;
+            continue;
+        }
         match flag {
             "--quota-mb" => patch.quota_mb = Some(Some(value()?.parse()?)),
             "--quota-inodes" => patch.quota_inodes = Some(Some(value()?.parse()?)),
@@ -561,6 +613,8 @@ fn user_override(
             "--max-databases" => patch.max_databases = Some(Some(value()?.parse()?)),
             "--max-ssh-keys" => patch.max_ssh_keys = Some(Some(value()?.parse()?)),
             "--max-cron-jobs" => patch.max_cron_jobs = Some(Some(value()?.parse()?)),
+            "--max-apps" => patch.max_apps = Some(Some(value()?.parse()?)),
+            "--php-mode" => patch.php_mode = Some(Some(value()?.to_string())),
             "--php" => patch.php = Some(Some(value()?.to_string())),
             "--clear-quota-mb" => patch.quota_mb = Some(None),
             "--clear-quota-inodes" => patch.quota_inodes = Some(None),
@@ -574,6 +628,13 @@ fn user_override(
             "--clear-max-databases" => patch.max_databases = Some(None),
             "--clear-max-ssh-keys" => patch.max_ssh_keys = Some(None),
             "--clear-max-cron-jobs" => patch.max_cron_jobs = Some(None),
+            "--clear-max-apps" => patch.max_apps = Some(None),
+            "--clear-sftp-enabled" => patch.sftp_enabled = Some(None),
+            "--clear-webdav-enabled" => patch.webdav_enabled = Some(None),
+            "--clear-ssh-shell-enabled" => patch.ssh_shell_enabled = Some(None),
+            "--clear-php-enabled" => patch.php_enabled = Some(None),
+            "--clear-php-mode" => patch.php_mode = Some(None),
+            "--clear-cron-enabled" => patch.cron_enabled = Some(None),
             "--clear-php" => patch.php = Some(None),
             other => return Err(format!("unknown override option `{other}`").into()),
         }

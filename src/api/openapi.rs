@@ -48,7 +48,7 @@ fn build() -> String {
             "description": DESCRIPTION,
             "license": {"name": "MIT OR Apache-2.0"}
         },
-        "x-r3panel-schema-version": 19,
+        "x-r3panel-schema-version": 20,
         "servers": [
             {
                 "url": "https://panel.example.com",
@@ -82,6 +82,8 @@ fn parameter_component(name: &str) -> &'static str {
         "key_id" => "KeyId",
         "database_id" => "DatabaseId",
         "backup_id" => "BackupId",
+        "app_id" => "AppId",
+        "route_id" => "RouteId",
         "job_id" => "CronJobId",
         "package_id" => "PackageId",
         "token_id" => "TokenId",
