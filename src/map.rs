@@ -191,7 +191,7 @@ pub fn render(
         let _ = writeln!(out, "    {} {};", row.host, row.rate);
     }
     out.push_str("}\nmap \"$host:$uri\" $r3panel_route {\n    default \"\";\n");
-    for route in routes {
+    for route in &routes {
         let host = route_host_regex(&route.host);
         let prefix = escape_regex(&route.path_prefix);
         let _ = writeln!(
@@ -201,17 +201,17 @@ pub fn render(
         );
     }
     out.push_str("}\nmap $r3panel_route $r3panel_route_kind {\n    default \"\";\n");
-    for route in routes {
+    for route in &routes {
         let _ = writeln!(out, "    r{} {};", route.id, route.kind);
     }
     out.push_str("}\nmap $r3panel_route $r3panel_route_proxy {\n    default \"\";\n");
-    for route in routes {
+    for route in &routes {
         if !route.proxy.is_empty() {
             let _ = writeln!(out, "    r{} {};", route.id, route.proxy);
         }
     }
     out.push_str("}\nmap $r3panel_route $r3panel_route_root {\n    default \"\";\n");
-    for route in routes {
+    for route in &routes {
         if route.kind == "static" {
             let root = names::home(&config.user_root, &route.username).join(&route.web_path);
             let _ = writeln!(out, "    r{} {};", route.id, root.display());
