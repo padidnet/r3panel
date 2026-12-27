@@ -3216,6 +3216,18 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
             now(),
         )
         .unwrap();
+    grant_overrides(
+        app,
+        &alice,
+        crate::packages::UserOverrides {
+            max_domains: Some(10),
+            max_databases: Some(10),
+            max_ssh_keys: Some(10),
+            max_cron_jobs: Some(10),
+            max_apps: Some(10),
+            ..Default::default()
+        },
+    );
     let editable_package = app
         .store
         .add_package(

@@ -539,7 +539,7 @@ location / {
 
 location @r3panel_fallback {
     if ($r3panel_kind = "php") { rewrite ^ /index.php?$query_string last; }
-    if ($r3panel_spa = 1) { try_files /index.html =404; }
+    if ($r3panel_spa = 1) { rewrite ^ /index.html last; }
     return 404;
 }
 
