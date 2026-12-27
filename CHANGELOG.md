@@ -5,6 +5,8 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.0 — 2026-12-27
+
 ### Added
 
 - Schema v20 modular hosting model: package/per-user feature gates
