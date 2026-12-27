@@ -2401,11 +2401,7 @@ fn sync_apps(
             if path.exists() {
                 runner.exec(
                     "setfacl",
-                    &[
-                        "-m".into(),
-                        permission.into(),
-                        path.display().to_string(),
-                    ],
+                    &["-m".into(), permission.into(), path.display().to_string()],
                 )?;
             }
         }
