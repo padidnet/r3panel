@@ -2168,8 +2168,7 @@ fn sync_isolated_php_unit(
             0o644,
         )?;
         let fpm = plan::isolated_php_fpm_config(user, php, config, limits);
-        config_changed |=
-            write_atomic_file(&config_dir.join("php-fpm.conf"), &fpm, 0o644)?;
+        config_changed |= write_atomic_file(&config_dir.join("php-fpm.conf"), &fpm, 0o644)?;
         let unit_text = plan::isolated_php_service_unit(user, php, config)?;
         if write_atomic_file(&unit_path, &unit_text, 0o644)? {
             unit_changed = true;
