@@ -235,10 +235,25 @@ fn isolated_php_mode_creates_private_fpm_unit_and_cleanup() {
     let config_dir = fixture.root.join("state/etc-php/shop-8.2");
     assert!(config_dir.join("php-fpm.conf").exists());
     assert!(config_dir.join("conf.d/90-extensions.ini").exists());
+    let reload = runner
+        .log
+        .iter()
+        .position(|line| line == "systemctl reload php8.2-fpm")
+        .expect("shared FPM reload missing");
+    let start = runner
+        .log
+        .iter()
+        .position(|line| line == "systemctl restart r3panel-php-shop-8.2.service")
+        .expect("isolated PHP restart missing");
+    assert!(
+        reload < start,
+        "shared FPM reload must release the socket first: {:?}",
+        runner.log
+    );
     assert!(runner
         .log
         .iter()
-        .any(|line| line.contains("enable --now r3panel-php-shop-8.2.service")));
+        .any(|line| line == "systemctl enable r3panel-php-shop-8.2.service"));
     let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
     assert!(map.contains("shop unix:/run/php/php8.2-fpm-shop.sock;"));
 

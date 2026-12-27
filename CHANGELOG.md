@@ -5,6 +5,16 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.10.9 — 2026-12-27
+
+### Fixed
+
+- Reload shared PHP-FPM masters before starting isolated per-user FPM units so
+  the removed shared pool releases the unified `/run/php` socket path first,
+  and restart isolated units when their config/extension files change instead
+  of leaving an old process active. Added ordering assertions to the helper
+  isolated-PHP test.
+
 ## v0.10.8 — 2026-12-27
 
 ### Fixed

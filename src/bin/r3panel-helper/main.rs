@@ -2162,16 +2162,18 @@ fn sync_isolated_php_unit(
             .map_err(|error| format!("{}: {error}", config_dir.display()))?;
         fs::set_permissions(&conf_dir, fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("{}: {error}", conf_dir.display()))?;
-        let _ = write_atomic_file(
+        let mut config_changed = write_atomic_file(
             &conf_dir.join("90-extensions.ini"),
             &plan::isolated_php_extensions_ini(&extensions),
             0o644,
         )?;
         let fpm = plan::isolated_php_fpm_config(user, php, config, limits);
-        let _ = write_atomic_file(&config_dir.join("php-fpm.conf"), &fpm, 0o644)?;
+        config_changed |=
+            write_atomic_file(&config_dir.join("php-fpm.conf"), &fpm, 0o644)?;
         let unit_text = plan::isolated_php_service_unit(user, php, config)?;
         if write_atomic_file(&unit_path, &unit_text, 0o644)? {
             unit_changed = true;
+            config_changed = true;
         }
         let binary = config.php_fpm_bin.replace("{version}", php);
         runner.exec(
@@ -2185,10 +2187,15 @@ fn sync_isolated_php_unit(
         if unit_changed {
             runner.exec("systemctl", &["daemon-reload".to_string()])?;
         }
-        runner.exec(
-            "systemctl",
-            &["enable".into(), "--now".into(), unit.clone()],
-        )?;
+        runner.exec("systemctl", &["enable".into(), unit.clone()])?;
+        if config_changed {
+            runner.exec("systemctl", &["restart".into(), unit.clone()])?;
+        } else {
+            runner.exec(
+                "systemctl",
+                &["enable".into(), "--now".into(), unit.clone()],
+            )?;
+        }
     } else {
         if unit_path.exists() {
             runner.exec_ok(
@@ -2253,6 +2260,12 @@ fn sync_php(
                 shared_changed.push(php_version.clone());
             }
         }
+        // Reload shared FPM masters before starting isolated masters so a
+        // removed shared pool releases the unified socket path first.
+        for php_version in &config.php_versions {
+            validate_and_reload_fpm(config, runner, php_version)?;
+        }
+        shared_changed.clear();
         for php_version in &config.php_versions {
             let wanted = used_versions.contains(php_version);
             any_unit_changed |= sync_isolated_php_unit(
