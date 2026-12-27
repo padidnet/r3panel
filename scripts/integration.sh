@@ -33,6 +33,18 @@ on_exit() {
         journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
         systemctl --no-pager --full status r3panel-helper.service r3panel.service php8.2-fpm nginx >&2 2>/dev/null || true
         r3panel --config /etc/r3panel/r3panel.conf user list --json >&2 2>/dev/null || true
+        if [ -f /tmp/adminer.headers ]; then
+            echo "== adminer headers" >&2
+            cat /tmp/adminer.headers >&2 || true
+        fi
+        if [ -f /tmp/adminer.html ]; then
+            echo "== adminer body (first 40 lines)" >&2
+            head -40 /tmp/adminer.html >&2 || true
+        fi
+        echo "== nginx error log" >&2
+        tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
+        echo "== php-fpm log" >&2
+        tail -40 /var/log/php8.2-fpm.log >&2 2>/dev/null || true
     fi
 }
 trap on_exit 0

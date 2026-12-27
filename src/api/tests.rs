@@ -3553,7 +3553,10 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     other => panic!("no optional probe value for updateApp.{other}"),
                 },
                 ("addDomainRoute", _) => {
-                    body.insert("path_prefix".into(), json!(format!("/opt{index}/")));
+                    body.insert(
+                        "path_prefix".into(),
+                        json!(format!("/opt{index}-{field}/")),
+                    );
                     match field.as_str() {
                         "target_kind" => json!("static"),
                         "app_id" => {
