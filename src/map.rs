@@ -40,6 +40,27 @@ pub struct MapRow {
     pub rate: u64,
 }
 
+/// One verified-domain sub-path route row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapRouteRow {
+    /// Route database id, used as the stable map token.
+    pub id: i64,
+    /// Owning Unix uid for deterministic veth subnet math.
+    pub uid: u32,
+    /// Owning domain hostname.
+    pub host: String,
+    /// Owning username.
+    pub username: String,
+    /// Normalized path prefix such as `/api/`.
+    pub path_prefix: String,
+    /// Route kind: `app` or `static`.
+    pub kind: String,
+    /// Relative static directory for `static` routes.
+    pub web_path: String,
+    /// Reverse-proxy URL for `app` routes.
+    pub proxy: String,
+}
+
 fn escape_map_string(value: &str) -> String {
     let mut out = String::new();
     for ch in value.chars() {
@@ -54,11 +75,50 @@ fn escape_map_string(value: &str) -> String {
     out
 }
 
-/// Render the map file for the given host rows and Adminer socket rows.
-pub fn render(rows: &[MapRow], adminer: &[(String, String)], config: &Config) -> String {
+fn escape_regex(value: &str) -> String {
+    let mut out = String::new();
+    for ch in value.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn route_host_regex(host: &str) -> String {
+    match host.strip_prefix("*.") {
+        Some(base) => format!("[^:]+\\.{}", escape_regex(base)),
+        None => escape_regex(host),
+    }
+}
+
+/// Render the map file for the given host rows, sub-path routes and Adminer
+/// socket rows.
+pub fn render(
+    rows: &[MapRow],
+    routes: &[MapRouteRow],
+    adminer: &[(String, String)],
+    config: &Config,
+) -> String {
     let mut rows = rows.to_vec();
     rows.sort_by(|left, right| left.host.cmp(&right.host));
     rows.dedup_by(|left, right| left.host == right.host);
+    let mut routes = routes.to_vec();
+    routes.sort_by(|left, right| {
+        right
+            .path_prefix
+            .len()
+            .cmp(&left.path_prefix.len())
+            .then_with(|| left.host.cmp(&right.host))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    routes.dedup_by(|left, right| {
+        left.id == right.id && left.host == right.host && left.path_prefix == right.path_prefix
+    });
     let mut adminer = adminer.to_vec();
     adminer.sort();
     adminer.dedup();
@@ -130,7 +190,35 @@ pub fn render(rows: &[MapRow], adminer: &[(String, String)], config: &Config) ->
     for row in &rows {
         let _ = writeln!(out, "    {} {};", row.host, row.rate);
     }
-    out.push_str("}\nmap $r3panel_adminer_user $r3panel_adminer_socket {\n    default \"\";\n");
+    out.push_str("}\nmap \"$host:$uri\" $r3panel_route {\n    default \"\";\n");
+    for route in routes {
+        let host = route_host_regex(&route.host);
+        let prefix = escape_regex(&route.path_prefix);
+        let _ = writeln!(
+            out,
+            "    ~^{}:{}(.*)$ r{};",
+            host, prefix, route.id
+        );
+    }
+    out.push_str("}\nmap $r3panel_route $r3panel_route_kind {\n    default \"\";\n");
+    for route in routes {
+        let _ = writeln!(out, "    r{} {};", route.id, route.kind);
+    }
+    out.push_str("}\nmap $r3panel_route $r3panel_route_proxy {\n    default \"\";\n");
+    for route in routes {
+        if !route.proxy.is_empty() {
+            let _ = writeln!(out, "    r{} {};", route.id, route.proxy);
+        }
+    }
+    out.push_str("}\nmap $r3panel_route $r3panel_route_root {\n    default \"\";\n");
+    for route in routes {
+        if route.kind == "static" {
+            let root = names::home(&config.user_root, &route.username).join(&route.web_path);
+            let _ = writeln!(out, "    r{} {};", route.id, root.display());
+        }
+    }
+    out.push_str("}\n");
+    out.push_str("map $r3panel_adminer_user $r3panel_adminer_socket {\n    default \"\";\n");
     for (username, php) in &adminer {
         let socket = names::php_socket(Path::new(names::PHP_SOCKET_DIR), username, php);
         let _ = writeln!(out, "    {} unix:{};", username, socket.display());
@@ -154,6 +242,10 @@ pub enum MapError {
     Kind(String),
     /// A PHP value contained unsafe map characters.
     PhpValue(String),
+    /// A sub-path route prefix was invalid.
+    RoutePrefix(String),
+    /// A sub-path route id was invalid.
+    RouteId(i64),
 }
 
 impl std::fmt::Display for MapError {
@@ -165,6 +257,8 @@ impl std::fmt::Display for MapError {
             Self::Socket(path) => write!(f, "map: invalid target `{path}`"),
             Self::Kind(kind) => write!(f, "map: invalid target kind `{kind}`"),
             Self::PhpValue(value) => write!(f, "map: unsafe PHP value `{value}`"),
+            Self::RoutePrefix(prefix) => write!(f, "map: invalid route prefix `{prefix}`"),
+            Self::RouteId(id) => write!(f, "map: invalid route id `{id}`"),
         }
     }
 }
@@ -194,6 +288,7 @@ fn proxy_port(proxy: &str, uid: u32) -> Result<u16, MapError> {
 /// Render a map only after validating every key and target.
 pub fn render_checked(
     rows: &[MapRow],
+    routes: &[MapRouteRow],
     adminer: &[(String, String)],
     config: &Config,
 ) -> Result<String, MapError> {
@@ -251,13 +346,47 @@ pub fn render_checked(
             other => return Err(MapError::Kind(other.to_string())),
         }
     }
+    let mut route_ids = std::collections::BTreeSet::new();
+    for route in routes {
+        if route.id <= 0 || !route_ids.insert(route.id) {
+            return Err(MapError::RouteId(route.id));
+        }
+        match domains::normalize(&route.host) {
+            Ok(normalized) if normalized == route.host => {}
+            _ => return Err(MapError::Host(route.host.clone())),
+        }
+        hosting::validate_username(&route.username)
+            .map_err(|_| MapError::Username(route.username.clone()))?;
+        match domains::normalize_route_prefix(&route.path_prefix) {
+            Ok(normalized) if normalized == route.path_prefix => {}
+            _ => return Err(MapError::RoutePrefix(route.path_prefix.clone())),
+        }
+        match route.kind.as_str() {
+            "static" => {
+                if !route.proxy.is_empty() {
+                    return Err(MapError::Socket(route.host.clone()));
+                }
+                match domains::normalize_web_path(&route.web_path) {
+                    Ok(normalized) if normalized == route.web_path => {}
+                    _ => return Err(MapError::WebPath(route.web_path.clone())),
+                }
+            }
+            "app" => {
+                if !route.web_path.is_empty() {
+                    return Err(MapError::WebPath(route.web_path.clone()));
+                }
+                proxy_port(&route.proxy, route.uid)?;
+            }
+            other => return Err(MapError::Kind(other.to_string())),
+        }
+    }
     for (username, php) in adminer {
         hosting::validate_username(username).map_err(|_| MapError::Username(username.clone()))?;
         if !config.php_versions.iter().any(|version| version == php) {
             return Err(MapError::Socket(format!("php {php}")));
         }
     }
-    Ok(render(rows, adminer, config))
+    Ok(render(rows, routes, adminer, config))
 }
 
 /// Write the map atomically with mode `0644`.
@@ -343,8 +472,13 @@ mod tests {
                 rate: 0,
             },
         ];
-        let rendered =
-            render_checked(&rows, &[("shop".to_string(), "8.2".to_string())], &config).unwrap();
+        let rendered = render_checked(
+            &rows,
+            &[],
+            &[("shop".to_string(), "8.2".to_string())],
+            &config,
+        )
+        .unwrap();
         assert!(rendered.contains("a.example.com /srv/tenants/shop/sites/a;"));
         assert!(rendered.contains("b.example.com /srv/tenants/blog/public_html;"));
         assert!(rendered.contains("b.example.com unix:/run/php/php8.5-fpm-blog.sock;"));
@@ -371,7 +505,7 @@ mod tests {
             "../x.example",
         ] {
             let row = php_row(host, "shop", "8.2", "public_html", 0);
-            assert!(render_checked(&[row], &[], &config).is_err(), "{host}");
+            assert!(render_checked(&[row], &[], &[], &config).is_err(), "{host}");
         }
         for (username, web_path, socket) in [
             ("../bad", "public_html", "/run/php/php8.2-fpm-bad.sock"),
@@ -380,16 +514,16 @@ mod tests {
         ] {
             let mut row = php_row("shop.example.com", username, "8.2", web_path, 0);
             row.socket = socket.to_string();
-            assert!(render_checked(&[row], &[], &config).is_err());
+            assert!(render_checked(&[row], &[], &[], &config).is_err());
         }
         let mut bad_kind = php_row("shop.example.com", "shop", "8.2", "public_html", 0);
         bad_kind.kind = "docker".to_string();
-        assert!(render_checked(&[bad_kind], &[], &config).is_err());
+        assert!(render_checked(&[bad_kind], &[], &[], &config).is_err());
         let mut bad_proxy = php_row("shop.example.com", "shop", "8.2", "public_html", 0);
         bad_proxy.kind = "app".to_string();
         bad_proxy.socket.clear();
         bad_proxy.proxy = "http://127.0.0.1:3000".to_string();
-        assert!(render_checked(&[bad_proxy], &[], &config).is_err());
+        assert!(render_checked(&[bad_proxy], &[], &[], &config).is_err());
     }
 
     #[test]
@@ -399,10 +533,74 @@ mod tests {
             php_row("*.example.com", "shop", "8.2", "public_html", 65_536),
             php_row("xn--bcher-kva.example", "blog", "8.2", "blog", 0),
         ];
-        let rendered = render_checked(&rows, &[], &config).unwrap();
+        let rendered = render_checked(&rows, &[], &[], &config).unwrap();
         assert!(rendered.contains("hostnames;"));
         assert!(rendered.contains("*.example.com /srv/tenants/shop/public_html;"));
         assert!(rendered.contains("xn--bcher-kva.example /srv/tenants/blog/blog;"));
+    }
+
+    #[test]
+    fn route_maps_sort_longest_prefix_and_validate_targets() {
+        let config = config(Path::new("/srv"));
+        let proxy = format!("http://{}:3000", names::veth_subnet(30_000).user_ip);
+        let routes = vec![
+            MapRouteRow {
+                id: 2,
+                uid: 30_000,
+                host: "shop.example.com".to_string(),
+                username: "shop".to_string(),
+                path_prefix: "/api/".to_string(),
+                kind: "app".to_string(),
+                web_path: String::new(),
+                proxy: proxy.clone(),
+            },
+            MapRouteRow {
+                id: 1,
+                uid: 30_000,
+                host: "shop.example.com".to_string(),
+                username: "shop".to_string(),
+                path_prefix: "/api/v2/".to_string(),
+                kind: "static".to_string(),
+                web_path: "assets".to_string(),
+                proxy: String::new(),
+            },
+            MapRouteRow {
+                id: 3,
+                uid: 30_000,
+                host: "*.example.com".to_string(),
+                username: "shop".to_string(),
+                path_prefix: "/static/".to_string(),
+                kind: "static".to_string(),
+                web_path: "public_html".to_string(),
+                proxy: String::new(),
+            },
+        ];
+        let rendered = render_checked(&[], &routes, &[], &config).unwrap();
+        let v2 = rendered.find("/api/v2/(.*)$ r1;").unwrap();
+        let api = rendered.find("/api/(.*)$ r2;").unwrap();
+        assert!(v2 < api, "longest prefix must be matched first");
+        assert!(rendered.contains("~^[^:]+\\.example\\.com:/static/(.*)$ r3;"));
+        assert!(rendered.contains("r2 app;"));
+        assert!(rendered.contains(&format!("r2 {proxy};")));
+        assert!(rendered.contains("r1 /srv/tenants/shop/assets;"));
+        assert!(rendered.contains("map $r3panel_route $r3panel_route_root"));
+        assert!(!rendered.contains("r2 /srv/tenants/shop/"));
+
+        let mut bad_prefix = routes.clone();
+        bad_prefix[0].path_prefix = "/api".to_string();
+        assert_eq!(
+            render_checked(&[], &bad_prefix, &[], &config),
+            Err(MapError::RoutePrefix("/api".to_string()))
+        );
+        let mut bad_proxy = routes.clone();
+        bad_proxy[0].proxy = "http://127.0.0.1:3000".to_string();
+        assert!(render_checked(&[], &bad_proxy, &[], &config).is_err());
+        let mut duplicate = routes.clone();
+        duplicate[1].id = 2;
+        assert_eq!(
+            render_checked(&[], &duplicate, &[], &config),
+            Err(MapError::RouteId(2))
+        );
     }
 
     #[test]

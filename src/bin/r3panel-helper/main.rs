@@ -2560,7 +2560,11 @@ fn sync_map(
         .map(|app| (app.id, app))
         .collect();
     let domains = store.domains().map_err(|error| error.to_string())?;
+    let routes = store
+        .domain_path_routes(None)
+        .map_err(|error| error.to_string())?;
     let mut rows = Vec::new();
+    let mut routed_domains = std::collections::HashMap::new();
     for domain in &domains {
         let Some(entry) = verified.get(&domain.host)? else {
             continue;
@@ -2678,6 +2682,77 @@ fn sync_map(
             }
         };
         rows.push(row);
+        routed_domains.insert(
+            domain.host.clone(),
+            (uid, owner.username.clone(), owner.id),
+        );
+    }
+    let mut route_rows = Vec::new();
+    for route in &routes {
+        let Some((uid, username, owner_id)) = routed_domains.get(&route.domain_host) else {
+            continue;
+        };
+        let Some(limit) = limits.get(owner_id) else {
+            continue;
+        };
+        let path_prefix = domains::normalize_route_prefix(&route.path_prefix)
+            .map_err(|error| format!("route {}: {error}", route.domain_host))?;
+        match route.target_kind.as_str() {
+            "static" => {
+                let web_path = domains::normalize_web_path(&route.web_path)
+                    .map_err(|error| format!("route {}: {error}", route.domain_host))?;
+                route_rows.push(map::MapRouteRow {
+                    id: route.id,
+                    uid: *uid,
+                    host: route.domain_host.clone(),
+                    username: username.clone(),
+                    path_prefix,
+                    kind: "static".to_string(),
+                    web_path,
+                    proxy: String::new(),
+                });
+            }
+            "app" => {
+                if limit.max_apps == 0 {
+                    continue;
+                }
+                let mut port = route.target_port;
+                if let Some(app_id) = route.app_id {
+                    let app = apps
+                        .get(&app_id)
+                        .filter(|app| app.user_id == *owner_id)
+                        .ok_or_else(|| {
+                            format!("route {} app {app_id} is missing", route.domain_host)
+                        })?;
+                    if port.is_none() {
+                        port = app.port;
+                    }
+                }
+                let Some(port) = port else {
+                    return Err(format!(
+                        "route {} app target has no port",
+                        route.domain_host
+                    ));
+                };
+                let subnet = names::veth_subnet(*uid);
+                route_rows.push(map::MapRouteRow {
+                    id: route.id,
+                    uid: *uid,
+                    host: route.domain_host.clone(),
+                    username: username.clone(),
+                    path_prefix,
+                    kind: "app".to_string(),
+                    web_path: String::new(),
+                    proxy: format!("http://{}:{port}", subnet.user_ip),
+                });
+            }
+            other => {
+                return Err(format!(
+                    "route {} has unknown target_kind {other}",
+                    route.domain_host
+                ))
+            }
+        }
     }
     let mut adminer = Vec::new();
     for owner in users.values() {
@@ -2711,8 +2786,8 @@ fn sync_map(
         };
         adminer.push((owner.username.clone(), version));
     }
-    let content =
-        map::render_checked(&rows, &adminer, config).map_err(|error| error.to_string())?;
+    let content = map::render_checked(&rows, &route_rows, &adminer, config)
+        .map_err(|error| error.to_string())?;
     let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
     if current == content {
         return Ok(false);

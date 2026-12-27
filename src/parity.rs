@@ -1266,8 +1266,8 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
         .lines()
         .filter_map(|line| {
             line.trim()
-                .strip_prefix("map $host ")
-                .and_then(|rest| rest.split_whitespace().next())
+                .strip_prefix("map ")
+                .and_then(|rest| rest.split_whitespace().nth(1))
                 .map(str::to_string)
         })
         .collect();
@@ -1285,12 +1285,12 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
         php_value: String::new(),
         rate: 0,
     }];
-    let rendered = crate::map::render(&rows, &[], &config);
+    let rendered = crate::map::render(&rows, &[], &[], &config);
     let rendered_vars: BTreeSet<String> = rendered
         .lines()
         .filter_map(|line| {
-            line.strip_prefix("map $host ")
-                .and_then(|rest| rest.split_whitespace().next())
+            line.strip_prefix("map ")
+                .and_then(|rest| rest.split_whitespace().nth(1))
                 .map(str::to_string)
         })
         .collect();

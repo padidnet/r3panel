@@ -491,6 +491,10 @@ map $host $r3panel_php_admin_value { default ""; }
 map $host $r3panel_ready { default ""; }
 map $host $r3panel_bw_limit { default ""; }
 map $host $r3panel_rate { default 0; }
+map "$host:$uri" $r3panel_route { default ""; }
+map $r3panel_route $r3panel_route_kind { default ""; }
+map $r3panel_route $r3panel_route_proxy { default ""; }
+map $r3panel_route $r3panel_route_root { default ""; }
 map $r3panel_adminer_user $r3panel_adminer_socket { default ""; }
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/site.conf 0644 root:root <<'__R3PANEL_EOF__'
@@ -536,6 +540,104 @@ server {
 }
 __R3PANEL_EOF__
 write_file /etc/nginx/r3panel/locations.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Shared location blocks for r3panel.
+#
+# Included by both r3panel-site.conf (HTTP) and r3panel-site-tls.conf (HTTPS).
+# Requires the generated maps and the $r3panel_* variables. Three routing kinds
+# share this static configuration: php (FastCGI), static (direct) and app
+# (reverse proxy to the user's netns veth address). Optional per-domain
+# sub-path routes are resolved from the generated maps before the main target
+# so a path route takes precedence over PHP/static/app dispatch.
+
+location / {
+    if ($r3panel_known = 0) { return 421; }
+    if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
+    set $r3panel_active_route_kind $r3panel_route_kind;
+    set $r3panel_active_route_suffix $1;
+    set $r3panel_active_route_root $r3panel_route_root;
+    set $r3panel_active_route_proxy $r3panel_route_proxy;
+    if ($r3panel_active_route_kind = "app") { rewrite ^ /__r3panel_route_app last; }
+    if ($r3panel_active_route_kind = "static") { rewrite ^ /__r3panel_route_static last; }
+    if ($r3panel_kind = "app") { rewrite ^ /__r3panel_app last; }
+    try_files $uri $uri/ =404;
+    error_page 404 = @r3panel_fallback;
+}
+
+location @r3panel_fallback {
+    if ($r3panel_kind = "php") { rewrite ^ /index.php?$query_string last; }
+    if ($r3panel_spa = 1) { rewrite ^ /index.html last; }
+    return 404;
+}
+
+location = /__r3panel_app {
+    internal;
+    if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
+    proxy_pass $r3panel_proxy$request_uri;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $r3panel_connection_upgrade;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+
+location = /__r3panel_route_app {
+    internal;
+    if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
+    proxy_pass $r3panel_active_route_proxy$request_uri;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $r3panel_connection_upgrade;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+
+location = /__r3panel_route_static {
+    internal;
+    if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
+    rewrite ^ /$r3panel_active_route_suffix break;
+    root $r3panel_active_route_root;
+    index index.html;
+    try_files $uri $uri/ =404;
+}
+
+location ~ \.php$ {
+    if ($r3panel_known = 0) { return 421; }
+    set $r3panel_active_route_kind $r3panel_route_kind;
+    set $r3panel_active_route_suffix $1;
+    set $r3panel_active_route_root $r3panel_route_root;
+    set $r3panel_active_route_proxy $r3panel_route_proxy;
+    if ($r3panel_active_route_kind = "app") { rewrite ^ /__r3panel_route_app last; }
+    if ($r3panel_active_route_kind = "static") { rewrite ^ /__r3panel_route_static last; }
+    if ($r3panel_kind != "php") { return 404; }
+    if (!-f $r3panel_ready) { return 503; }
+    if (-f $r3panel_bw_limit) { return 503; }
+    limit_rate $r3panel_rate;
+    try_files $uri =404;
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    fastcgi_param PHP_VALUE $r3panel_php_value;
+    fastcgi_param PHP_ADMIN_VALUE $r3panel_php_admin_value;
+    fastcgi_param HTTP_PROXY "";
+    fastcgi_read_timeout 60s;
+    fastcgi_pass $r3panel_socket;
+}
+__R3PANEL_EOF__'
 # Shared location blocks for r3panel.
 #
 # Included by both r3panel-site.conf (HTTP) and r3panel-site-tls.conf (HTTPS).

@@ -281,10 +281,10 @@ fn database_delete_is_dropped_and_revoked_by_helper() {
         .iter()
         .filter(|line| line.contains("r3panel-dufs@") || line.contains("r3panel-files@"))
         .all(|line| line.starts_with("systemctl try-restart ")));
-    assert!(!runner
-        .log
-        .iter()
-        .any(|line| line.contains("disable") && line.contains("r3panel-")));
+    assert!(!runner.log.iter().any(|line| {
+        (line.contains("r3panel-dufs@") || line.contains("r3panel-files@"))
+            && (line.contains("disable") || line.contains("stop"))
+    }));
 }
 
 #[test]
@@ -418,6 +418,103 @@ fn dns_verification_routes_a_host_to_its_web_path() {
     assert!(map.contains("shop.example.com"));
     let expected_root = names::home(&fixture.config.user_root, &user.username).join("sites/shop");
     assert!(map.contains(&format!("shop.example.com {};", expected_root.display())));
+}
+
+#[test]
+fn verified_domain_path_routes_render_targets_in_map() {
+    let mut fixture = fixture("routes-map");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                max_apps: Some(1),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    let token = "b".repeat(64);
+    fixture
+        .store
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &token,
+        )
+        .unwrap();
+    let app = fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 app.py".to_string(),
+                env_json: "{}".to_string(),
+                port: Some(3000),
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    let app_route = fixture
+        .store
+        .add_domain_path_route(
+            "shop.example.com",
+            "/api/",
+            "app",
+            Some(app.id),
+            None,
+            "",
+            3,
+        )
+        .unwrap();
+    let static_route = fixture
+        .store
+        .add_domain_path_route(
+            "shop.example.com",
+            "/assets/",
+            "static",
+            None,
+            None,
+            "sites/assets",
+            3,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.mock_output = Some(("dig".to_string(), format!("\"r3panel-verify={token}\"")));
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(map.contains("map \"$host:$uri\" $r3panel_route"));
+    assert!(map.contains(&format!(
+        "~^shop\\.example\\.com:/api/(.*)$ r{};",
+        app_route.id
+    )));
+    assert!(map.contains(&format!(
+        "~^shop\\.example\\.com:/assets/(.*)$ r{};",
+        static_route.id
+    )));
+    let proxy = format!("http://{}:3000", names::veth_subnet(30_000).user_ip);
+    assert!(map.contains(&format!("r{} app;", app_route.id)));
+    assert!(map.contains(&format!("r{} {proxy};", app_route.id)));
+    assert!(map.contains(&format!("r{} static;", static_route.id)));
+    let root = names::home(&fixture.config.user_root, &user.username).join("sites/assets");
+    assert!(map.contains(&format!("r{} {};", static_route.id, root.display())));
+    assert!(map.contains("map $r3panel_route $r3panel_route_proxy"));
+    assert!(map.contains("map $r3panel_route $r3panel_route_root"));
 }
 
 #[test]
