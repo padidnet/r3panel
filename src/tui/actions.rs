@@ -607,7 +607,15 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             operation_id: "addDomainRoute",
             path_params: P_USER_HOST,
             body_params: B_ROUTE,
-            form_fields: &["user_id", "host", "path_prefix", "target_kind", "app_id", "target_port", "web_path"],
+            form_fields: &[
+                "user_id",
+                "host",
+                "path_prefix",
+                "target_kind",
+                "app_id",
+                "target_port",
+                "web_path",
+            ],
         },
         DeleteDomainRoute => ActionSpec {
             operation_id: "deleteDomainRoute",
@@ -1031,10 +1039,18 @@ fn field_default(
         (SetUserOverrides, "php") => text("PHP", String::new(), "empty keep, clear or -, version"),
         (SetUserOverrides, "sftp_enabled") => bool_field("SFTP enabled", false, "true/false"),
         (SetUserOverrides, "webdav_enabled") => bool_field("WebDAV enabled", false, "true/false"),
-        (SetUserOverrides, "ssh_shell_enabled") => bool_field("SSH shell enabled", false, "true/false"),
+        (SetUserOverrides, "ssh_shell_enabled") => {
+            bool_field("SSH shell enabled", false, "true/false")
+        }
         (SetUserOverrides, "php_enabled") => bool_field("PHP enabled", false, "true/false"),
-        (SetUserOverrides, "php_mode") => text("PHP mode", String::new(), "empty keep, clear or -, shared/isolated"),
-        (SetUserOverrides, "max_apps") => text("Max apps", String::new(), "empty keep, clear or -, number"),
+        (SetUserOverrides, "php_mode") => text(
+            "PHP mode",
+            String::new(),
+            "empty keep, clear or -, shared/isolated",
+        ),
+        (SetUserOverrides, "max_apps") => {
+            text("Max apps", String::new(), "empty keep, clear or -, number")
+        }
         (SetUserOverrides, "cron_enabled") => bool_field("Cron enabled", false, "true/false"),
         (SetUserOverrides, "clear") => bool_field("Clear all overrides", false, "true/false"),
         (AddPackage | UpdatePackage, "name") => text(
@@ -1102,13 +1118,41 @@ fn field_default(
             package.map_or_else(|| "0".to_string(), |p| p.max_cron_jobs.to_string()),
             "0 = unlimited",
         ),
-        (AddPackage | UpdatePackage, "sftp_enabled") => bool_field("SFTP enabled", package.is_none_or(|p| p.sftp_enabled), "space toggles true/false"),
-        (AddPackage | UpdatePackage, "webdav_enabled") => bool_field("WebDAV enabled", package.is_none_or(|p| p.webdav_enabled), "space toggles true/false"),
-        (AddPackage | UpdatePackage, "ssh_shell_enabled") => bool_field("SSH shell enabled", package.is_some_and(|p| p.ssh_shell_enabled), "requires sftp_enabled"),
-        (AddPackage | UpdatePackage, "php_enabled") => bool_field("PHP enabled", package.is_none_or(|p| p.php_enabled), "space toggles true/false"),
-        (AddPackage | UpdatePackage, "php_mode") => text("PHP mode", package.map_or_else(|| "shared".to_string(), |p| p.php_mode.clone()), "shared or isolated"),
-        (AddPackage | UpdatePackage, "max_apps") => text("Max apps", package.map_or_else(|| "0".to_string(), |p| p.max_apps.to_string()), "0 = disabled"),
-        (AddPackage | UpdatePackage, "cron_enabled") => bool_field("Cron enabled", package.is_none_or(|p| p.cron_enabled), "space toggles true/false"),
+        (AddPackage | UpdatePackage, "sftp_enabled") => bool_field(
+            "SFTP enabled",
+            package.is_none_or(|p| p.sftp_enabled),
+            "space toggles true/false",
+        ),
+        (AddPackage | UpdatePackage, "webdav_enabled") => bool_field(
+            "WebDAV enabled",
+            package.is_none_or(|p| p.webdav_enabled),
+            "space toggles true/false",
+        ),
+        (AddPackage | UpdatePackage, "ssh_shell_enabled") => bool_field(
+            "SSH shell enabled",
+            package.is_some_and(|p| p.ssh_shell_enabled),
+            "requires sftp_enabled",
+        ),
+        (AddPackage | UpdatePackage, "php_enabled") => bool_field(
+            "PHP enabled",
+            package.is_none_or(|p| p.php_enabled),
+            "space toggles true/false",
+        ),
+        (AddPackage | UpdatePackage, "php_mode") => text(
+            "PHP mode",
+            package.map_or_else(|| "shared".to_string(), |p| p.php_mode.clone()),
+            "shared or isolated",
+        ),
+        (AddPackage | UpdatePackage, "max_apps") => text(
+            "Max apps",
+            package.map_or_else(|| "0".to_string(), |p| p.max_apps.to_string()),
+            "0 = disabled",
+        ),
+        (AddPackage | UpdatePackage, "cron_enabled") => bool_field(
+            "Cron enabled",
+            package.is_none_or(|p| p.cron_enabled),
+            "space toggles true/false",
+        ),
         (AddPackage | UpdatePackage, "default_php") => text(
             "Default PHP",
             package.map_or_else(|| default_php.clone(), |p| p.default_php.clone()),
@@ -1119,12 +1163,26 @@ fn field_default(
         (AddDomain, "target_kind") => text("Target kind", "php".to_string(), "php, static or app"),
         (AddDomain, "web_path") => text("Web path", "public_html".to_string(), "relative to home"),
         (AddDomain, "php") => text("PHP", String::new(), "empty = user default"),
-        (AddDomain, "php_settings_json") => text("PHP settings JSON", "{}".to_string(), "whitelisted INI keys as JSON object"),
-        (AddDomain, "php_extensions_json") => text("PHP extensions JSON", "[]".to_string(), "approved extension names as JSON array"),
-        (AddDomain, "spa_fallback") => bool_field("SPA fallback", false, "static index.html fallback"),
+        (AddDomain, "php_settings_json") => text(
+            "PHP settings JSON",
+            "{}".to_string(),
+            "whitelisted INI keys as JSON object",
+        ),
+        (AddDomain, "php_extensions_json") => text(
+            "PHP extensions JSON",
+            "[]".to_string(),
+            "approved extension names as JSON array",
+        ),
+        (AddDomain, "spa_fallback") => {
+            bool_field("SPA fallback", false, "static index.html fallback")
+        }
         (AddDomain, "app_id") => text("App id", String::new(), "app id or empty"),
         (AddDomain, "target_port") => text("Target port", String::new(), "1024-65535 or empty"),
-        (UpdateDomain, "target_kind") => text("Target kind", domain.map(|d| d.target_kind.clone()).unwrap_or_default(), "php, static or app"),
+        (UpdateDomain, "target_kind") => text(
+            "Target kind",
+            domain.map(|d| d.target_kind.clone()).unwrap_or_default(),
+            "php, static or app",
+        ),
         (UpdateDomain, "web_path") => text(
             "Web path",
             domain.map(|d| d.web_path.clone()).unwrap_or_default(),
@@ -1135,11 +1193,41 @@ fn field_default(
             domain.map(|d| d.php.clone()).unwrap_or_default(),
             "configured PHP version",
         ),
-        (UpdateDomain, "php_settings_json") => text("PHP settings JSON", domain.map(|d| d.php_settings_json.clone()).unwrap_or_default(), "JSON object"),
-        (UpdateDomain, "php_extensions_json") => text("PHP extensions JSON", domain.map(|d| d.php_extensions_json.clone()).unwrap_or_default(), "JSON array"),
-        (UpdateDomain, "spa_fallback") => bool_field("SPA fallback", domain.is_some_and(|d| d.spa_fallback), "static index.html fallback"),
-        (UpdateDomain, "app_id") => text("App id", domain.and_then(|d| d.app_id).map(|id| id.to_string()).unwrap_or_default(), "empty keeps"),
-        (UpdateDomain, "target_port") => text("Target port", domain.and_then(|d| d.target_port).map(|p| p.to_string()).unwrap_or_default(), "empty keeps"),
+        (UpdateDomain, "php_settings_json") => text(
+            "PHP settings JSON",
+            domain
+                .map(|d| d.php_settings_json.clone())
+                .unwrap_or_default(),
+            "JSON object",
+        ),
+        (UpdateDomain, "php_extensions_json") => text(
+            "PHP extensions JSON",
+            domain
+                .map(|d| d.php_extensions_json.clone())
+                .unwrap_or_default(),
+            "JSON array",
+        ),
+        (UpdateDomain, "spa_fallback") => bool_field(
+            "SPA fallback",
+            domain.is_some_and(|d| d.spa_fallback),
+            "static index.html fallback",
+        ),
+        (UpdateDomain, "app_id") => text(
+            "App id",
+            domain
+                .and_then(|d| d.app_id)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            "empty keeps",
+        ),
+        (UpdateDomain, "target_port") => text(
+            "Target port",
+            domain
+                .and_then(|d| d.target_port)
+                .map(|p| p.to_string())
+                .unwrap_or_default(),
+            "empty keeps",
+        ),
         (AddKey, "user_id") => text("User", user_default, "username or numeric id"),
         (AddKey, "name") => text("Name", String::new(), "key label"),
         (AddKey, "public_key") => text("Public key", String::new(), "ssh-ed25519 AAAA..."),
@@ -1202,26 +1290,75 @@ fn field_default(
             "space toggles true/false",
         ),
         (AddApp | UpdateApp, "user_id") => text("User", user_default, "username or numeric id"),
-        (AddApp | UpdateApp, "app_id") => text("App id", context.app_id.map(|id| id.to_string()).unwrap_or_default(), "app id for update"),
-        (AddApp | UpdateApp, "name") => text("Name", context.app_name.clone().unwrap_or_default(), "slug [a-z0-9][a-z0-9_-]*"),
-        (AddApp | UpdateApp, "runtime") => text("Runtime", "python".to_string(), "python, node, lua, binary or custom"),
-        (AddApp | UpdateApp, "working_dir") => text("Working dir", ".".to_string(), "relative to home"),
-        (AddApp | UpdateApp, "command") => text("Command", String::new(), "executable + arguments (no shell)"),
-        (AddApp | UpdateApp, "env_json") => text("Env JSON", "{}".to_string(), "environment JSON object"),
+        (AddApp | UpdateApp, "app_id") => text(
+            "App id",
+            context.app_id.map(|id| id.to_string()).unwrap_or_default(),
+            "app id for update",
+        ),
+        (AddApp | UpdateApp, "name") => text(
+            "Name",
+            context.app_name.clone().unwrap_or_default(),
+            "slug [a-z0-9][a-z0-9_-]*",
+        ),
+        (AddApp | UpdateApp, "runtime") => text(
+            "Runtime",
+            "python".to_string(),
+            "python, node, lua, binary or custom",
+        ),
+        (AddApp | UpdateApp, "working_dir") => {
+            text("Working dir", ".".to_string(), "relative to home")
+        }
+        (AddApp | UpdateApp, "command") => text(
+            "Command",
+            String::new(),
+            "executable + arguments (no shell)",
+        ),
+        (AddApp | UpdateApp, "env_json") => {
+            text("Env JSON", "{}".to_string(), "environment JSON object")
+        }
         (AddApp | UpdateApp, "port") => text("Port", String::new(), "1024-65535 or empty"),
-        (AddApp | UpdateApp, "autostart") => bool_field("Autostart", true, "space toggles true/false"),
+        (AddApp | UpdateApp, "autostart") => {
+            bool_field("Autostart", true, "space toggles true/false")
+        }
         (AddApp | UpdateApp, "enabled") => bool_field("Enabled", true, "space toggles true/false"),
-        (DeleteApp, "user_id") | (AppAction, "user_id") => text("User", user_default, "username or numeric id"),
-        (DeleteApp, "app_id") | (AppAction, "app_id") => text("App id", context.app_id.map(|id| id.to_string()).unwrap_or_default(), "app id"),
+        (DeleteApp, "user_id") | (AppAction, "user_id") => {
+            text("User", user_default, "username or numeric id")
+        }
+        (DeleteApp, "app_id") | (AppAction, "app_id") => text(
+            "App id",
+            context.app_id.map(|id| id.to_string()).unwrap_or_default(),
+            "app id",
+        ),
         (AppAction, "action") => text("Action", "restart".to_string(), "start, stop or restart"),
-        (AddDomainRoute, "user_id") | (DeleteDomainRoute, "user_id") => text("User", user_default, "username or numeric id"),
-        (AddDomainRoute, "host") | (DeleteDomainRoute, "host") => text("Host", context.host.clone().unwrap_or_default(), "canonical hostname"),
-        (AddDomainRoute, "path_prefix") => text("Path prefix", "/api/".to_string(), "starts and ends with /"),
+        (AddDomainRoute, "user_id") | (DeleteDomainRoute, "user_id") => {
+            text("User", user_default, "username or numeric id")
+        }
+        (AddDomainRoute, "host") | (DeleteDomainRoute, "host") => text(
+            "Host",
+            context.host.clone().unwrap_or_default(),
+            "canonical hostname",
+        ),
+        (AddDomainRoute, "path_prefix") => {
+            text("Path prefix", "/api/".to_string(), "starts and ends with /")
+        }
         (AddDomainRoute, "target_kind") => text("Target kind", "app".to_string(), "app or static"),
         (AddDomainRoute, "app_id") => text("App id", String::new(), "app id or empty"),
-        (AddDomainRoute, "target_port") => text("Target port", String::new(), "1024-65535 or empty"),
-        (AddDomainRoute, "web_path") => text("Web path", String::new(), "static directory (required for static)"),
-        (DeleteDomainRoute, "route_id") => text("Route id", context.route_id.map(|id| id.to_string()).unwrap_or_default(), "domain route id"),
+        (AddDomainRoute, "target_port") => {
+            text("Target port", String::new(), "1024-65535 or empty")
+        }
+        (AddDomainRoute, "web_path") => text(
+            "Web path",
+            String::new(),
+            "static directory (required for static)",
+        ),
+        (DeleteDomainRoute, "route_id") => text(
+            "Route id",
+            context
+                .route_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            "domain route id",
+        ),
         // Any unexpected key still gets a usable text field; parity tests catch drift.
         _ => text(key, String::new(), ""),
     }
@@ -1627,7 +1764,10 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 php: optional_override_string(v("php"))?,
                 sftp_enabled: optional_override_bool(v("sftp_enabled"), "sftp_enabled")?,
                 webdav_enabled: optional_override_bool(v("webdav_enabled"), "webdav_enabled")?,
-                ssh_shell_enabled: optional_override_bool(v("ssh_shell_enabled"), "ssh_shell_enabled")?,
+                ssh_shell_enabled: optional_override_bool(
+                    v("ssh_shell_enabled"),
+                    "ssh_shell_enabled",
+                )?,
                 php_enabled: optional_override_bool(v("php_enabled"), "php_enabled")?,
                 php_mode: optional_override_string(v("php_mode"))?,
                 max_apps: optional_override_u32(v("max_apps"), "max_apps")?,
@@ -1685,8 +1825,10 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 max_ssh_keys: default_u32(v("max_ssh_keys"), "max_ssh_keys")?,
                 max_cron_jobs: default_u32(v("max_cron_jobs"), "max_cron_jobs")?,
                 sftp_enabled: optional_bool(v("sftp_enabled"), "sftp_enabled")?.unwrap_or(true),
-                webdav_enabled: optional_bool(v("webdav_enabled"), "webdav_enabled")?.unwrap_or(true),
-                ssh_shell_enabled: optional_bool(v("ssh_shell_enabled"), "ssh_shell_enabled")?.unwrap_or(false),
+                webdav_enabled: optional_bool(v("webdav_enabled"), "webdav_enabled")?
+                    .unwrap_or(true),
+                ssh_shell_enabled: optional_bool(v("ssh_shell_enabled"), "ssh_shell_enabled")?
+                    .unwrap_or(false),
                 php_enabled: optional_bool(v("php_enabled"), "php_enabled")?.unwrap_or(true),
                 php_mode,
                 max_apps: default_u32(v("max_apps"), "max_apps")?,

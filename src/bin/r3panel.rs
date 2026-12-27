@@ -10,6 +10,8 @@ use r3panel::modes::{
     create_directory, normalize_directory, normalize_file, octal, DirectoryMode, DATABASE_MODE,
 };
 use r3panel::{config, control, domains, hosting, packages, present, secrets, store};
+#[path = "r3panel/apps.rs"]
+mod app_admin;
 #[path = "r3panel/system.rs"]
 mod sys;
 #[path = "r3panel/tokens.rs"]
@@ -18,8 +20,6 @@ mod token;
 mod update;
 #[path = "r3panel/users.rs"]
 mod users;
-#[path = "r3panel/apps.rs"]
-mod app_admin;
 
 use serde_json::{json, Value};
 
@@ -903,7 +903,8 @@ fn parse_domain_options(
     start: usize,
 ) -> Result<control::DomainOptions, Box<dyn Error>> {
     let mut options = control::DomainOptions::default();
-    let mut settings: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut settings: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
     let mut extensions: Vec<String> = Vec::new();
     let mut settings_changed = false;
     let mut extensions_changed = false;
@@ -930,9 +931,7 @@ fn parse_domain_options(
             }
             "--php-ini" => {
                 let raw = value()?;
-                let (key, val) = raw
-                    .split_once('=')
-                    .ok_or("--php-ini needs KEY=VALUE")?;
+                let (key, val) = raw.split_once('=').ok_or("--php-ini needs KEY=VALUE")?;
                 settings.insert(key.trim().to_string(), val.trim().to_string());
                 settings_changed = true;
                 index += 2;

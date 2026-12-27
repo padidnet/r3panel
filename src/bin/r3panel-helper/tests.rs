@@ -91,7 +91,13 @@ fn starting_user_is_provisioned_and_marked_running() {
     fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
     fixture
         .store
-        .add_domain("shop.example.com", user.id, "public_html", "8.2", &"a".repeat(64))
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
         .unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();

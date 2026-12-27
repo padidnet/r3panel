@@ -35,7 +35,9 @@ impl fmt::Display for PackageError {
             ),
             Self::Limit(field) => write!(f, "package limit `{field}` is too large"),
             Self::Php(value) => write!(f, "invalid package PHP version `{value}`"),
-            Self::PhpMode(value) => write!(f, "package php_mode `{value}` must be shared or isolated"),
+            Self::PhpMode(value) => {
+                write!(f, "package php_mode `{value}` must be shared or isolated")
+            }
             Self::Feature(message) => write!(f, "invalid package feature combination: {message}"),
         }
     }
@@ -356,11 +358,8 @@ pub fn validate_fields(fields: &PackageFields) -> Result<PackageFields, PackageE
         ssh_shell_enabled: fields.ssh_shell_enabled,
         php_enabled: fields.php_enabled,
         php_mode,
-        max_apps: u32::try_from(validate_limit(
-            "max_apps",
-            u64::from(fields.max_apps),
-        )?)
-        .map_err(|_| PackageError::Limit("max_apps"))?,
+        max_apps: u32::try_from(validate_limit("max_apps", u64::from(fields.max_apps))?)
+            .map_err(|_| PackageError::Limit("max_apps"))?,
         cron_enabled: fields.cron_enabled,
         default_php: fields.default_php.trim().to_string(),
     })
@@ -416,8 +415,8 @@ pub fn validate_overrides(overrides: &mut UserOverrides) -> Result<(), PackageEr
         hosting::validate_php(php).map_err(|_| PackageError::Php(php.clone()))?;
     }
     if let Some(mode) = overrides.php_mode.clone() {
-        let normalized = crate::php::validate_mode(&mode)
-            .map_err(|_| PackageError::PhpMode(mode.clone()))?;
+        let normalized =
+            crate::php::validate_mode(&mode).map_err(|_| PackageError::PhpMode(mode.clone()))?;
         overrides.php_mode = Some(normalized);
     }
     if let Some(apps) = overrides.max_apps {
@@ -430,7 +429,6 @@ pub fn validate_overrides(overrides: &mut UserOverrides) -> Result<(), PackageEr
     }
     Ok(())
 }
-
 
 /// Validate an effective feature resolution (after package + overrides).
 pub fn validate_effective(effective: &EffectiveLimits) -> Result<(), PackageError> {

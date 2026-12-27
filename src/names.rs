@@ -175,7 +175,9 @@ pub fn app_env_file(run: &Path, username: &str, app: &str) -> PathBuf {
 
 /// Per-user app restart/apply stamp file.
 pub fn app_stamp(run: &Path, username: &str, app: &str) -> PathBuf {
-    run_dir(run, username).join("apps").join(format!("{app}.stamp"))
+    run_dir(run, username)
+        .join("apps")
+        .join(format!("{app}.stamp"))
 }
 
 /// Public file-access socket: `<run>/<username>/files.sock`.
@@ -307,10 +309,7 @@ mod tests {
         );
         assert_eq!(app_service("shop", "bot"), "r3panel-app-shop-bot.service");
         assert_eq!(netns_name("shop"), "r3panel-shop");
-        assert_eq!(
-            netns_path("shop"),
-            PathBuf::from("/run/netns/r3panel-shop")
-        );
+        assert_eq!(netns_path("shop"), PathBuf::from("/run/netns/r3panel-shop"));
     }
 
     #[test]
@@ -329,7 +328,18 @@ mod tests {
         for uid in [20_000, 30_000, 59_999, 60_000] {
             let subnet = veth_subnet(uid);
             assert!(subnet.network.starts_with("10.200."));
-            assert!(subnet.host_ip.ends_with(".1") || subnet.host_ip.rsplit('.').next().unwrap().parse::<u8>().unwrap() % 4 == 1);
+            assert!(
+                subnet.host_ip.ends_with(".1")
+                    || subnet
+                        .host_ip
+                        .rsplit('.')
+                        .next()
+                        .unwrap()
+                        .parse::<u8>()
+                        .unwrap()
+                        % 4
+                        == 1
+            );
         }
     }
 }

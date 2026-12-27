@@ -57,7 +57,11 @@ fn package_fields(
         max_databases: count("max_databases", existing.map_or(1, |p| p.max_databases))?,
         max_ssh_keys: count("max_ssh_keys", existing.map_or(0, |p| p.max_ssh_keys))?,
         max_cron_jobs: count("max_cron_jobs", existing.map_or(0, |p| p.max_cron_jobs))?,
-        sftp_enabled: package_bool(&body, "sftp_enabled", existing.map_or(true, |p| p.sftp_enabled))?,
+        sftp_enabled: package_bool(
+            &body,
+            "sftp_enabled",
+            existing.map_or(true, |p| p.sftp_enabled),
+        )?,
         webdav_enabled: package_bool(
             &body,
             "webdav_enabled",
@@ -68,14 +72,22 @@ fn package_fields(
             "ssh_shell_enabled",
             existing.map_or(false, |p| p.ssh_shell_enabled),
         )?,
-        php_enabled: package_bool(&body, "php_enabled", existing.map_or(true, |p| p.php_enabled))?,
+        php_enabled: package_bool(
+            &body,
+            "php_enabled",
+            existing.map_or(true, |p| p.php_enabled),
+        )?,
         php_mode: package_text(
             &body,
             "php_mode",
             existing.map_or("shared", |p| p.php_mode.as_str()),
         )?,
         max_apps: count("max_apps", existing.map_or(0, |p| p.max_apps))?,
-        cron_enabled: package_bool(&body, "cron_enabled", existing.map_or(true, |p| p.cron_enabled))?,
+        cron_enabled: package_bool(
+            &body,
+            "cron_enabled",
+            existing.map_or(true, |p| p.cron_enabled),
+        )?,
         default_php,
     })
 }
@@ -114,11 +126,11 @@ fn optional_override_bool(
     match body.get(key) {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(value) => Ok(Some(Some(
-            value
-                .as_bool()
-                .ok_or_else(|| ApiError::bad(format!("`{key}` must be a boolean")))?,
-        ))),
+        Some(value) => {
+            Ok(Some(Some(value.as_bool().ok_or_else(|| {
+                ApiError::bad(format!("`{key}` must be a boolean"))
+            })?)))
+        }
     }
 }
 

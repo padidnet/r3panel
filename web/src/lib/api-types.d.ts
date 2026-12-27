@@ -320,6 +320,23 @@ export interface paths {
         patch: operations["updatePackage"];
         trace?: never;
     };
+    "/v1/php/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Installed PHP versions and globally enabled extensions */
+        get: operations["phpVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/status": {
         parameters: {
             query?: never;
@@ -388,6 +405,88 @@ export interface paths {
         put?: never;
         /** Start, stop or delete a hosting user */
         post: operations["userAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        /** List user apps */
+        get: operations["listUserApps"];
+        put?: never;
+        /** Create a long-running app */
+        post: operations["createApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/apps/{app_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        /** Get a user app */
+        get: operations["getUserApp"];
+        put?: never;
+        post?: never;
+        /** Delete a user app */
+        delete: operations["deleteApp"];
+        options?: never;
+        head?: never;
+        /** Update a user app */
+        patch: operations["updateApp"];
+        trace?: never;
+    };
+    "/v1/users/{user_id}/apps/{app_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start, stop or restart a user app */
+        post: operations["appAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/apps/{app_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        /** Read the tail of a user app log */
+        get: operations["getUserAppLogs"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -615,8 +714,50 @@ export interface paths {
         delete: operations["deleteUserDomain"];
         options?: never;
         head?: never;
-        /** Update a domain's web path or PHP version */
+        /** Update a domain's target, web path, PHP settings or app mapping */
         patch: operations["updateUserDomain"];
+        trace?: never;
+    };
+    "/v1/users/{user_id}/domains/{host}/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        /** List sub-path routes on a user domain */
+        get: operations["listDomainRoutes"];
+        put?: never;
+        /** Add a sub-path route to a user domain */
+        post: operations["addDomainRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/domains/{host}/routes/{route_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+                route_id: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a sub-path route from a user domain */
+        delete: operations["deleteDomainRoute"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/users/{user_id}/domains/{host}/verify": {
@@ -762,6 +903,33 @@ export interface components {
             token: string;
             user_id: number;
         };
+        App: {
+            /** @default true */
+            autostart: boolean;
+            command: string;
+            created_at: number;
+            /** @default true */
+            enabled: boolean;
+            env_json: string;
+            id: number;
+            name: string;
+            port: number | null;
+            /** @enum {string} */
+            runtime: "python" | "node" | "lua" | "binary" | "custom";
+            updated_at: number;
+            user_id: number;
+            /** @default . */
+            working_dir: string;
+        };
+        AppAction: {
+            /** @enum {string} */
+            action: "start" | "stop" | "restart";
+        };
+        AppLogs: {
+            lines: string[];
+            path: string;
+            text: string;
+        };
         AuditEntry: {
             action: string;
             detail: string;
@@ -791,6 +959,20 @@ export interface components {
             name: string;
             scopes: ("files:read" | "files:write" | "account:read" | "account:write" | "admin:read" | "admin:write")[];
         };
+        CreateApp: {
+            /** @default true */
+            autostart: boolean;
+            command: string;
+            /** @default true */
+            enabled: boolean;
+            env_json?: string;
+            name: string;
+            port?: number | null;
+            /** @enum {string} */
+            runtime: "python" | "node" | "lua" | "binary" | "custom";
+            /** @default . */
+            working_dir: string;
+        };
         CreateCronJob: {
             command: string;
             enabled?: boolean;
@@ -806,18 +988,41 @@ export interface components {
             status?: "recorded" | "verified" | "failed";
         };
         CreateDomain: {
+            app_id?: number | null;
             host: string;
             /** @description Configured PHP version; defaults to the user default PHP. */
             php?: string;
+            php_extensions_json?: string;
+            php_settings_json?: string;
+            /** @default false */
+            spa_fallback: boolean;
+            /**
+             * @default php
+             * @enum {string}
+             */
+            target_kind: "php" | "static" | "app";
+            target_port?: number | null;
             /** @default public_html */
             web_path: string;
+        };
+        CreateDomainRoute: {
+            app_id?: number | null;
+            path_prefix: string;
+            /** @enum {string} */
+            target_kind: "app" | "static";
+            target_port?: number | null;
+            web_path?: string;
         };
         CreatePackage: {
             bandwidth_mb?: number;
             bandwidth_rate_kbps?: number;
             cpu_quota_percent?: number;
+            /** @default true */
+            cron_enabled: boolean;
             default_php: string;
             io_weight?: number;
+            /** @default 0 */
+            max_apps: number;
             max_cron_jobs?: number;
             max_databases?: number;
             max_domains?: number;
@@ -825,8 +1030,21 @@ export interface components {
             max_ssh_keys?: number;
             memory_limit_mb?: number;
             name: string;
+            /** @default true */
+            php_enabled: boolean;
+            /**
+             * @default shared
+             * @enum {string}
+             */
+            php_mode: "shared" | "isolated";
             quota_inodes?: number;
             quota_mb?: number;
+            /** @default true */
+            sftp_enabled: boolean;
+            /** @default false */
+            ssh_shell_enabled: boolean;
+            /** @default true */
+            webdav_enabled: boolean;
         };
         CreateUser: {
             /** @description Explicitly bypass the 12-character password minimum for this new user. */
@@ -889,18 +1107,41 @@ export interface components {
             version: number;
         };
         Domain: {
+            app_id?: number | null;
             checked_at?: number | null;
             failed_at?: number | null;
             host: string;
             /** @description Configured PHP version (see config php_versions). */
             php: string;
+            php_extensions_json: string;
+            php_settings_json: string;
+            /** @default false */
+            spa_fallback: boolean;
             /** @enum {string} */
             status: "pending" | "verified" | "failing";
+            /**
+             * @default php
+             * @enum {string}
+             */
+            target_kind: "php" | "static" | "app";
+            target_port?: number | null;
             txt_name: string;
             txt_value: string;
             user_id: number;
             verified_at?: number | null;
             verify_token: string;
+            web_path: string;
+        };
+        DomainPathRoute: {
+            app_id: number | null;
+            created_at: number;
+            domain_host: string;
+            id: number;
+            path_prefix: string;
+            /** @enum {string} */
+            target_kind: "app" | "static";
+            target_port: number | null;
+            updated_at: number;
             web_path: string;
         };
         Error: {
@@ -930,9 +1171,13 @@ export interface components {
             bandwidth_rate_kbps: number;
             cpu_quota_percent: number;
             created_at: number;
+            /** @default true */
+            cron_enabled: boolean;
             default_php: string;
             id: number;
             io_weight: number;
+            /** @default 0 */
+            max_apps: number;
             max_cron_jobs: number;
             max_databases: number;
             max_domains: number;
@@ -940,9 +1185,22 @@ export interface components {
             max_ssh_keys: number;
             memory_limit_mb: number;
             name: string;
+            /** @default true */
+            php_enabled: boolean;
+            /**
+             * @default shared
+             * @enum {string}
+             */
+            php_mode: "shared" | "isolated";
             quota_inodes: number;
             quota_mb: number;
+            /** @default true */
+            sftp_enabled: boolean;
+            /** @default false */
+            ssh_shell_enabled: boolean;
             updated_at: number;
+            /** @default true */
+            webdav_enabled: boolean;
         };
         PasswordChange: {
             current_password: string;
@@ -951,6 +1209,12 @@ export interface components {
         PasswordChanged: {
             ok: boolean;
             sessions_revoked: number;
+        };
+        PhpVersion: {
+            approved_extensions: string[];
+            global_extensions: string[];
+            modes: string[];
+            version: string;
         };
         RemovedId: {
             deleting?: boolean;
@@ -1051,6 +1315,20 @@ export interface components {
             };
             window_seconds: number;
         };
+        UpdateApp: {
+            /** @default true */
+            autostart: boolean;
+            command?: string;
+            /** @default true */
+            enabled: boolean;
+            env_json?: string;
+            name?: string;
+            port?: number | null;
+            /** @enum {string} */
+            runtime?: "python" | "node" | "lua" | "binary" | "custom";
+            /** @default . */
+            working_dir: string;
+        };
         UpdateCronJob: {
             command?: string;
             enabled?: boolean;
@@ -1058,12 +1336,30 @@ export interface components {
             schedule?: string;
             timeout_seconds?: number;
         };
+        UpdateDomain: {
+            app_id?: number | null;
+            php?: string;
+            php_extensions_json?: string;
+            php_settings_json?: string;
+            spa_fallback?: boolean;
+            /**
+             * @default php
+             * @enum {string}
+             */
+            target_kind: "php" | "static" | "app";
+            target_port?: number | null;
+            web_path?: string;
+        };
         UpdatePackage: {
             bandwidth_mb?: number;
             bandwidth_rate_kbps?: number;
             cpu_quota_percent?: number;
+            /** @default true */
+            cron_enabled: boolean;
             default_php?: string;
             io_weight?: number;
+            /** @default 0 */
+            max_apps: number;
             max_cron_jobs?: number;
             max_databases?: number;
             max_domains?: number;
@@ -1071,8 +1367,21 @@ export interface components {
             max_ssh_keys?: number;
             memory_limit_mb?: number;
             name?: string;
+            /** @default true */
+            php_enabled: boolean;
+            /**
+             * @default shared
+             * @enum {string}
+             */
+            php_mode: "shared" | "isolated";
             quota_inodes?: number;
             quota_mb?: number;
+            /** @default true */
+            sftp_enabled: boolean;
+            /** @default false */
+            ssh_shell_enabled: boolean;
+            /** @default true */
+            webdav_enabled: boolean;
         };
         UpdateUser: {
             disabled?: boolean;
@@ -1090,7 +1399,11 @@ export interface components {
             bandwidth_rate_kbps?: number | null;
             clear?: boolean;
             cpu_quota_percent?: number | null;
+            /** @default true */
+            cron_enabled: boolean | null;
             io_weight?: number | null;
+            /** @default 0 */
+            max_apps: number | null;
             max_cron_jobs?: number | null;
             max_databases?: number | null;
             max_domains?: number | null;
@@ -1098,8 +1411,21 @@ export interface components {
             max_ssh_keys?: number | null;
             memory_limit_mb?: number | null;
             php?: string | null;
+            /** @default true */
+            php_enabled: boolean | null;
+            /**
+             * @default shared
+             * @enum {string|null}
+             */
+            php_mode: "shared" | "isolated" | null;
             quota_inodes?: number | null;
             quota_mb?: number | null;
+            /** @default true */
+            sftp_enabled: boolean | null;
+            /** @default false */
+            ssh_shell_enabled: boolean | null;
+            /** @default true */
+            webdav_enabled: boolean | null;
         };
         User: {
             crontab: string;
@@ -1148,7 +1474,11 @@ export interface components {
                 bandwidth_mb: number;
                 bandwidth_rate_kbps: number;
                 cpu_quota_percent: number;
+                /** @default true */
+                cron_enabled: boolean;
                 io_weight: number;
+                /** @default 0 */
+                max_apps: number;
                 max_cron_jobs: number;
                 max_databases: number;
                 max_domains: number;
@@ -1156,14 +1486,31 @@ export interface components {
                 max_ssh_keys: number;
                 memory_limit_mb: number;
                 php: string;
+                /** @default true */
+                php_enabled: boolean;
+                /**
+                 * @default shared
+                 * @enum {string}
+                 */
+                php_mode: "shared" | "isolated";
                 quota_inodes: number;
                 quota_mb: number;
+                /** @default true */
+                sftp_enabled: boolean;
+                /** @default false */
+                ssh_shell_enabled: boolean;
+                /** @default true */
+                webdav_enabled: boolean;
             };
             overrides: {
                 bandwidth_mb?: number | null;
                 bandwidth_rate_kbps?: number | null;
                 cpu_quota_percent?: number | null;
+                /** @default true */
+                cron_enabled: boolean | null;
                 io_weight?: number | null;
+                /** @default 0 */
+                max_apps: number | null;
                 max_cron_jobs?: number | null;
                 max_databases?: number | null;
                 max_domains?: number | null;
@@ -1171,8 +1518,21 @@ export interface components {
                 max_ssh_keys?: number | null;
                 memory_limit_mb?: number | null;
                 php?: string | null;
+                /** @default true */
+                php_enabled: boolean | null;
+                /**
+                 * @default shared
+                 * @enum {string|null}
+                 */
+                php_mode: "shared" | "isolated" | null;
                 quota_inodes?: number | null;
                 quota_mb?: number | null;
+                /** @default true */
+                sftp_enabled: boolean | null;
+                /** @default false */
+                ssh_shell_enabled: boolean | null;
+                /** @default true */
+                webdav_enabled: boolean | null;
             };
             package: string | null;
             package_id: number | null;
@@ -1258,6 +1618,7 @@ export interface components {
         };
     };
     parameters: {
+        AppId: number;
         AuditLimit: number;
         BackupId: number;
         CronJobId: number;
@@ -1266,6 +1627,7 @@ export interface components {
         IdempotencyKey: string;
         KeyId: number;
         PackageId: number;
+        RouteId: number;
         TokenId: number;
         UserId: number;
     };
@@ -1826,6 +2188,29 @@ export interface operations {
             415: components["responses"]["UnsupportedMedia"];
         };
     };
+    phpVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhpVersion"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     status: {
         parameters: {
             query?: never;
@@ -1989,6 +2374,213 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    listUserApps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApp"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    getUserApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        removed: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    updateApp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateApp"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    appAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppAction"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["App"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    getUserAppLogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppLogs"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     getUserBandwidth: {
@@ -2535,10 +3127,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    php?: string;
-                    web_path?: string;
-                };
+                "application/json": components["schemas"]["UpdateDomain"];
             };
         };
         responses: {
@@ -2549,6 +3138,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Domain"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    listDomainRoutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DomainPathRoute"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    addDomainRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDomainRoute"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DomainPathRoute"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    deleteDomainRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+                route_id: components["parameters"]["RouteId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        removed: boolean;
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];

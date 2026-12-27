@@ -152,7 +152,6 @@ pub fn normalize_web_path(input: &str) -> Result<String, DomainError> {
     Ok(path.to_string())
 }
 
-
 /// Maximum domain sub-path route prefix length.
 pub const MAX_ROUTE_PREFIX: usize = 255;
 
@@ -167,7 +166,11 @@ pub fn normalize_route_prefix(input: &str) -> Result<String, DomainError> {
     {
         return Err(DomainError::WebPath);
     }
-    for component in prefix.trim_start_matches('/').trim_end_matches('/').split('/') {
+    for component in prefix
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .split('/')
+    {
         if component.is_empty()
             || component == "."
             || component == ".."
@@ -315,7 +318,17 @@ mod tests {
             normalize_route_prefix("/v1/bot_ws/").unwrap(),
             "/v1/bot_ws/"
         );
-        for bad in ["", "/", "api/", "/api", "/a//b/", "/../x/", "/a b/", "/a?b/", &"/a".repeat(200)] {
+        for bad in [
+            "",
+            "/",
+            "api/",
+            "/api",
+            "/a//b/",
+            "/../x/",
+            "/a b/",
+            "/a?b/",
+            &"/a".repeat(200),
+        ] {
             assert!(normalize_route_prefix(bad).is_err(), "{bad:?}");
         }
     }

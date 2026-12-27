@@ -1042,10 +1042,7 @@ fn domain_options(
         None | Some(Value::Null) => None,
         Some(value) => {
             let value = field_u64_value(value, "target_port")?;
-            Some(
-                u16::try_from(value)
-                    .map_err(|_| ApiError::bad("`target_port` is out of range"))?,
-            )
+            Some(u16::try_from(value).map_err(|_| ApiError::bad("`target_port` is out of range"))?)
         }
     };
     let spa_fallback = match body.get("spa_fallback") {

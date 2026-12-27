@@ -1,6 +1,15 @@
 {
   "components": {
     "parameters": {
+      "AppId": {
+        "in": "path",
+        "name": "app_id",
+        "required": true,
+        "schema": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "AuditLimit": {
         "in": "path",
         "name": "limit",
@@ -70,6 +79,15 @@
       "PackageId": {
         "in": "path",
         "name": "package_id",
+        "required": true,
+        "schema": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "RouteId": {
+        "in": "path",
+        "name": "route_id",
         "required": true,
         "schema": {
           "minimum": 1,
@@ -280,6 +298,116 @@
         ],
         "type": "object"
       },
+      "App": {
+        "properties": {
+          "autostart": {
+            "default": true,
+            "type": "boolean"
+          },
+          "command": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "env_json": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
+          },
+          "runtime": {
+            "enum": [
+              "python",
+              "node",
+              "lua",
+              "binary",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "working_dir": {
+            "default": ".",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "runtime",
+          "working_dir",
+          "command",
+          "env_json",
+          "port",
+          "autostart",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AppAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "start",
+              "stop",
+              "restart"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "AppLogs": {
+        "properties": {
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "lines",
+          "text"
+        ],
+        "type": "object"
+      },
       "AuditEntry": {
         "properties": {
           "action": {
@@ -410,6 +538,57 @@
         ],
         "type": "object"
       },
+      "CreateApp": {
+        "additionalProperties": false,
+        "properties": {
+          "autostart": {
+            "default": true,
+            "type": "boolean"
+          },
+          "command": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "env_json": {
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
+          },
+          "runtime": {
+            "enum": [
+              "python",
+              "node",
+              "lua",
+              "binary",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "working_dir": {
+            "default": ".",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "runtime",
+          "command"
+        ],
+        "type": "object"
+      },
       "CreateCronJob": {
         "additionalProperties": false,
         "properties": {
@@ -470,12 +649,42 @@
       "CreateDomain": {
         "additionalProperties": false,
         "properties": {
+          "app_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
           "host": {
             "type": "string"
           },
           "php": {
             "description": "Configured PHP version; defaults to the user default PHP.",
             "type": "string"
+          },
+          "php_extensions_json": {
+            "type": "string"
+          },
+          "php_settings_json": {
+            "type": "string"
+          },
+          "spa_fallback": {
+            "default": false,
+            "type": "boolean"
+          },
+          "target_kind": {
+            "default": "php",
+            "enum": [
+              "php",
+              "static",
+              "app"
+            ],
+            "type": "string"
+          },
+          "target_port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
           },
           "web_path": {
             "default": "public_html",
@@ -484,6 +693,41 @@
         },
         "required": [
           "host"
+        ],
+        "type": "object"
+      },
+      "CreateDomainRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "app_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "path_prefix": {
+            "pattern": "^/.*?/$",
+            "type": "string"
+          },
+          "target_kind": {
+            "enum": [
+              "app",
+              "static"
+            ],
+            "type": "string"
+          },
+          "target_port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
+          },
+          "web_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path_prefix",
+          "target_kind"
         ],
         "type": "object"
       },
@@ -504,11 +748,20 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cron_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
           "default_php": {
             "type": "string"
           },
           "io_weight": {
             "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_apps": {
+            "default": 0,
             "minimum": 0,
             "type": "integer"
           },
@@ -540,6 +793,18 @@
             "pattern": "^[a-z][a-z0-9_-]{1,31}$",
             "type": "string"
           },
+          "php_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "php_mode": {
+            "default": "shared",
+            "enum": [
+              "shared",
+              "isolated"
+            ],
+            "type": "string"
+          },
           "quota_inodes": {
             "minimum": 0,
             "type": "integer"
@@ -547,6 +812,18 @@
           "quota_mb": {
             "minimum": 0,
             "type": "integer"
+          },
+          "sftp_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "ssh_shell_enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "webdav_enabled": {
+            "default": true,
+            "type": "boolean"
           }
         },
         "required": [
@@ -784,6 +1061,11 @@
       },
       "Domain": {
         "properties": {
+          "app_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
           "checked_at": {
             "nullable": true,
             "type": "integer"
@@ -799,6 +1081,16 @@
             "description": "Configured PHP version (see config php_versions).",
             "type": "string"
           },
+          "php_extensions_json": {
+            "type": "string"
+          },
+          "php_settings_json": {
+            "type": "string"
+          },
+          "spa_fallback": {
+            "default": false,
+            "type": "boolean"
+          },
           "status": {
             "enum": [
               "pending",
@@ -806,6 +1098,21 @@
               "failing"
             ],
             "type": "string"
+          },
+          "target_kind": {
+            "default": "php",
+            "enum": [
+              "php",
+              "static",
+              "app"
+            ],
+            "type": "string"
+          },
+          "target_port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
           },
           "txt_name": {
             "type": "string"
@@ -829,13 +1136,66 @@
         },
         "required": [
           "host",
-          "user_id",
-          "web_path",
           "php",
+          "php_extensions_json",
+          "php_settings_json",
+          "spa_fallback",
           "status",
-          "verify_token",
+          "target_kind",
           "txt_name",
-          "txt_value"
+          "txt_value",
+          "user_id",
+          "verify_token",
+          "web_path"
+        ],
+        "type": "object"
+      },
+      "DomainPathRoute": {
+        "properties": {
+          "app_id": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "domain_host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "path_prefix": {
+            "type": "string"
+          },
+          "target_kind": {
+            "enum": [
+              "app",
+              "static"
+            ],
+            "type": "string"
+          },
+          "target_port": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          },
+          "web_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "domain_host",
+          "path_prefix",
+          "target_kind",
+          "app_id",
+          "target_port",
+          "web_path",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -947,6 +1307,10 @@
           "created_at": {
             "type": "integer"
           },
+          "cron_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
           "default_php": {
             "type": "string"
           },
@@ -955,6 +1319,11 @@
           },
           "io_weight": {
             "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_apps": {
+            "default": 0,
             "minimum": 0,
             "type": "integer"
           },
@@ -985,6 +1354,18 @@
           "name": {
             "type": "string"
           },
+          "php_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "php_mode": {
+            "default": "shared",
+            "enum": [
+              "shared",
+              "isolated"
+            ],
+            "type": "string"
+          },
           "quota_inodes": {
             "minimum": 0,
             "type": "integer"
@@ -993,28 +1374,47 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sftp_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "ssh_shell_enabled": {
+            "default": false,
+            "type": "boolean"
+          },
           "updated_at": {
             "type": "integer"
+          },
+          "webdav_enabled": {
+            "default": true,
+            "type": "boolean"
           }
         },
         "required": [
-          "id",
-          "name",
-          "quota_mb",
-          "quota_inodes",
           "bandwidth_mb",
-          "max_domains",
-          "max_databases",
-          "max_ssh_keys",
-          "max_cron_jobs",
-          "default_php",
-          "created_at",
-          "updated_at",
+          "bandwidth_rate_kbps",
           "cpu_quota_percent",
-          "memory_limit_mb",
+          "created_at",
+          "cron_enabled",
+          "default_php",
+          "id",
           "io_weight",
+          "max_apps",
+          "max_cron_jobs",
+          "max_databases",
+          "max_domains",
           "max_processes",
-          "bandwidth_rate_kbps"
+          "max_ssh_keys",
+          "memory_limit_mb",
+          "name",
+          "php_enabled",
+          "php_mode",
+          "quota_inodes",
+          "quota_mb",
+          "sftp_enabled",
+          "ssh_shell_enabled",
+          "updated_at",
+          "webdav_enabled"
         ],
         "type": "object"
       },
@@ -1046,6 +1446,38 @@
         "required": [
           "ok",
           "sessions_revoked"
+        ],
+        "type": "object"
+      },
+      "PhpVersion": {
+        "properties": {
+          "approved_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "global_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "global_extensions",
+          "approved_extensions",
+          "modes"
         ],
         "type": "object"
       },
@@ -1450,6 +1882,52 @@
         ],
         "type": "object"
       },
+      "UpdateApp": {
+        "additionalProperties": false,
+        "properties": {
+          "autostart": {
+            "default": true,
+            "type": "boolean"
+          },
+          "command": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "env_json": {
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
+          },
+          "runtime": {
+            "enum": [
+              "python",
+              "node",
+              "lua",
+              "binary",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "working_dir": {
+            "default": ".",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateCronJob": {
         "additionalProperties": false,
         "properties": {
@@ -1473,6 +1951,47 @@
         },
         "type": "object"
       },
+      "UpdateDomain": {
+        "additionalProperties": false,
+        "properties": {
+          "app_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "php": {
+            "type": "string"
+          },
+          "php_extensions_json": {
+            "type": "string"
+          },
+          "php_settings_json": {
+            "type": "string"
+          },
+          "spa_fallback": {
+            "type": "boolean"
+          },
+          "target_kind": {
+            "default": "php",
+            "enum": [
+              "php",
+              "static",
+              "app"
+            ],
+            "type": "string"
+          },
+          "target_port": {
+            "maximum": 65535,
+            "minimum": 1024,
+            "nullable": true,
+            "type": "integer"
+          },
+          "web_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdatePackage": {
         "additionalProperties": false,
         "properties": {
@@ -1490,11 +2009,20 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cron_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
           "default_php": {
             "type": "string"
           },
           "io_weight": {
             "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_apps": {
+            "default": 0,
             "minimum": 0,
             "type": "integer"
           },
@@ -1526,6 +2054,18 @@
             "pattern": "^[a-z][a-z0-9_-]{1,31}$",
             "type": "string"
           },
+          "php_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "php_mode": {
+            "default": "shared",
+            "enum": [
+              "shared",
+              "isolated"
+            ],
+            "type": "string"
+          },
           "quota_inodes": {
             "minimum": 0,
             "type": "integer"
@@ -1533,6 +2073,18 @@
           "quota_mb": {
             "minimum": 0,
             "type": "integer"
+          },
+          "sftp_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "ssh_shell_enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "webdav_enabled": {
+            "default": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1597,8 +2149,19 @@
             "nullable": true,
             "type": "integer"
           },
+          "cron_enabled": {
+            "default": true,
+            "nullable": true,
+            "type": "boolean"
+          },
           "io_weight": {
             "maximum": 10000,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "max_apps": {
+            "default": 0,
             "minimum": 0,
             "nullable": true,
             "type": "integer"
@@ -1637,6 +2200,20 @@
             "nullable": true,
             "type": "string"
           },
+          "php_enabled": {
+            "default": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "php_mode": {
+            "default": "shared",
+            "enum": [
+              "shared",
+              "isolated"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
           "quota_inodes": {
             "minimum": 0,
             "nullable": true,
@@ -1646,6 +2223,21 @@
             "minimum": 0,
             "nullable": true,
             "type": "integer"
+          },
+          "sftp_enabled": {
+            "default": true,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "ssh_shell_enabled": {
+            "default": false,
+            "nullable": true,
+            "type": "boolean"
+          },
+          "webdav_enabled": {
+            "default": true,
+            "nullable": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -1833,8 +2425,17 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "cron_enabled": {
+                "default": true,
+                "type": "boolean"
+              },
               "io_weight": {
                 "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_apps": {
+                "default": 0,
                 "minimum": 0,
                 "type": "integer"
               },
@@ -1865,6 +2466,18 @@
               "php": {
                 "type": "string"
               },
+              "php_enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "php_mode": {
+                "default": "shared",
+                "enum": [
+                  "shared",
+                  "isolated"
+                ],
+                "type": "string"
+              },
               "quota_inodes": {
                 "minimum": 0,
                 "type": "integer"
@@ -1872,22 +2485,41 @@
               "quota_mb": {
                 "minimum": 0,
                 "type": "integer"
+              },
+              "sftp_enabled": {
+                "default": true,
+                "type": "boolean"
+              },
+              "ssh_shell_enabled": {
+                "default": false,
+                "type": "boolean"
+              },
+              "webdav_enabled": {
+                "default": true,
+                "type": "boolean"
               }
             },
             "required": [
-              "quota_mb",
-              "quota_inodes",
               "bandwidth_mb",
-              "max_domains",
-              "max_databases",
-              "max_ssh_keys",
-              "max_cron_jobs",
-              "php",
+              "bandwidth_rate_kbps",
               "cpu_quota_percent",
-              "memory_limit_mb",
+              "cron_enabled",
               "io_weight",
+              "max_apps",
+              "max_cron_jobs",
+              "max_databases",
+              "max_domains",
               "max_processes",
-              "bandwidth_rate_kbps"
+              "max_ssh_keys",
+              "memory_limit_mb",
+              "php",
+              "php_enabled",
+              "php_mode",
+              "quota_inodes",
+              "quota_mb",
+              "sftp_enabled",
+              "ssh_shell_enabled",
+              "webdav_enabled"
             ],
             "type": "object"
           },
@@ -1910,8 +2542,19 @@
                 "nullable": true,
                 "type": "integer"
               },
+              "cron_enabled": {
+                "default": true,
+                "nullable": true,
+                "type": "boolean"
+              },
               "io_weight": {
                 "maximum": 10000,
+                "minimum": 0,
+                "nullable": true,
+                "type": "integer"
+              },
+              "max_apps": {
+                "default": 0,
                 "minimum": 0,
                 "nullable": true,
                 "type": "integer"
@@ -1950,6 +2593,20 @@
                 "nullable": true,
                 "type": "string"
               },
+              "php_enabled": {
+                "default": true,
+                "nullable": true,
+                "type": "boolean"
+              },
+              "php_mode": {
+                "default": "shared",
+                "enum": [
+                  "shared",
+                  "isolated"
+                ],
+                "nullable": true,
+                "type": "string"
+              },
               "quota_inodes": {
                 "minimum": 0,
                 "nullable": true,
@@ -1959,6 +2616,21 @@
                 "minimum": 0,
                 "nullable": true,
                 "type": "integer"
+              },
+              "sftp_enabled": {
+                "default": true,
+                "nullable": true,
+                "type": "boolean"
+              },
+              "ssh_shell_enabled": {
+                "default": false,
+                "nullable": true,
+                "type": "boolean"
+              },
+              "webdav_enabled": {
+                "default": true,
+                "nullable": true,
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -2889,6 +3561,37 @@
         "summary": "Update a hosting package (root)"
       }
     },
+    "/v1/php/versions": {
+      "get": {
+        "operationId": "phpVersions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PhpVersion"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [],
+        "summary": "Installed PHP versions and globally enabled extensions"
+      }
+    },
     "/v1/status": {
       "get": {
         "operationId": "status",
@@ -3167,6 +3870,359 @@
         ],
         "summary": "Start, stop or delete a hosting user"
       }
+    },
+    "/v1/users/{user_id}/apps": {
+      "get": {
+        "operationId": "listUserApps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/App"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List user apps"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
+      "post": {
+        "operationId": "createApp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Create a long-running app"
+      }
+    },
+    "/v1/users/{user_id}/apps/{app_id}": {
+      "delete": {
+        "operationId": "deleteApp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Delete a user app"
+      },
+      "get": {
+        "operationId": "getUserApp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get a user app"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/AppId"
+        }
+      ],
+      "patch": {
+        "operationId": "updateApp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Update a user app"
+      }
+    },
+    "/v1/users/{user_id}/apps/{app_id}/actions": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/AppId"
+        }
+      ],
+      "post": {
+        "operationId": "appAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/App"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Start, stop or restart a user app"
+      }
+    },
+    "/v1/users/{user_id}/apps/{app_id}/logs": {
+      "get": {
+        "operationId": "getUserAppLogs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppLogs"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read the tail of a user app log"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/AppId"
+        }
+      ]
     },
     "/v1/users/{user_id}/bandwidth": {
       "get": {
@@ -4097,16 +5153,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "php": {
-                    "type": "string"
-                  },
-                  "web_path": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
+                "$ref": "#/components/schemas/UpdateDomain"
               }
             }
           },
@@ -4151,8 +5198,175 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Update a domain's web path or PHP version"
+        "summary": "Update a domain's target, web path, PHP settings or app mapping"
       }
+    },
+    "/v1/users/{user_id}/domains/{host}/routes": {
+      "get": {
+        "operationId": "listDomainRoutes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DomainPathRoute"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List sub-path routes on a user domain"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        }
+      ],
+      "post": {
+        "operationId": "addDomainRoute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDomainRoute"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainPathRoute"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Add a sub-path route to a user domain"
+      }
+    },
+    "/v1/users/{user_id}/domains/{host}/routes/{route_id}": {
+      "delete": {
+        "operationId": "deleteDomainRoute",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "removed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Remove a sub-path route from a user domain"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        },
+        {
+          "$ref": "#/components/parameters/RouteId"
+        }
+      ]
     },
     "/v1/users/{user_id}/domains/{host}/verify": {
       "parameters": [
@@ -4626,5 +5840,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 19
+  "x-r3panel-schema-version": 20
 }

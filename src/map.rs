@@ -205,7 +205,8 @@ pub fn render_checked(
             Ok(normalized) if normalized == row.host => {}
             _ => return Err(MapError::Host(row.host.clone())),
         }
-        hosting::validate_username(&row.username).map_err(|_| MapError::Username(row.username.clone()))?;
+        hosting::validate_username(&row.username)
+            .map_err(|_| MapError::Username(row.username.clone()))?;
         match domains::normalize_web_path(&row.web_path) {
             Ok(normalized) if normalized == row.web_path => {}
             _ => return Err(MapError::WebPath(row.web_path.clone())),
@@ -363,7 +364,12 @@ mod tests {
     #[test]
     fn checked_render_rejects_tampered_rows() {
         let config = config(Path::new("/srv"));
-        for host in ["Shop.Example.com", "/etc/passwd", "a b.example", "../x.example"] {
+        for host in [
+            "Shop.Example.com",
+            "/etc/passwd",
+            "a b.example",
+            "../x.example",
+        ] {
             let row = php_row(host, "shop", "8.2", "public_html", 0);
             assert!(render_checked(&[row], &[], &config).is_err(), "{host}");
         }

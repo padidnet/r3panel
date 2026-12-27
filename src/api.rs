@@ -788,15 +788,15 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
     use routes::Handler::*;
     use tokens::Scope::*;
     match handler {
-        Health | Openapi | Branding | Login | MetricsPrometheus | PhpVersions => RouteAccess::Public,
+        Health | Openapi | Branding | Login | MetricsPrometheus | PhpVersions => {
+            RouteAccess::Public
+        }
         Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
             RouteAccess::SessionOnly
         }
         Me | GetUser | GetUserLimits | GetUserBandwidth | ListUserKeys | ListUserDatabases
-        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain
-        | ListUserApps | GetUserApp | GetUserAppLogs | ListUserDomainRoutes => {
-            RouteAccess::Scope(AccountRead)
-        }
+        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain | ListUserApps
+        | GetUserApp | GetUserAppLogs | ListUserDomainRoutes => RouteAccess::Scope(AccountRead),
         UserAction
         | AddUserKey
         | RemoveUserKey
@@ -1051,9 +1051,11 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::App(error) => ApiError::bad(error.to_string()),
         control::ControlError::Php(error) => ApiError::bad(error.to_string()),
         control::ControlError::Feature(message) => ApiError::new(403, "forbidden", message),
-        control::ControlError::AppInUse(_) => {
-            ApiError::new(409, "conflict", "app is still referenced by a domain or route")
-        }
+        control::ControlError::AppInUse(_) => ApiError::new(
+            409,
+            "conflict",
+            "app is still referenced by a domain or route",
+        ),
         control::ControlError::MissingApp(_) | control::ControlError::MissingRoute(_) => {
             ApiError::not_found()
         }
@@ -1090,9 +1092,11 @@ fn map_store(error: store::StoreError) -> ApiError {
         store::StoreError::DuplicateAppName(_) => {
             ApiError::new(409, "conflict", "app name already exists")
         }
-        store::StoreError::DuplicateDomainRoute(_) => {
-            ApiError::new(409, "conflict", "route prefix already exists on this domain")
-        }
+        store::StoreError::DuplicateDomainRoute(_) => ApiError::new(
+            409,
+            "conflict",
+            "route prefix already exists on this domain",
+        ),
         store::StoreError::MissingApp(_) => ApiError::not_found(),
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")

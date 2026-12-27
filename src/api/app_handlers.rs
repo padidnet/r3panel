@@ -67,10 +67,7 @@ fn app_fields_from_object(
         Some(Value::Null) => None,
         Some(value) => {
             let value = field_u64_value(value, "port")?;
-            Some(
-                u16::try_from(value)
-                    .map_err(|_| ApiError::bad("`port` is out of range"))?,
-            )
+            Some(u16::try_from(value).map_err(|_| ApiError::bad("`port` is out of range"))?)
         }
     };
     let autostart = match body.get("autostart") {
@@ -200,9 +197,7 @@ impl App {
             ],
         )?;
         if body.is_empty() {
-            return Err(ApiError::bad(
-                "provide at least one app field to update",
-            ));
+            return Err(ApiError::bad("provide at least one app field to update"));
         }
         let existing = self
             .store
@@ -294,10 +289,7 @@ impl App {
             .ok_or_else(ApiError::not_found)?;
         let (path, lines) =
             control::app_log_lines(&self.config, &user, &app, 200).map_err(map_control)?;
-        Ok(super::Response::json(
-            200,
-            present::app_logs(&path, &lines),
-        ))
+        Ok(super::Response::json(200, present::app_logs(&path, &lines)))
     }
 
     pub(super) fn list_user_domain_routes(
@@ -315,10 +307,7 @@ impl App {
             .map_err(super::map_store)?;
         Ok(super::Response::json(
             200,
-            json!(routes
-                .iter()
-                .map(present::domain_route)
-                .collect::<Vec<_>>()),
+            json!(routes.iter().map(present::domain_route).collect::<Vec<_>>()),
         ))
     }
 
@@ -335,7 +324,13 @@ impl App {
         let body = object(request)?;
         only(
             &body,
-            &["path_prefix", "target_kind", "app_id", "target_port", "web_path"],
+            &[
+                "path_prefix",
+                "target_kind",
+                "app_id",
+                "target_port",
+                "web_path",
+            ],
         )?;
         let path_prefix = field_str(&body, "path_prefix")?.to_string();
         let target_kind = field_str(&body, "target_kind")?.to_string();
@@ -343,10 +338,7 @@ impl App {
             None | Some(Value::Null) => None,
             Some(value) => {
                 let value = field_u64_value(value, "app_id")?;
-                Some(
-                    i64::try_from(value)
-                        .map_err(|_| ApiError::bad("`app_id` is too large"))?,
-                )
+                Some(i64::try_from(value).map_err(|_| ApiError::bad("`app_id` is too large"))?)
             }
         };
         let target_port = optional_u16(&body, "target_port")?.flatten();

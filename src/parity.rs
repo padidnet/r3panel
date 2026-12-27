@@ -827,9 +827,7 @@ fn fill_valid_form(form: &mut FormState) {
             "action" => "restart",
             "path_prefix" => "/api/",
             "app_id" => match form.kind {
-                ActionKind::UpdateApp
-                | ActionKind::DeleteApp
-                | ActionKind::AppAction => "1",
+                ActionKind::UpdateApp | ActionKind::DeleteApp | ActionKind::AppAction => "1",
                 _ => continue,
             },
             "route_id" => match form.kind {

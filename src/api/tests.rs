@@ -3505,7 +3505,8 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "io_weight" => json!(200),
                     "max_processes" => json!(32),
                     "bandwidth_rate_kbps" => json!(128),
-                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs" | "max_apps" => json!(2),
+                    "max_domains" | "max_databases" | "max_ssh_keys" | "max_cron_jobs"
+                    | "max_apps" => json!(2),
                     "php" => json!("8.3"),
                     "sftp_enabled" | "webdav_enabled" | "php_enabled" | "cron_enabled" => {
                         json!(true)

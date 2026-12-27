@@ -87,8 +87,7 @@ fn fields_from_args(
                 index += 2;
             }
             "--working-dir" => {
-                fields.working_dir =
-                    required(args, index + 1, "--working-dir value")?.to_string();
+                fields.working_dir = required(args, index + 1, "--working-dir value")?.to_string();
                 index += 2;
             }
             "--command" => {
@@ -120,11 +119,7 @@ fn fields_from_args(
     Ok((fields.name.clone(), fields))
 }
 
-fn required<'a>(
-    args: &'a [String],
-    index: usize,
-    name: &str,
-) -> Result<&'a str, Box<dyn Error>> {
+fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, Box<dyn Error>> {
     args.get(index)
         .map(String::as_str)
         .ok_or_else(|| format!("{name} is required").into())
@@ -139,7 +134,9 @@ fn print_json(value: serde_json::Value) {
 
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
-        println!("usage: app add|update|delete|list|start|stop|restart|logs <username> ... [--json]");
+        println!(
+            "usage: app add|update|delete|list|start|stop|restart|logs <username> ... [--json]"
+        );
         return Ok(());
     }
     let config = config::Config::load(config_path)?;
@@ -152,7 +149,10 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let user_id = resolve_user(&store, required(args, 1, "username")?)?;
             let apps = store.user_apps(user_id)?;
             if json {
-                print_json(serde_json::json!(apps.iter().map(present::app).collect::<Vec<_>>()));
+                print_json(serde_json::json!(apps
+                    .iter()
+                    .map(present::app)
+                    .collect::<Vec<_>>()));
             } else {
                 for app in apps {
                     println!(
@@ -161,7 +161,9 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                         app.name,
                         app.user_id,
                         app.runtime,
-                        app.port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string()),
+                        app.port
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
                         app.enabled,
                         app.autostart
                     );
@@ -192,7 +194,9 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                     app.id,
                     app.name,
                     app.runtime,
-                    app.port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string())
+                    app.port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".to_string())
                 );
             }
             Ok(())

@@ -29,8 +29,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    apps, auth, config, control, cron, databases, domains, hosting, keys, map, names,
-    os_password, packages, php, plan, queue, quota, secrets, store, txt, update_job,
+    apps, auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
+    packages, php, plan, queue, quota, secrets, store, txt, update_job,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1760,8 +1760,8 @@ fn ensure_user_root_mode(config: &config::Config, runner: &mut Runner) -> Result
         return Ok(());
     }
     let root = &config.user_root;
-    let meta = fs::symlink_metadata(root)
-        .map_err(|error| format!("{}: {error}", root.display()))?;
+    let meta =
+        fs::symlink_metadata(root).map_err(|error| format!("{}: {error}", root.display()))?;
     if !meta.file_type().is_dir() {
         return Err(format!("{} is not a directory", root.display()));
     }
@@ -1939,8 +1939,7 @@ fn write_atomic_file(path: &Path, content: &str, mode: u32) -> Result<bool, Stri
         .parent()
         .ok_or_else(|| format!("{} has no parent", path.display()))?;
     if !parent.is_dir() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("{}: {error}", parent.display()))?;
     }
@@ -2099,21 +2098,28 @@ fn sync_php(
             let path = plan::pool_path(config, php_version, &user.username);
             if path.exists() {
                 trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
-                fs::remove_file(&path)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
                 shared_changed.push(php_version.clone());
             }
         }
         for php_version in &config.php_versions {
             let wanted = used_versions.contains(php_version);
-            any_unit_changed |=
-                sync_isolated_php_unit(config, runner, user, php_version, limits, &user_domains, wanted)?;
+            any_unit_changed |= sync_isolated_php_unit(
+                config,
+                runner,
+                user,
+                php_version,
+                limits,
+                &user_domains,
+                wanted,
+            )?;
         }
     } else {
         for php_version in &config.php_versions {
-            let unit_path = config
-                .systemd_unit_dir
-                .join(format!("{}.service", names::isolated_php_service(&user.username, php_version)));
+            let unit_path = config.systemd_unit_dir.join(format!(
+                "{}.service",
+                names::isolated_php_service(&user.username, php_version)
+            ));
             if unit_path.exists() {
                 runner.exec_ok(
                     "systemctl",
@@ -2140,8 +2146,7 @@ fn sync_php(
                 }
             } else if path.exists() {
                 trusted_directory(path.parent().ok_or("pool path has no parent")?, !cfg!(test))?;
-                fs::remove_file(&path)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
                 shared_changed.push(php_version.clone());
             }
         }
@@ -2196,10 +2201,7 @@ fn remove_isolated_php(
         } else if runner.is_mock() {
             // Keep the mocked convergence explicit about isolated units even
             // before the first unit file is written.
-            runner.exec_ok(
-                "systemctl",
-                &["disable".into(), "--now".into(), unit],
-            );
+            runner.exec_ok("systemctl", &["disable".into(), "--now".into(), unit]);
         }
         if remove_config {
             let config_dir = root.join(format!("{}-{php}", user.username));
@@ -2223,7 +2225,9 @@ fn sync_apps(
     limits: &packages::EffectiveLimits,
     active: bool,
 ) -> Result<(), String> {
-    let mut apps_list = store.user_apps(user.id).map_err(|error| error.to_string())?;
+    let mut apps_list = store
+        .user_apps(user.id)
+        .map_err(|error| error.to_string())?;
     apps_list.sort_by_key(|app| app.id);
     let mut desired_ids = std::collections::BTreeSet::new();
     let mut unit_changed = false;
@@ -2267,7 +2271,8 @@ fn sync_apps(
                     .map_err(|error| format!("{}: {error}", parent.display()))?;
             }
             if !log_path.exists() {
-                fs::write(&log_path, b"").map_err(|error| format!("{}: {error}", log_path.display()))?;
+                fs::write(&log_path, b"")
+                    .map_err(|error| format!("{}: {error}", log_path.display()))?;
                 fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600))
                     .map_err(|error| format!("{}: {error}", log_path.display()))?;
             }
@@ -2306,7 +2311,8 @@ fn sync_apps(
         }
         let unit = names::app_service(&user.username, &app.name);
         let unit_path = config.systemd_unit_dir.join(format!("{unit}.service"));
-        let feature_off = !active || limits.max_apps == 0 || app.enabled == false || app.autostart == false;
+        let feature_off =
+            !active || limits.max_apps == 0 || app.enabled == false || app.autostart == false;
         if unit_path.exists() || runner.is_mock() {
             if feature_off && runner.is_mock() && !unit_path.exists() {
                 // Do not emit disable calls for apps that were never created in
@@ -2650,7 +2656,12 @@ fn sync_map(
                     rate: rate_bytes,
                 }
             }
-            other => return Err(format!("domain {} has unknown target_kind {other}", domain.host)),
+            other => {
+                return Err(format!(
+                    "domain {} has unknown target_kind {other}",
+                    domain.host
+                ))
+            }
         };
         rows.push(row);
     }
@@ -2686,7 +2697,8 @@ fn sync_map(
         };
         adminer.push((owner.username.clone(), version));
     }
-    let content = map::render_checked(&rows, &adminer, config).map_err(|error| error.to_string())?;
+    let content =
+        map::render_checked(&rows, &adminer, config).map_err(|error| error.to_string())?;
     let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
     if current == content {
         return Ok(false);
@@ -2739,9 +2751,7 @@ fn sync_slices(
                 (uid, content, effective.clone()),
             );
         }
-        if effective.webdav_enabled
-            && !matches!(user.state.as_str(), "deleted" | "deleting")
-        {
+        if effective.webdav_enabled && !matches!(user.state.as_str(), "deleted" | "deleting") {
             let content = plan::unit_slice_dropin(uid);
             for unit in [
                 names::dufs_service(&user.username),

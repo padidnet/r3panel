@@ -330,7 +330,13 @@ fn execute(
             options,
         } => {
             let domain = ctrl(control::create_domain_with_options(
-                store, config, *user_id, host, options, None, now(),
+                store,
+                config,
+                *user_id,
+                host,
+                options,
+                None,
+                now(),
             ))?;
             Ok(format!(
                 "domain {} added for {username} (kind {} status {})",
@@ -344,7 +350,13 @@ fn execute(
             options,
         } => {
             let domain = ctrl(control::update_domain_with_options(
-                store, config, *user_id, host, options, None, now(),
+                store,
+                config,
+                *user_id,
+                host,
+                options,
+                None,
+                now(),
             ))?;
             Ok(format!(
                 "domain {} updated for {username} (kind {} web_path {} php {})",
@@ -610,7 +622,14 @@ fn execute(
             username,
             fields,
         } => {
-            let app = ctrl(control::add_app(store, config, *user_id, fields, None, now()))?;
+            let app = ctrl(control::add_app(
+                store,
+                config,
+                *user_id,
+                fields,
+                None,
+                now(),
+            ))?;
             Ok(format!("app {} added for {username}", app.name))
         }
         Effect::UpdateApp {
@@ -620,7 +639,13 @@ fn execute(
             fields,
         } => {
             let app = ctrl(control::update_app(
-                store, config, *user_id, *app_id, fields, None, now(),
+                store,
+                config,
+                *user_id,
+                *app_id,
+                fields,
+                None,
+                now(),
             ))?;
             Ok(format!("app {} updated for {username}", app.name))
         }
@@ -631,7 +656,12 @@ fn execute(
             name,
         } => {
             ctrl(control::delete_app(
-                store, config, *user_id, *app_id, None, now(),
+                store,
+                config,
+                *user_id,
+                *app_id,
+                None,
+                now(),
             ))?;
             Ok(format!("app {name} deleted for {username}"))
         }
@@ -643,7 +673,13 @@ fn execute(
             action,
         } => {
             ctrl(control::app_action(
-                store, config, *user_id, *app_id, action, None, now(),
+                store,
+                config,
+                *user_id,
+                *app_id,
+                action,
+                None,
+                now(),
             ))?;
             Ok(format!("app {name} {action} queued for {username}"))
         }
@@ -654,7 +690,13 @@ fn execute(
             options,
         } => {
             let route = ctrl(control::add_domain_route(
-                store, config, *user_id, host, options, None, now(),
+                store,
+                config,
+                *user_id,
+                host,
+                options,
+                None,
+                now(),
             ))?;
             Ok(format!(
                 "route {} mounted on {host} for {username}",
@@ -668,7 +710,13 @@ fn execute(
             route_id,
         } => {
             ctrl(control::delete_domain_route(
-                store, config, *user_id, host, *route_id, None, now(),
+                store,
+                config,
+                *user_id,
+                host,
+                *route_id,
+                None,
+                now(),
             ))?;
             Ok(format!("route {route_id} removed from {host} ({username})"))
         }

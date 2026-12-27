@@ -60,9 +60,9 @@ pub fn validate_name(value: &str) -> Result<String, AppError> {
     let bytes = name.as_bytes();
     if !(1..=32).contains(&name.len())
         || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+        || !bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
     {
         return Err(AppError::Name);
     }
@@ -175,7 +175,9 @@ pub fn tokenize_command(command: &str) -> Result<Vec<String>, AppError> {
         }
     }
     if escaped || quote.is_some() {
-        return Err(AppError::Command("unterminated quote or escape".to_string()));
+        return Err(AppError::Command(
+            "unterminated quote or escape".to_string(),
+        ));
     }
     if started {
         tokens.push(current);
@@ -186,7 +188,10 @@ pub fn tokenize_command(command: &str) -> Result<Vec<String>, AppError> {
     if tokens.len() > 128 {
         return Err(AppError::Command("too many arguments".to_string()));
     }
-    if tokens.iter().any(|token| token.len() > 4096 || token.contains('\0')) {
+    if tokens
+        .iter()
+        .any(|token| token.len() > 4096 || token.contains('\0'))
+    {
         return Err(AppError::Command("argument is too long".to_string()));
     }
     Ok(tokens)
@@ -259,9 +264,10 @@ pub fn resolve_executable(
                 "use an absolute executable path or a bare system binary name".to_string(),
             ));
         }
-        if !token.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-')
-        }) {
+        if !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-'))
+        {
             return Err(AppError::Command("executable name is invalid".to_string()));
         }
         Ok(format!("/usr/bin/{token}"))
@@ -379,7 +385,12 @@ mod tests {
 
     #[test]
     fn commands_are_tokenized_without_a_shell_and_resolved() {
-        let argv = app_argv("shop", Path::new("/home"), "python3 \"app.py\" --name 'Bot One'").unwrap();
+        let argv = app_argv(
+            "shop",
+            Path::new("/home"),
+            "python3 \"app.py\" --name 'Bot One'",
+        )
+        .unwrap();
         assert_eq!(
             argv,
             vec![
@@ -402,7 +413,8 @@ mod tests {
             assert!(app_argv("shop", Path::new("/home"), bad).is_err(), "{bad}");
         }
         assert!(resolve_executable("shop", Path::new("/home"), "/opt/app/bin/run").is_ok());
-        let rendered = systemd_exec_start(&["/usr/bin/python3".into(), "a b".into(), "100%".into()]);
+        let rendered =
+            systemd_exec_start(&["/usr/bin/python3".into(), "a b".into(), "100%".into()]);
         assert!(rendered.contains("\"a b\""));
         assert!(rendered.contains("100%%"));
     }

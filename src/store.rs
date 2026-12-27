@@ -1144,17 +1144,7 @@ impl Store {
         token: &str,
     ) -> Result<(), StoreError> {
         self.add_domain_full(
-            host,
-            user_id,
-            "php",
-            web_path,
-            php,
-            "{}",
-            "[]",
-            false,
-            None,
-            None,
-            token,
+            host, user_id, "php", web_path, php, "{}", "[]", false, None, None, token,
         )
     }
 
@@ -2674,13 +2664,7 @@ impl Store {
         let updated = self.conn.execute(
             "UPDATE apps SET enabled = ?1, autostart = ?2, updated_at = ?3
               WHERE id = ?4 AND user_id = ?5",
-            params![
-                enabled as i64,
-                autostart as i64,
-                now,
-                app_id,
-                user_id
-            ],
+            params![enabled as i64, autostart as i64, now, app_id, user_id],
         )?;
         if updated == 0 {
             return Ok(None);
@@ -2713,7 +2697,10 @@ impl Store {
     }
 
     /// All sub-path routes, optionally filtered to one domain host.
-    pub fn domain_path_routes(&self, host: Option<&str>) -> Result<Vec<DomainPathRoute>, StoreError> {
+    pub fn domain_path_routes(
+        &self,
+        host: Option<&str>,
+    ) -> Result<Vec<DomainPathRoute>, StoreError> {
         let sql = if host.is_some() {
             "SELECT id, domain_host, path_prefix, target_kind, app_id, target_port,
                     web_path, created_at, updated_at

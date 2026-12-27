@@ -1052,7 +1052,19 @@ fn resolve_domain_fields(
     limits: &packages::EffectiveLimits,
     options: &DomainOptions,
     current: Option<&store::Domain>,
-) -> Result<(String, String, String, String, String, bool, Option<i64>, Option<u16>), ControlError> {
+) -> Result<
+    (
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        Option<i64>,
+        Option<u16>,
+    ),
+    ControlError,
+> {
     let target_kind = options
         .target_kind
         .clone()
@@ -1067,12 +1079,8 @@ fn resolve_domain_fields(
     let default_web_path = current
         .map(|domain| domain.web_path.clone())
         .unwrap_or_else(|| domains::DEFAULT_WEB_PATH.to_string());
-    let web_path = domains::normalize_web_path(
-        options
-            .web_path
-            .as_deref()
-            .unwrap_or(&default_web_path),
-    )?;
+    let web_path =
+        domains::normalize_web_path(options.web_path.as_deref().unwrap_or(&default_web_path))?;
     match target_kind.as_str() {
         "php" => {
             if !limits.php_enabled {
@@ -1093,15 +1101,24 @@ fn resolve_domain_fields(
             let settings_raw = options
                 .php_settings_json
                 .as_deref()
-                .or_else(|| keep_current_kind.then(|| current.map(|d| d.php_settings_json.as_str())).flatten())
+                .or_else(|| {
+                    keep_current_kind
+                        .then(|| current.map(|d| d.php_settings_json.as_str()))
+                        .flatten()
+                })
                 .unwrap_or("{}");
             let settings = php::validate_settings_json(settings_raw)?;
             let extensions_raw = options
                 .php_extensions_json
                 .as_deref()
-                .or_else(|| keep_current_kind.then(|| current.map(|d| d.php_extensions_json.as_str())).flatten())
+                .or_else(|| {
+                    keep_current_kind
+                        .then(|| current.map(|d| d.php_extensions_json.as_str()))
+                        .flatten()
+                })
                 .unwrap_or("[]");
-            let extensions = php::validate_extensions_json(extensions_raw, &limits.php_mode, &php_version)?;
+            let extensions =
+                php::validate_extensions_json(extensions_raw, &limits.php_mode, &php_version)?;
             Ok((
                 "php".to_string(),
                 web_path,
@@ -1135,9 +1152,11 @@ fn resolve_domain_fields(
                     "app hosting is disabled for this user (max_apps is 0)".to_string(),
                 ));
             }
-            let app_id = options
-                .app_id
-                .or_else(|| keep_current_kind.then(|| current.and_then(|d| d.app_id)).flatten());
+            let app_id = options.app_id.or_else(|| {
+                keep_current_kind
+                    .then(|| current.and_then(|d| d.app_id))
+                    .flatten()
+            });
             let app = match app_id {
                 Some(id) => {
                     let app = store
@@ -1148,9 +1167,11 @@ fn resolve_domain_fields(
                 }
                 None => None,
             };
-            let requested_port = options
-                .target_port
-                .or_else(|| keep_current_kind.then(|| current.and_then(|d| d.target_port)).flatten());
+            let requested_port = options.target_port.or_else(|| {
+                keep_current_kind
+                    .then(|| current.and_then(|d| d.target_port))
+                    .flatten()
+            });
             let target_port = match (requested_port, app.as_ref().and_then(|app| app.port)) {
                 (Some(port), _) => apps::validate_port(i64::from(port))?,
                 (None, Some(port)) => port,
@@ -1381,8 +1402,7 @@ pub fn add_domain_route(
                 (None, Some(port)) => port,
                 (None, None) => {
                     return Err(ControlError::Feature(
-                        "app route needs an app with a port or an explicit target_port"
-                            .to_string(),
+                        "app route needs an app with a port or an explicit target_port".to_string(),
                     ))
                 }
             };

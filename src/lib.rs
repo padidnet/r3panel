@@ -19,8 +19,8 @@
 #![forbid(unsafe_code)]
 
 pub mod accounts;
-pub mod apps;
 pub mod api;
+pub mod apps;
 pub mod auth;
 pub mod bandwidth;
 mod base64;
