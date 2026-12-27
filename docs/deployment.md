@@ -1300,7 +1300,9 @@ user's network namespace. Supported runtime labels are `python`, `node`, `lua`,
 or an approved system prefix (`/usr/bin`, `/usr/local/bin`, `/bin`, etc.).
 Environment JSON is stored and written as a root-owned `0600` environment file
 in the run directory; app logs append to `<home>/logs/apps/<app>.log` and are
-tail-read by the panel. An optional port (1024–65535) allows a domain or route
+tail-read by the panel through path-specific `setfacl` grants for the
+unprivileged `r3panel` service user (home/`logs` remain `0700`, log files
+`0600`). An optional port (1024–65535) allows a domain or route
 to reverse-proxy to the app through its veth address; with no port the app is a
 worker/bot. `autostart` controls whether enabling the user starts the app;
 `enabled`/start/stop/restart actions converge the unit. Deleting an app is

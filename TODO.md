@@ -722,7 +722,7 @@ each item is a concrete change, not a framework.
       ACME active, darker CSS (`607854be…`) + JS (`a849394d…`) served/installed,
       no branding config in HTML, generic markers, unauth asset 401.
 
-## Done — schema v20 modular hosting engine (pending release verification)
+## Done — schema v20 modular hosting engine (CI and live verified)
 
 - [x] Schema v20 feature gates on packages/user overrides (`sftp_enabled`,
       `webdav_enabled`, `ssh_shell_enabled`, `php_enabled`, `php_mode`,
@@ -756,4 +756,25 @@ each item is a concrete change, not a framework.
       `52171045363`); tagged and published signed **v0.10.0** (release run
       `52171479617`, all x86_64/aarch64/web assets present and
       `SHA256SUMS.sig` verified with the pinned release key).
-- [ ] Live deploy verification on a production host.
+- [x] Live deploy verification on `botsaz-pizza`: upgraded
+      v0.9.31/schema 19 to v0.10.10/schema 20 with the signed release package
+      via `scripts/install.sh --no-packages`, preserving the existing
+      Let's Encrypt certificate, config, users and services. Fixed and released
+      the live-discovered follow-ups: default Adminer pool without a PHP domain
+      (v0.10.1); helper `@mount` syscall/netns sandbox and idempotent nftables
+      reconciliation (v0.10.2); host-visible netns mount namespace (v0.10.3);
+      SFTP start directory `-d /%u` (v0.10.4); app/isolated unit filenames and
+      app daemon-reload ordering (v0.10.5); app-log ACL read access and ordering
+      (v0.10.6/7); isolated PHP-FPM config comment syntax (v0.10.8); shared FPM
+      reload before isolated start/config restart (v0.10.9); and isolated
+      `pdo`/`mysqlnd` extension dependencies (v0.10.10).
+- [x] Verified on the live host with a temporary `r3check` account (deleted and
+      purged afterward, including OS user, home/trash, DBs, rows, units, pools,
+      keys, netns/veth and nft rules): static SFTP login in
+      `/r3check` with uploads, shell group gate spawn, Dufs/WebDAV PUT/GET,
+      passwordless Adminer with and without a PHP domain, app HTTP through the
+      user netns with logs and stop/start/restart, isolated PHP master and
+      per-domain INI/extension (`mysqli`/`zip`) reload, WebDAV/SFTP/PHP/cron
+      feature gates, and boot convergence. Confirmed both existing users remain
+      running with updated pools/sockets/adminer map, netns/veth up, nginx and
+      sshd config tests passing, ACME timer and health endpoint green.
