@@ -212,10 +212,10 @@ pub fn render_checked(
             _ => return Err(MapError::WebPath(row.web_path.clone())),
         }
         if row.php_value.len() > 2048
-            || row.php_value.chars().any(|ch| {
-                matches!(ch, '"' | ';' | '{' | '}')
-                    || (ch.is_control() && ch != '\n')
-            })
+            || row
+                .php_value
+                .chars()
+                .any(|ch| matches!(ch, '"' | ';' | '{' | '}') || (ch.is_control() && ch != '\n'))
         {
             return Err(MapError::PhpValue(row.php_value.clone()));
         }
