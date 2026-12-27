@@ -391,11 +391,11 @@ curl -sS -D /tmp/adminer-js.headers -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HO
     "https://127.0.0.1:8443/adminer/$SHOP_USER/adminer.js" -o /tmp/adminer-theme.js -w 'adminer theme js %{http_code}\n'
 cmp -s /tmp/adminer-theme.js /usr/share/r3panel/adminer.js
 grep -qi '^content-type: application/javascript' /tmp/adminer-js.headers
-grep -q "prefers-color-scheme: dark" /tmp/adminer-theme.css
+grep -Eq "prefers-color-scheme:[[:space:]]*dark" /tmp/adminer-theme.css
 grep -Fq 'input[name="db[]"]' /tmp/adminer-theme.css
 grep -Fq 'a[href*="privileges="]' /tmp/adminer-theme.css
 grep -Fq '.scrollable thead' /tmp/adminer-theme.css
-grep -Fq 'filter: none' /tmp/adminer-theme.css
+grep -Eq 'filter:[[:space:]]*none' /tmp/adminer-theme.css
 grep -Fq '.at-create-hint' /tmp/adminer-theme.css
 grep -Fq '.at-create-error' /tmp/adminer-theme.css
 grep -Fq '#at-adminer-root' /tmp/adminer-theme.css

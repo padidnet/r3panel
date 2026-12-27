@@ -3603,11 +3603,25 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                 if operation == "createApiToken" {
                     null_body.insert("name".into(), json!(format!("optnull{index}")));
                 }
+                if operation == "createApp" {
+                    null_body.insert("name".into(), json!(format!("optapp{index}null")));
+                }
+                if operation == "createUserDomain" {
+                    null_body.insert(
+                        "host".into(),
+                        json!(format!("opt{index}-{field}-null.example.com")),
+                    );
+                }
                 if operation == "addDomainRoute" {
                     null_body.insert(
                         "path_prefix".into(),
                         json!(format!("/opt{index}-{field}-null/")),
                     );
+                }
+                if matches!(
+                    operation.as_str(),
+                    "createUserDomain" | "updateUserDomain" | "addDomainRoute"
+                ) {
                     if field == "app_id" {
                         null_body.insert("target_port".into(), json!(3005));
                     }
