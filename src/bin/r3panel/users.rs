@@ -19,7 +19,7 @@ const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--
 user password <username> | user list | user disable <username> | user enable <username> | \
 user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
-user display-name <username> <label> | user email <username> <address> | user role <username> <root|user> | user bandwidth <username|id> | \
+user display-name <username> <label> | user email <username> <address> | user role <username> <root|user> | user bandwidth <username|id> | user usage <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
 user override <username|id> [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--cpu-quota-percent N] [--memory-limit-mb N] [--io-weight N] [--max-processes N] [--bandwidth-rate-kbps N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--max-apps N] [--sftp-enabled BOOL] [--webdav-enabled BOOL] [--ssh-shell-enabled BOOL] [--php-enabled BOOL] [--php-mode shared|isolated] [--cron-enabled BOOL] [--php V] [--clear] | \
 user override <username|id> --clear-<field> | user help";
@@ -62,6 +62,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("email") => email(&mut store, args),
         Some("role") => role(&mut store, args),
         Some("bandwidth") => bandwidth(&store, args),
+        Some("usage") => usage(&store, args),
         Some("package") => user_package(&config, &mut store, args),
         Some("overrides") => user_overrides(&store, args),
         Some("override") => user_override(&config, &mut store, args),
@@ -440,6 +441,39 @@ fn bandwidth(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>
             percent,
             view.limited,
             view.warned
+        );
+    }
+    Ok(())
+}
+
+fn usage(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(store, required(args, 1, "user")?)?;
+    only_json_tail(args, 2, "usage: user usage <username|id> [--json]")?;
+    let view = system::user_usage(store, id)?;
+    if super::json_flag(args) {
+        super::print_json(present::user_usage(&view));
+    } else {
+        let percent = view
+            .percent
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "unlimited".to_string());
+        println!(
+            "user {id} disk_bytes={} database_bytes={} total_bytes={} quota_mb={} percent={} over_quota={} database_over_quota={} cpu_usage_usec={} memory_bytes={} tasks={} io_read_bytes={} io_write_bytes={} app_log_bytes={} cron_log_bytes={} updated_at={}",
+            view.disk_bytes,
+            view.database_bytes,
+            view.total_bytes,
+            view.quota_mb,
+            percent,
+            view.over_quota,
+            view.database_over_quota,
+            view.cpu_usage_usec,
+            view.memory_bytes,
+            view.tasks,
+            view.io_read_bytes,
+            view.io_write_bytes,
+            view.app_log_bytes,
+            view.cron_log_bytes,
+            view.updated_at
         );
     }
     Ok(())

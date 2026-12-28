@@ -96,6 +96,7 @@ r3panel cron update shop 1 --timeout 120 --enable
 r3panel token add shop --name deploy --scope files:read --scope files:write
 r3panel token list shop            # scoped API tokens for automation
 r3panel user bandwidth shop        # current-month transfer usage and limit
+r3panel user usage shop            # disk, database, quota, CPU/memory/tasks/IO usage
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
 r3panel metrics                    # Prometheus text; --json for throttle + operational counters
@@ -291,6 +292,8 @@ schema v18 adds local unprivileged `update_jobs` consumed by the root helper;
 schema v19 adds the optional normalized user `email`; schema v23 adds
 per-domain TLS mode/status/expiry/error metadata for ACME issuance and HTTPS
 redirects;
+schema v25 adds per-database byte sizes, per-user usage snapshots and combined
+home+database quota enforcement (over-quota databases become recovery-only);
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

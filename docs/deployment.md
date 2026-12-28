@@ -105,6 +105,8 @@ ssh_password_auth = true
 db_charset      = utf8mb4
 db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
+log_max_mb      = 10
+log_retention_days = 14
 quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
 backup_work_dir = /var/backups/r3panel/work
@@ -1454,6 +1456,14 @@ Documented bandwidth product decisions:
   (`bandwidth_rate_kbps` → nginx `limit_rate`); kernel/tc aggregate shaping is
   deferred.** `bandwidth_mb` remains a monthly transfer allowance, not Mbps.
   `notify` stays the default; `http_limit` is opt-in.
+
+### Per-user resource usage, database quota and log rotation
+
+The helper records a latest usage snapshot per user (`user_usage`, schema v25; `GET /v1/users/{user_id}/usage`, `r3panel user usage <user>`, WebUI Resource usage card, TUI read mapping). Each snapshot includes allocated home bytes (GNU `du -sk`, including backups/logs), per-database `databases.size_bytes` from MariaDB `information_schema` (active databases summed), combined total/quota/percent/over-quota, systemd `user-<uid>.slice` CPU (`cpu.stat usage_usec`), memory (`memory.current`), tasks (`pids.current`) and block IO (`io.stat` read/write bytes), plus app/cron log bytes and timestamp. Measurements run in the root helper during reconcile and the hourly timer; a stale snapshot is updated on the next helper run/transfer request.
+
+**Combined quota and database enforcement:** the existing `quota_mb` is the account's combined disk allowance; database bytes now count toward it alongside home files. When `quota_mb > 0` and home + database bytes exceed it and the user has active databases, the helper rebuilds grants for the base account and password database accounts so they retain only recovery privileges (`SELECT`, `DELETE`, `DROP`, `SHOW VIEW`, `EXECUTE`) — applications cannot insert/update/create/alter and get permission errors until usage falls below the quota or the operator raises it. When usage returns under quota (or quota becomes unlimited), full database privileges are restored. The transition is audited as `quota.database`; `over_quota`/`database_over_quota` are shown in the API/CLI/WebUI. Existing kernel filesystem quotas still enforce home usage immediately; database enforcement is periodic (helper reconcile/timer).
+
+**Log rotation/retention:** app logs under `<home>/logs/apps/*.log` and cron logs under `<home>/logs/cron/*.log` are rotated by the helper when larger than `log_max_mb` (default 10 MiB) to `<name>.log.1`; rotated `.1` files older than `log_retention_days` (default 14) are deleted. `app_log_bytes`/`cron_log_bytes` in the usage snapshot are measured after rotation. Other files, symlinks and directories are left untouched.
 
 ### Resource isolation and HTTP rate shaping
 

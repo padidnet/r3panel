@@ -33,7 +33,7 @@ use safe_fs::Dir;
 
 use r3panel::{
     apps, auth, backups, config, control, cron, databases, domains, hosting, keys, map, names,
-    os_password, packages, php, plan, queue, quota, secrets, store, tls, txt, update_job,
+    os_password, packages, php, plan, queue, quota, secrets, store, tls, txt, update_job, usage,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1570,7 +1570,8 @@ fn reconcile(
     purge(config, store, runner)?;
     sync_cron_schedule(config, store, runner)?;
     sync_slices(config, store, runner)?;
-    sync_backup_jobs(config, store)
+    sync_backup_jobs(config, store)?;
+    sync_usage(config, store, runner)
 }
 
 /// Converge one tenant to its desired state. Returns whether routing changed.
@@ -3312,6 +3313,193 @@ fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result
     Ok(())
 }
 
+fn rotate_log_dir(config: &config::Config, dir: &Path, now: i64) -> Result<u64, String> {
+    let max_bytes = config.log_max_mb.saturating_mul(1024 * 1024);
+    let retention_cutoff = now.saturating_sub(config.log_retention_days.saturating_mul(86_400));
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".log") && !name.ends_with(".log.1") {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        if name.ends_with(".log.1") {
+            let modified = metadata.mtime();
+            if modified < retention_cutoff {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if metadata.len() > max_bytes {
+            let rotated = dir.join(format!("{name}.1"));
+            let _ = fs::remove_file(&rotated);
+            if let Err(error) = fs::rename(&path, &rotated) {
+                return Err(format!("rotate {}: {error}", path.display()));
+            }
+        }
+    }
+    let mut total = 0_u64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let metadata = match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn sync_usage(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    if runner.is_mock() {
+        return Ok(());
+    }
+    let now = now();
+    let db_query = "SELECT table_schema, COALESCE(SUM(data_length + index_length), 0) \
+FROM information_schema.tables GROUP BY table_schema";
+    let db_output = runner
+        .output(
+            &config.mysql_bin,
+            &[
+                "--protocol=socket".into(),
+                "-uroot".into(),
+                "-N".into(),
+                "-B".into(),
+                "-e".into(),
+                db_query.into(),
+            ],
+        )?
+        .ok_or_else(|| "database size query failed".to_string())?;
+    for user in store.users().map_err(|error| error.to_string())? {
+        if matches!(user.state.as_str(), "deleted" | "deleting") {
+            continue;
+        }
+        let home = names::home(&config.user_root, &user.username);
+        let disk_bytes = run_command_capture("du", &["-sk".into(), home.display().to_string()])
+            .ok()
+            .and_then(|output| usage::parse_du_kib(&output))
+            .unwrap_or(0);
+        let sized = usage::parse_database_sizes(&db_output, &user.username);
+        let size_map: std::collections::BTreeMap<&str, u64> = sized
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), *bytes))
+            .collect();
+        let databases = store
+            .user_databases(user.id)
+            .map_err(|error| error.to_string())?;
+        let mut active = Vec::new();
+        let mut database_bytes = 0_u64;
+        for database in &databases {
+            let bytes = if database.state == "active" {
+                let value = size_map.get(database.name.as_str()).copied().unwrap_or(0);
+                database_bytes = database_bytes.saturating_add(value);
+                active.push((database.name.clone(), database.password_user));
+                value
+            } else {
+                0
+            };
+            store
+                .set_database_size(database.id, bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        let app_log_bytes = rotate_log_dir(config, &home.join("logs").join("apps"), now)?;
+        let cron_log_bytes = rotate_log_dir(config, &home.join("logs").join("cron"), now)?;
+        let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+        let cgroup = PathBuf::from("/sys/fs/cgroup/user.slice").join(format!("user-{uid}.slice"));
+        let counters = usage::CgroupCounters {
+            cpu_usage_usec: usage::parse_cpu_stat(
+                &fs::read_to_string(cgroup.join("cpu.stat")).unwrap_or_default(),
+            ),
+            memory_bytes: usage::parse_cgroup_u64(
+                &fs::read_to_string(cgroup.join("memory.current")).unwrap_or_default(),
+            ),
+            tasks: usage::parse_cgroup_u64(
+                &fs::read_to_string(cgroup.join("pids.current")).unwrap_or_default(),
+            ),
+            io_read_bytes: usage::parse_io_stat(
+                &fs::read_to_string(cgroup.join("io.stat")).unwrap_or_default(),
+            )
+            .0,
+            io_write_bytes: usage::parse_io_stat(
+                &fs::read_to_string(cgroup.join("io.stat")).unwrap_or_default(),
+            )
+            .1,
+        };
+        let effective = user_effective_limits(store, &user)?;
+        let quota_bytes = effective.quota_mb.saturating_mul(1024 * 1024);
+        let total_bytes = disk_bytes.saturating_add(database_bytes);
+        let over_quota = quota_bytes > 0 && total_bytes > quota_bytes;
+        let previous = store
+            .user_usage(user.id)
+            .map_err(|error| error.to_string())?;
+        let previous_over = previous
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.database_over_quota);
+        let database_over_quota = over_quota && !active.is_empty();
+        if !active.is_empty() && (database_over_quota || previous_over) {
+            let mut validated = Vec::new();
+            for (name, password_user) in &active {
+                let name = databases::validate_stored_name(&user.username, name)
+                    .map_err(|error| error.to_string())?;
+                validated.push((name, *password_user));
+            }
+            runner.sql(&plan::database_quota_grants_sql(
+                &user.username,
+                &validated,
+                database_over_quota,
+            ))?;
+        }
+        if database_over_quota != previous_over && !active.is_empty() {
+            let detail = if database_over_quota {
+                format!(
+                    "database writes restricted: total={} quota={}",
+                    total_bytes, quota_bytes
+                )
+            } else {
+                "database writes restored after quota change".to_string()
+            };
+            let _ = store.audit(None, Some(user.id), "quota.database", &detail, now);
+        }
+        store
+            .upsert_user_usage(&store::UserUsage {
+                user_id: user.id,
+                disk_bytes,
+                database_bytes,
+                database_over_quota,
+                cpu_usage_usec: counters.cpu_usage_usec,
+                memory_bytes: counters.memory_bytes,
+                tasks: counters.tasks,
+                io_read_bytes: counters.io_read_bytes,
+                io_write_bytes: counters.io_write_bytes,
+                app_log_bytes,
+                cron_log_bytes,
+                updated_at: now,
+            })
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+const ACME_RETRY_SECONDS: i64 = 3600;
 const ACME_RETRY_SECONDS: i64 = 3600;
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {

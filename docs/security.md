@@ -352,6 +352,7 @@ that user's database. That is the isolation boundary.
 | Update job race/crash | medium | one active job via unique partial index; atomic claim; flock; helper drops DB before worker; worker state snapshot/backup/rollback; stale `running` job can be explicitly recorded failed; parent helper exits after worker |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |
 | TCP fallback password in `.env` | medium | opt-in only, `0600`, logged; default is uid auth |
+| Database storage bypasses disk quota | medium | helper measures active database bytes via `information_schema` over the root socket, counts them in the combined `quota_mb`, and restricts database grants to recovery-only privileges when over quota; panel only reads SQLite; transitions audited |
 | Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files, PAM SSH/SFTP sessions and transient cron units, HTTP `limit_rate` shaping; PHP-FPM shared-master isolation remains external/future work |
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |

@@ -725,7 +725,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 24 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 25 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -741,7 +741,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 24 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 25 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -885,6 +885,35 @@ grep -q '^backup-probe-original$' /home/store/backup-probe.txt
 test "$($MYSQL_BIN --protocol=socket -uroot -N -e 'SELECT v FROM store_shopdb.backup_probe')" = "before-backup"
 $MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.backup_probe"
 
+log "resource usage, log rotation and combined database quota"
+install -d -m 0700 -o store -g store /home/store/logs /home/store/logs/apps
+dd if=/dev/zero of=/home/store/logs/apps/rotate-probe.log bs=1048576 count=11 2>/dev/null
+chown store:store /home/store/logs/apps/rotate-probe.log
+$MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; CREATE TABLE IF NOT EXISTS quota_probe (v VARCHAR(32)); DELETE FROM quota_probe; INSERT INTO quota_probe VALUES ('ok'); ANALYZE TABLE quota_probe;"
+r3panel --config "$CONFIG" user override store --quota-mb 1 --json >/tmp/usage-quota.json
+jq -e '.effective.quota_mb == 1' /tmp/usage-quota.json >/dev/null
+run_helper
+wait_for "usage snapshot recorded" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf user usage store --json |
+  jq -e '\''.updated_at > 0 and .disk_bytes > 0 and .database_bytes > 0 and .over_quota == true and .database_over_quota == true'\'' >/dev/null'
+test -f /home/store/logs/apps/rotate-probe.log.1
+api GET "/v1/users/$SHOP_ID/usage" >/tmp/usage-api.json
+jq -e '.over_quota == true and .database_over_quota == true and .app_log_bytes > 0 and .quota_mb == 1' /tmp/usage-api.json >/dev/null
+if runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "INSERT INTO quota_probe VALUES ('blocked')" >/dev/null 2>&1; then
+    echo "over-quota database write was accepted" >&2
+    exit 1
+fi
+runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "DELETE FROM quota_probe" >/dev/null
+r3panel --config "$CONFIG" user override store --quota-mb 0 --json >/tmp/usage-clear.json
+run_helper
+wait_for "usage snapshot under quota" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf user usage store --json |
+  jq -e '\''.over_quota == false and .database_over_quota == false and .quota_mb == 0'\'' >/dev/null'
+runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "INSERT INTO quota_probe VALUES ('restored')" >/dev/null
+test "$($MYSQL_BIN --protocol=socket -uroot -N -e "SELECT COUNT(*) FROM store_shopdb.quota_probe WHERE v='restored'")" = "1"
+$MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.quota_probe"
+rm -f /home/store/logs/apps/rotate-probe.log /home/store/logs/apps/rotate-probe.log.1
+
 log "safe signed updates: dry-run, verification failures, live update and rollback"
 UPDATE_TOOL=/usr/local/sbin/r3panel-update
 UPDATE_TEST=/tmp/r3panel-update-test
@@ -922,7 +951,7 @@ update_build_package() {
 case "\$1" in
     version) echo "r3panel $fake_version" ;;
     serve) exit 1 ;;
-    --config) echo '{"schema": 24}' ;;
+    --config) echo '{"schema": 25}' ;;
     *) exit 0 ;;
 esac
 FAKEBIN
@@ -1064,13 +1093,13 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 24 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 25 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
 [ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
 grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
-grep -q '^schema_after=24$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=25$' "$UPDATE_SUCCESS_BACKUP/meta"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"

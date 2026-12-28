@@ -19,6 +19,15 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- Per-user resource usage and combined database quota (schema v25):
+  `GET /v1/users/{user_id}/usage`, `r3panel user usage <user>`, WebUI
+  Resource usage card and TUI read mapping report home disk bytes, per-database
+  MariaDB sizes, combined total/quota/percent/over-quota, systemd slice
+  CPU/memory/tasks/IO and app/cron log bytes. Helper reconcile/timer measures
+  usage, counts database bytes in `quota_mb`, restricts over-quota database
+  grants to recovery-only privileges until usage falls back, and rotates
+  app/cron `.log` files above `log_max_mb` with `.1` retention controlled by
+  `log_retention_days`.
 - Full-account backups, restores and portable imports/exports (schema v24):
   `r3panel backup list|create|restore` plus root/self API/CLI/TUI/WebUI
   `GET/POST /v1/users/{user_id}/backups` and

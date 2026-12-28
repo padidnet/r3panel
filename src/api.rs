@@ -235,6 +235,7 @@ impl App {
             routes::Handler::SetUserPackage => self.set_user_package(request, params[0]),
             routes::Handler::GetUserLimits => self.get_user_limits(request, params[0]),
             routes::Handler::GetUserBandwidth => self.get_user_bandwidth(request, params[0]),
+            routes::Handler::GetUserUsage => self.get_user_usage(request, params[0]),
             routes::Handler::UpdateUserLimits => self.update_user_limits(request, params[0]),
             routes::Handler::ListUserKeys => self.list_user_keys(request, params[0]),
             routes::Handler::AddUserKey => self.add_user_key(request, params[0]),
@@ -802,11 +803,10 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
             RouteAccess::SessionOnly
         }
-        Me | GetUser | GetUserLimits | GetUserBandwidth | ListUserKeys | ListUserDatabases
-        | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain | ListUserApps
-        | GetUserApp | GetUserAppLogs | ListUserDomainRoutes | ListUserBackups => {
-            RouteAccess::Scope(AccountRead)
-        }
+        Me | GetUser | GetUserLimits | GetUserBandwidth | GetUserUsage | ListUserKeys
+        | ListUserDatabases | ListDatabaseBackups | ListCronJobs | ListUserDomains
+        | GetUserDomain | ListUserApps | GetUserApp | GetUserAppLogs | ListUserDomainRoutes
+        | ListUserBackups => RouteAccess::Scope(AccountRead),
         UserAction
         | AddUserKey
         | RemoveUserKey

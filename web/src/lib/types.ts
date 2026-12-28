@@ -8,6 +8,7 @@ export type Package = Schemas["Package"];
 export type CreatePackage = Schemas["CreatePackage"];
 export type UpdatePackage = Schemas["UpdatePackage"];
 export type UserLimits = Schemas["UserLimits"];
+export type UserUsage = Schemas["UserUsage"];
 export type BandwidthUsage = Schemas["BandwidthUsage"];
 export type Domain = Schemas["Domain"];
 export type UpdateDomain = Schemas["UpdateDomain"];

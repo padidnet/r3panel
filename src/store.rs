@@ -41,7 +41,8 @@ const SCHEMA_V21: &str = include_str!("../migrations/0021.sql");
 const SCHEMA_V22: &str = include_str!("../migrations/0022.sql");
 const SCHEMA_V23: &str = include_str!("../migrations/0023.sql");
 const SCHEMA_V24: &str = include_str!("../migrations/0024.sql");
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_V25: &str = include_str!("../migrations/0025.sql");
+const SCHEMA_VERSION: i64 = 25;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +267,35 @@ pub struct DatabaseBackup {
     pub created_at: i64,
     /// When the recorded backup completed.
     pub completed_at: Option<i64>,
+}
+
+/// Latest measured resource usage for one user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserUsage {
+    /// Owning user id.
+    pub user_id: i64,
+    /// Allocated bytes in the user's home tree.
+    pub disk_bytes: u64,
+    /// Total MariaDB database bytes for active user databases.
+    pub database_bytes: u64,
+    /// Whether database write privileges are currently restricted by quota.
+    pub database_over_quota: bool,
+    /// Slice CPU usage in microseconds.
+    pub cpu_usage_usec: u64,
+    /// Current slice memory in bytes.
+    pub memory_bytes: u64,
+    /// Current slice task count.
+    pub tasks: u64,
+    /// Slice block IO read bytes.
+    pub io_read_bytes: u64,
+    /// Slice block IO write bytes.
+    pub io_write_bytes: u64,
+    /// Bytes used by app logs under `<home>/logs/apps`.
+    pub app_log_bytes: u64,
+    /// Bytes used by cron logs under `<home>/logs/cron`.
+    pub cron_log_bytes: u64,
+    /// When the snapshot was recorded.
+    pub updated_at: i64,
 }
 
 /// One full-account backup or restore/import job.
@@ -649,6 +679,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V22)?;
             self.conn.execute_batch(SCHEMA_V23)?;
             self.conn.execute_batch(SCHEMA_V24)?;
+            self.conn.execute_batch(SCHEMA_V25)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -741,6 +772,10 @@ impl Store {
         }
         if version == 23 {
             self.conn.execute_batch(SCHEMA_V24)?;
+            version = 24;
+        }
+        if version == 24 {
+            self.conn.execute_batch(SCHEMA_V25)?;
         }
         self.schema_version()
     }
@@ -1821,6 +1856,90 @@ impl Store {
         Ok(changed == 1)
     }
 
+    /// Update the recorded byte size for one database row.
+    pub fn set_database_size(
+        &mut self,
+        database_id: i64,
+        size_bytes: u64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE databases SET size_bytes = ?1 WHERE id = ?2",
+            params![size_bytes as i64, database_id],
+        )?;
+        Ok(())
+    }
+
+    /// Insert or replace the latest usage snapshot for one user.
+    pub fn upsert_user_usage(&mut self, usage: &UserUsage) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO user_usage
+                 (user_id, disk_bytes, database_bytes, database_over_quota,
+                  cpu_usage_usec, memory_bytes, tasks, io_read_bytes, io_write_bytes,
+                  app_log_bytes, cron_log_bytes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 disk_bytes = excluded.disk_bytes,
+                 database_bytes = excluded.database_bytes,
+                 database_over_quota = excluded.database_over_quota,
+                 cpu_usage_usec = excluded.cpu_usage_usec,
+                 memory_bytes = excluded.memory_bytes,
+                 tasks = excluded.tasks,
+                 io_read_bytes = excluded.io_read_bytes,
+                 io_write_bytes = excluded.io_write_bytes,
+                 app_log_bytes = excluded.app_log_bytes,
+                 cron_log_bytes = excluded.cron_log_bytes,
+                 updated_at = excluded.updated_at",
+            params![
+                usage.user_id,
+                usage.disk_bytes as i64,
+                usage.database_bytes as i64,
+                usage.database_over_quota as i64,
+                usage.cpu_usage_usec as i64,
+                usage.memory_bytes as i64,
+                usage.tasks as i64,
+                usage.io_read_bytes as i64,
+                usage.io_write_bytes as i64,
+                usage.app_log_bytes as i64,
+                usage.cron_log_bytes as i64,
+                usage.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Latest usage snapshot for one user, if measured yet.
+    pub fn user_usage(&self, user_id: i64) -> Result<Option<UserUsage>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT user_id, disk_bytes, database_bytes, database_over_quota,
+                        cpu_usage_usec, memory_bytes, tasks, io_read_bytes, io_write_bytes,
+                        app_log_bytes, cron_log_bytes, updated_at
+                   FROM user_usage WHERE user_id = ?1",
+                params![user_id],
+                row_to_user_usage,
+            )
+            .optional()?)
+    }
+
+    /// Aggregate disk/database bytes and over-quota account count.
+    pub fn usage_totals(&self) -> Result<(u64, u64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(disk_bytes), 0), COALESCE(SUM(database_bytes), 0),
+                    COALESCE(SUM(database_over_quota), 0)
+               FROM user_usage",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u64,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?)
+    }
+
+    /// Create a pending account backup/restore job.
     /// Create a pending account backup/restore job.
     pub fn create_account_backup(
         &mut self,
@@ -3506,6 +3625,23 @@ fn row_to_api_token(row: &Row<'_>) -> rusqlite::Result<ApiToken> {
         created_at: row.get(4)?,
         expires_at: row.get(5)?,
         last_used_at: row.get(6)?,
+    })
+}
+
+fn row_to_user_usage(row: &Row<'_>) -> rusqlite::Result<UserUsage> {
+    Ok(UserUsage {
+        user_id: row.get(0)?,
+        disk_bytes: row.get::<_, i64>(1)? as u64,
+        database_bytes: row.get::<_, i64>(2)? as u64,
+        database_over_quota: row.get::<_, i64>(3)? != 0,
+        cpu_usage_usec: row.get::<_, i64>(4)? as u64,
+        memory_bytes: row.get::<_, i64>(5)? as u64,
+        tasks: row.get::<_, i64>(6)? as u64,
+        io_read_bytes: row.get::<_, i64>(7)? as u64,
+        io_write_bytes: row.get::<_, i64>(8)? as u64,
+        app_log_bytes: row.get::<_, i64>(9)? as u64,
+        cron_log_bytes: row.get::<_, i64>(10)? as u64,
+        updated_at: row.get(11)?,
     })
 }
 

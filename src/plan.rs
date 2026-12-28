@@ -32,6 +32,50 @@ pub const DATABASE_PRIVILEGES: &str = "SELECT, INSERT, UPDATE, DELETE, CREATE, D
 INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, \
 CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER, DELETE HISTORY";
 
+/// Privileges retained when database storage is over the account quota:
+/// read/delete/drop only so the tenant can inspect and reduce usage.
+pub const DATABASE_OVER_QUOTA_PRIVILEGES: &str = "SELECT, DELETE, DROP, SHOW VIEW, EXECUTE";
+
+/// Rebuild database grants for a user and optional password accounts.
+///
+/// Used when a user crosses the combined account quota boundary (restricted
+/// privileges) or returns below it (full privileges). Existing grants are
+/// revoked for the base account and every active database's password account
+/// before granting the chosen privilege set per database.
+pub fn database_quota_grants_sql(
+    username: &str,
+    databases: &[(String, bool)],
+    restricted: bool,
+) -> String {
+    let base = names::database_user(username);
+    let privileges = if restricted {
+        DATABASE_OVER_QUOTA_PRIVILEGES
+    } else {
+        DATABASE_PRIVILEGES
+    };
+    let mut out = format!("REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{base}'@'localhost';\n");
+    for (name, password_user) in databases {
+        let account = names::database_password_user(name);
+        if *password_user {
+            let _ = writeln!(
+                out,
+                "REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{account}'@'localhost';"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "GRANT {privileges} ON `{name}`.* TO '{base}'@'localhost';"
+        );
+        if *password_user {
+            let _ = writeln!(
+                out,
+                "GRANT {privileges} ON `{name}`.* TO '{account}'@'localhost';"
+            );
+        }
+    }
+    out
+}
+
 fn grant_database_sql(account: &str, name: &str) -> String {
     format!("GRANT {DATABASE_PRIVILEGES} ON `{name}`.* TO '{account}'@'localhost';\n")
 }
@@ -876,6 +920,25 @@ mod tests {
         assert!(!sql.contains("GRANT ALL PRIVILEGES"));
         assert!(database_password_drop_sql("shop_db")
             .contains("DROP USER IF EXISTS 'r3panel_db_shop_db'@'localhost'"));
+    }
+
+    #[test]
+    fn quota_grant_sql_switches_between_full_and_recovery_privileges() {
+        let databases = vec![
+            ("shop_one".to_string(), false),
+            ("shop_two".to_string(), true),
+        ];
+        let restricted = database_quota_grants_sql("shop", &databases, true);
+        assert!(restricted.contains(
+            "GRANT SELECT, DELETE, DROP, SHOW VIEW, EXECUTE ON `shop_one`.* TO 'shop'@'localhost';"
+        ));
+        assert!(restricted.contains(
+            "GRANT SELECT, DELETE, DROP, SHOW VIEW, EXECUTE ON `shop_two`.* TO 'r3panel_db_shop_two'@'localhost';"
+        ));
+        assert!(!restricted.contains("INSERT"));
+        let full = database_quota_grants_sql("shop", &databases, false);
+        assert!(full.contains("GRANT SELECT, INSERT, UPDATE, DELETE"));
+        assert!(full.contains("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'shop'@'localhost';"));
     }
 
     #[test]

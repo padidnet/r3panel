@@ -3,6 +3,7 @@ import { PageHeader } from "../components/ui/Feedback";
 import { UserAccountPanel } from "../components/user/UserAccountPanel";
 import { UserLimitsPanel } from "../components/user/UserLimitsPanel";
 import { UserBackupsPanel } from "../components/user/UserBackupsPanel";
+import { UserUsagePanel } from "../components/user/UserUsagePanel";
 import { currentUser, refreshMe } from "../lib/session";
 
 export function AccountPage() {
@@ -17,6 +18,7 @@ export function AccountPage() {
           />
           <UserAccountPanel user={account()} onChanged={refreshMe} />
           <UserLimitsPanel user={account()} onChanged={refreshMe} />
+          <UserUsagePanel user={account()} />
           <UserBackupsPanel user={account()} />
         </div>
       )}

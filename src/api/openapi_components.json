@@ -3008,6 +3008,95 @@
         "confirm"
       ],
       "type": "object"
+    },
+    "UserUsage": {
+      "additionalProperties": false,
+      "properties": {
+        "app_log_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu_usage_usec": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cron_log_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "database_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "database_over_quota": {
+          "type": "boolean"
+        },
+        "disk_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_read_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "io_write_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "over_quota": {
+          "type": "boolean"
+        },
+        "percent": {
+          "nullable": true,
+          "type": "integer"
+        },
+        "quota_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "quota_mb": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tasks": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_bytes": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        },
+        "user_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "app_log_bytes",
+        "cpu_usage_usec",
+        "cron_log_bytes",
+        "database_bytes",
+        "database_over_quota",
+        "disk_bytes",
+        "io_read_bytes",
+        "io_write_bytes",
+        "memory_bytes",
+        "over_quota",
+        "percent",
+        "quota_bytes",
+        "quota_mb",
+        "tasks",
+        "total_bytes",
+        "updated_at",
+        "user_id"
+      ],
+      "type": "object"
     }
   },
   "securitySchemes": {

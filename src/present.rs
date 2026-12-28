@@ -283,6 +283,29 @@ pub fn domain(domain: &store::Domain) -> Value {
     })
 }
 
+/// Per-user resource usage view.
+pub fn user_usage(view: &crate::system::UserUsageView) -> Value {
+    json!({
+        "user_id": view.user_id,
+        "disk_bytes": view.disk_bytes,
+        "database_bytes": view.database_bytes,
+        "total_bytes": view.total_bytes,
+        "quota_mb": view.quota_mb,
+        "quota_bytes": view.quota_bytes,
+        "percent": view.percent,
+        "over_quota": view.over_quota,
+        "database_over_quota": view.database_over_quota,
+        "cpu_usage_usec": view.cpu_usage_usec,
+        "memory_bytes": view.memory_bytes,
+        "tasks": view.tasks,
+        "io_read_bytes": view.io_read_bytes,
+        "io_write_bytes": view.io_write_bytes,
+        "app_log_bytes": view.app_log_bytes,
+        "cron_log_bytes": view.cron_log_bytes,
+        "updated_at": view.updated_at,
+    })
+}
+
 /// One user-owned database.
 pub fn user_database(database: &store::UserDatabase) -> Value {
     json!({

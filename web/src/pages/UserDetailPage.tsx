@@ -27,6 +27,7 @@ import { UserCronPanel } from "../components/user/UserCronPanel";
 import { UserKeysPanel } from "../components/user/UserKeysPanel";
 import { UserTokensPanel } from "../components/user/UserTokensPanel";
 import { UserBackupsPanel } from "../components/user/UserBackupsPanel";
+import { UserUsagePanel } from "../components/user/UserUsagePanel";
 
 type TabId = "account" | "limits" | "domains" | "apps" | "databases" | "backups" | "cron" | "keys" | "tokens";
 
@@ -144,7 +145,10 @@ export function UserDetailContent(props: {
                 />
               </Match>
               <Match when={tab() === "limits"}>
-                <UserLimitsPanel user={account()} admin={root()} onChanged={reload} />
+                <div class="stack">
+                  <UserLimitsPanel user={account()} admin={root()} onChanged={reload} />
+                  <UserUsagePanel user={account()} />
+                </div>
               </Match>
               <Match when={tab() === "domains"}>
                 <UserDomainsPanel user={account()} />

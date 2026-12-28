@@ -75,6 +75,10 @@ pub struct Config {
     pub db_collation: String,
     /// Days a deleted tenant is retained before purge.
     pub retention_days: i64,
+    /// Rotate app/cron log files larger than this many MiB.
+    pub log_max_mb: u64,
+    /// Days to retain rotated `.1` log files.
+    pub log_retention_days: i64,
     /// Quota backend: `auto`, `xfs`, `ext4` or `none`.
     pub quota_backend: String,
     /// Root-only database of DNS-verified hostnames.
@@ -163,6 +167,8 @@ impl Default for Config {
             db_charset: "utf8mb4".to_string(),
             db_collation: "utf8mb4_unicode_ci".to_string(),
             retention_days: 7,
+            log_max_mb: 10,
+            log_retention_days: 14,
             quota_backend: "auto".to_string(),
             verified_db: PathBuf::from("/var/lib/r3panel-verified/verified.db"),
             backup_work_dir: PathBuf::from("/var/backups/r3panel/work"),
@@ -337,6 +343,30 @@ impl Config {
                         return Err(ConfigError::Syntax {
                             line: index + 1,
                             message: "retention_days must be between 1 and 3650".to_string(),
+                        });
+                    }
+                }
+                "log_max_mb" => {
+                    config.log_max_mb = value.parse().map_err(|_| ConfigError::Syntax {
+                        line: index + 1,
+                        message: "log_max_mb must be an integer".to_string(),
+                    })?;
+                    if !(1..=1024).contains(&config.log_max_mb) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "log_max_mb must be between 1 and 1024".to_string(),
+                        });
+                    }
+                }
+                "log_retention_days" => {
+                    config.log_retention_days = value.parse().map_err(|_| ConfigError::Syntax {
+                        line: index + 1,
+                        message: "log_retention_days must be an integer".to_string(),
+                    })?;
+                    if !(1..=365).contains(&config.log_retention_days) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "log_retention_days must be between 1 and 365".to_string(),
                         });
                     }
                 }

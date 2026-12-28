@@ -1651,6 +1651,25 @@ export interface components {
             package: string | null;
             package_id: number | null;
         };
+        UserUsage: {
+            app_log_bytes: number;
+            cpu_usage_usec: number;
+            cron_log_bytes: number;
+            database_bytes: number;
+            database_over_quota: boolean;
+            disk_bytes: number;
+            io_read_bytes: number;
+            io_write_bytes: number;
+            memory_bytes: number;
+            over_quota: boolean;
+            percent: number | null;
+            quota_bytes: number;
+            quota_mb: number;
+            tasks: number;
+            total_bytes: number;
+            updated_at: number;
+            user_id: number;
+        };
         Verify: {
             host: string;
             queued: boolean;

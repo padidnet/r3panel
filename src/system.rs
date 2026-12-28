@@ -138,6 +138,45 @@ pub struct UserBandwidthView {
     pub warned: bool,
 }
 
+/// Latest per-user resource usage with effective quota comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserUsageView {
+    /// Owning user id.
+    pub user_id: i64,
+    /// Allocated home bytes including backups and logs.
+    pub disk_bytes: u64,
+    /// MariaDB database bytes for active databases.
+    pub database_bytes: u64,
+    /// Combined home + database bytes.
+    pub total_bytes: u64,
+    /// Effective account quota in MiB (`0` unlimited).
+    pub quota_mb: u64,
+    /// Effective account quota in bytes (`0` unlimited).
+    pub quota_bytes: u64,
+    /// Usage percent of the combined quota, or `None` when unlimited.
+    pub percent: Option<u64>,
+    /// Whether home + database bytes exceed the combined quota.
+    pub over_quota: bool,
+    /// Whether database write restrictions are active from quota enforcement.
+    pub database_over_quota: bool,
+    /// Slice CPU usage in microseconds.
+    pub cpu_usage_usec: u64,
+    /// Current slice memory bytes.
+    pub memory_bytes: u64,
+    /// Current slice task count.
+    pub tasks: u64,
+    /// Slice read bytes.
+    pub io_read_bytes: u64,
+    /// Slice write bytes.
+    pub io_write_bytes: u64,
+    /// App log bytes under `<home>/logs/apps`.
+    pub app_log_bytes: u64,
+    /// Cron log bytes under `<home>/logs/cron`.
+    pub cron_log_bytes: u64,
+    /// Snapshot timestamp (`0` when never measured).
+    pub updated_at: i64,
+}
+
 /// Installed/latest version state and latest control-plane update job.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateStatus {
@@ -397,6 +436,55 @@ pub fn user_bandwidth(
         percent,
         limited,
         warned,
+    })
+}
+
+/// Read the latest resource usage snapshot for one user.
+pub fn user_usage(store: &store::Store, user_id: i64) -> Result<UserUsageView, SystemError> {
+    let user = store
+        .user(user_id)?
+        .ok_or(SystemError::MissingUser(user_id))?;
+    let package = match user.package_id {
+        Some(id) => store.package_by_id(id)?,
+        None => None,
+    };
+    let overrides = store.user_overrides(user.id)?;
+    let effective = packages::resolve(
+        user.quota_mb,
+        user.quota_inodes,
+        &user.php,
+        package.as_ref(),
+        &overrides,
+    );
+    let snapshot = store.user_usage(user.id)?.unwrap_or(store::UserUsage {
+        user_id: user.id,
+        ..store::UserUsage::default()
+    });
+    let quota_bytes = effective.quota_mb.saturating_mul(1024 * 1024);
+    let total_bytes = snapshot.disk_bytes.saturating_add(snapshot.database_bytes);
+    let percent = if quota_bytes == 0 {
+        None
+    } else {
+        Some((u128::from(total_bytes) * 100 / u128::from(quota_bytes)) as u64)
+    };
+    Ok(UserUsageView {
+        user_id: user.id,
+        disk_bytes: snapshot.disk_bytes,
+        database_bytes: snapshot.database_bytes,
+        total_bytes,
+        quota_mb: effective.quota_mb,
+        quota_bytes,
+        percent,
+        over_quota: quota_bytes > 0 && total_bytes > quota_bytes,
+        database_over_quota: snapshot.database_over_quota,
+        cpu_usage_usec: snapshot.cpu_usage_usec,
+        memory_bytes: snapshot.memory_bytes,
+        tasks: snapshot.tasks,
+        io_read_bytes: snapshot.io_read_bytes,
+        io_write_bytes: snapshot.io_write_bytes,
+        app_log_bytes: snapshot.app_log_bytes,
+        cron_log_bytes: snapshot.cron_log_bytes,
+        updated_at: snapshot.updated_at,
     })
 }
 
