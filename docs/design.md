@@ -767,9 +767,10 @@ configurable. Rejected: audit in flat files (tamperable, no queries).
 ## ADR-030 — Releases and testing
 
 Semver tags omit `.rc.` suffixes; static musl binaries are built in CI for
-x86_64 and aarch64 with SHA-256 checksums, published as GitHub pre-releases,
-and release notes live in `CHANGELOG.md`. Unit and integration tests run
-against real nginx, php-fpm, MariaDB and the helper in CI; sandbox behaviour is
+x86_64 and aarch64 with SHA-256 checksums, numeric tags publish stable GitHub
+releases, tags with a pre-release suffix publish GitHub pre-releases, and
+release notes live in `CHANGELOG.md`. Unit and integration tests run against
+real nginx, php-fpm, MariaDB and the helper in CI; sandbox behaviour is
 exercised on a disposable root VM. Rejected: untested sandbox claims, silently
 published stable releases.
 
@@ -1460,8 +1461,8 @@ shows terminal errors/backups/stages. Schema v21 stores the singleton
 `update_check` row (`status`, validated `latest_version`, bounded `error`,
 timestamps) so the panel stays offline and no network client is added. The
 check worker lists published GitHub releases, skips drafts/unparseable tags,
-and selects the highest numeric `X.Y.Z` release (the project publishes
-releases marked prerelease, so `/releases/latest` is not used). Rejected:
+and selects the highest numeric `X.Y.Z` release rather than relying on
+`/releases/latest`. Rejected:
 performing HTTPS calls in the network-isolated panel, adding a generic shell
 or URL argument to helper markers, adding a progress daemon, or making the
 dashboard-only state separate from the shared control/CLI/TUI layer.

@@ -1,8 +1,17 @@
 name: unkernel-demo
 
 on:
+  workflow_run:
+    workflows: ["release"]
+    types: [completed]
+  release:
+    types: [released]
   workflow_dispatch:
     inputs:
+      tag:
+        description: Release tag to build and deploy (defaults to the latest tag)
+        required: false
+        default: ""
       image_run_id:
         description: Reuse the demo image artifact from this workflow run id (leave empty to build it fresh)
         required: false
@@ -24,12 +33,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') ||
+      github.event_name == 'release' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      deploy: ${{ steps.resolve.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            tag="$RUN_TAG"
+            if [ -z "$tag" ]; then
+              tag=$(git tag --points-at "$RUN_SHA" --sort=-v:refname | head -1)
+            fi
+          elif [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
+          fi
+          if [ -z "$tag" ]; then
+            tag=$(git describe --tags --abbrev=0)
+          fi
+          if [ -z "$tag" ]; then
+            echo "could not resolve a release tag" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_run" ] && printf '%s' "$tag" | grep -q -- '-'; then
+            echo "skipping pre-release tag $tag"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build-image:
-    if: ${{ github.event.inputs.image_run_id == '' }}
+    needs: prepare
+    if: ${{ needs.prepare.outputs.deploy == 'true' && (github.event_name != 'workflow_dispatch' || inputs.image_run_id == '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -49,18 +109,20 @@ jobs:
       - name: Prepare r3panel release assets and unkernel
         env:
           GH_TOKEN: ${{ github.token }}
+          DEMO_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           root=/tmp/unkernel-demo
+          version="${DEMO_TAG#v}"
           mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/assets/offline" "$root/node" "$root/out" "$root/state"
-          gh release download v0.11.0 --repo "${{ github.repository }}" \
+          gh release download "$DEMO_TAG" --repo "${{ github.repository }}" \
             --pattern 'r3panel-aarch64-unknown-linux-musl' \
             --pattern 'r3panel-helper-aarch64-unknown-linux-musl' \
-            --pattern 'r3panel-web-0.11.0.tar.gz' \
+            --pattern "r3panel-web-${version}.tar.gz" \
             --dir "$root/download"
           install -m 0755 "$root/download/r3panel-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel"
           install -m 0755 "$root/download/r3panel-helper-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel-helper"
-          tar -xzf "$root/download/r3panel-web-0.11.0.tar.gz" -C "$root/assets/web"
+          tar -xzf "$root/download/r3panel-web-${version}.tar.gz" -C "$root/assets/web"
           cp -a scripts/. "$root/assets/scripts/"
           chmod +x "$root/assets/scripts/"*.sh
           dufs_tag=$(gh api repos/sigoden/dufs/releases/latest --jq .tag_name)
@@ -133,8 +195,8 @@ jobs:
           if-no-files-found: error
 
   deploy-pages:
-    needs: build-image
-    if: always() && (github.event.inputs.image_run_id != '' || needs.build-image.result == 'success')
+    needs: [prepare, build-image]
+    if: ${{ always() && needs.prepare.outputs.deploy == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.image_run_id != '') || needs.build-image.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -142,21 +204,24 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Fetch demo image artifact from an earlier run
-        if: ${{ github.event.inputs.image_run_id != '' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.image_run_id != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE_RUN_ID: ${{ github.event.inputs.image_run_id }}
+          IMAGE_RUN_ID: ${{ inputs.image_run_id }}
         run: |
           set -euo pipefail
           root=/tmp/unkernel-demo
           mkdir -p "$root/artifact" "$root/web"
           gh run download "$IMAGE_RUN_ID" --repo "${{ github.repository }}" -n unkernel-demo-image -D "$root/artifact"
       - name: Download demo image from current build job
-        if: ${{ github.event.inputs.image_run_id == '' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.image_run_id == '' }}
         uses: actions/download-artifact@v4
         with:
           name: unkernel-demo-image
@@ -202,6 +267,8 @@ jobs:
           (cd web && node .verify-image.mjs)
           rm -f web/.verify-image.mjs
       - name: Install Playwright Chromium
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/unkernel-demo/browser
@@ -209,12 +276,17 @@ jobs:
           printf '{"name":"unkernel-demo-browser","private":true,"type":"module"}\n' > package.json
           npm install --no-package-lock playwright
           npx playwright install --with-deps chromium
-          cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/smoke-browser.mjs" ./smoke-browser.mjs
+          smoke_ref="${WORKFLOW_SHA:-HEAD}"
+          if ! git -C "$GITHUB_WORKSPACE" cat-file -e "$smoke_ref^{commit}" 2>/dev/null; then
+            smoke_ref=HEAD
+          fi
+          git -C "$GITHUB_WORKSPACE" show "$smoke_ref:scripts/unkernel-demo/smoke-browser.mjs" > ./smoke-browser.mjs
       - name: Headless browser smoke test
         env:
           DIST_DIR: ${{ github.workspace }}/dist-demo
           SMOKE_OUT_DIR: ${{ github.workspace }}/smoke-out
           BASE_PATH: /r3panel/
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p "$SMOKE_OUT_DIR"
@@ -227,30 +299,31 @@ jobs:
           path: smoke-out/
           if-no-files-found: warn
       - name: Configure GitHub Pages
-        if: ${{ github.event.inputs.deploy != 'false' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy }}
         uses: actions/configure-pages@v5
         with:
           enablement: true
       - name: Upload Pages artifact
-        if: ${{ github.event.inputs.deploy != 'false' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist-demo
       - name: Deploy GitHub Pages
         id: deployment
-        if: ${{ github.event.inputs.deploy != 'false' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy }}
         uses: actions/deploy-pages@v4
       - name: Live GitHub Pages browser smoke test
-        if: ${{ github.event.inputs.deploy != 'false' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy }}
         env:
           SMOKE_URL: ${{ steps.deployment.outputs.page_url }}
           SMOKE_OUT_DIR: ${{ github.workspace }}/smoke-live-out
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p "$SMOKE_OUT_DIR"
           node /tmp/unkernel-demo/browser/smoke-browser.mjs
       - name: Upload live smoke artifacts
-        if: always() && github.event.inputs.deploy != 'false'
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.deploy)
         uses: actions/upload-artifact@v4
         with:
           name: unkernel-demo-live-smoke

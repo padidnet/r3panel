@@ -248,7 +248,10 @@ PATH="$HOME/.cargo/bin:$PATH" npm run update:api
 Release tags are signed with an Ed25519 key pinned in
 `scripts/release-key.pub.pem`; the private key is provided to release CI as the
 `R3PANEL_RELEASE_SIGNING_KEY` repository secret. Releases fail closed when the
-secret is missing or does not match the pinned public key.
+secret is missing or does not match the pinned public key. Numeric `vX.Y.Z`
+tags publish stable releases and rebuild the browser demo on GitHub Pages;
+tags with a pre-release suffix (`vX.Y.Z-rc.1`) publish GitHub pre-releases and
+skip the demo deployment until the release is promoted.
 
 ## Documentation
 

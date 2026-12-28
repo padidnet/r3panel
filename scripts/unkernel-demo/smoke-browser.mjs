@@ -10,6 +10,7 @@ const externalUrl = process.env.SMOKE_URL ?? "";
 const distDir = externalUrl ? "" : resolve(process.env.DIST_DIR ?? "");
 const outDir = resolve(process.env.SMOKE_OUT_DIR ?? "");
 const basePath = (process.env.BASE_PATH ?? "/r3panel/").replace(/\/?$/, "/");
+const expectedVersion = (process.env.EXPECTED_VERSION ?? "").replace(/^v/, "");
 if (!externalUrl && (!distDir || !existsSync(join(distDir, "index.html")))) {
   throw new Error("DIST_DIR must contain the built demo (or set SMOKE_URL)");
 }
@@ -212,7 +213,11 @@ try {
   if (!updatesLower.includes("current version") || !updatesLower.includes("latest version") || !updatesLower.includes("check for latest version")) {
     throw new Error(`root dashboard update card missing expected controls: ${updatesText}`);
   }
-  if (!updatesText.includes("0.11.0")) {
+  if (expectedVersion) {
+    if (!updatesText.includes(expectedVersion)) {
+      throw new Error(`root dashboard update card missing current version ${expectedVersion}: ${updatesText}`);
+    }
+  } else if (!/\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/.test(updatesText)) {
     throw new Error(`root dashboard update card missing current version: ${updatesText}`);
   }
   await page.screenshot({ path: join(outDir, "smoke-dashboard.png") });

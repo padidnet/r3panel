@@ -1,9 +1,21 @@
 # Changelog
 
 All notable changes to r3panel are recorded here. Releases are published from
-tags without `.rc.` suffixes and marked as GitHub pre-releases.
+tags; numeric tags without `.rc.` suffixes are stable releases and tags with a
+pre-release suffix are published as GitHub pre-releases.
 
 ## Unreleased
+
+### Changed
+
+- Release tags now publish stable GitHub releases for numeric `vX.Y.Z` tags and
+  GitHub pre-releases only for tags containing a pre-release suffix. The browser
+  demo is rebuilt and deployed to GitHub Pages after each stable release (and
+  when a GitHub pre-release is promoted to a release), instead of being pinned
+  to an old demo tag.
+- Adminer theme screenshots and GitHub Pages demos in the theme/demo repos are
+  refreshed on stable release tags and on pre-release promotion rather than on
+  every `main` commit.
 
 ### Added
 
