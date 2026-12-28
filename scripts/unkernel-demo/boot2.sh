@@ -162,6 +162,9 @@ echo "== stop services and clean image =="
 systemctl stop r3panel-queue.path r3panel-helper.timer 2>/dev/null || true
 systemctl stop r3panel-helper.service r3panel-helper-boot.service r3panel.service nginx php8.4-fpm mariadb cron ssh 2>/dev/null || true
 systemctl mask systemd-modules-load.service apt-daily.timer apt-daily-upgrade.timer phpsessionclean.timer fstrim.timer systemd-tmpfiles-clean.timer >/dev/null 2>&1 || true
+# The emulated kernel has no hvc0 device unit; don't wait 90s for it at boot.
+ln -sf /dev/null /etc/systemd/system/serial-getty@hvc0.service
+ln -sf /dev/null /etc/systemd/system/dev-hvc0.device
 
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin /var/cache/debconf/*.dat-old /var/log/journal/* /var/log/apt/* /var/log/nginx/* /var/log/alternatives.log /var/log/dpkg.log /tmp/* /root/.bash_history /home/user
 rm -rf /usr/share/doc /usr/share/man /usr/share/info /var/cache/man 2>/dev/null || true
