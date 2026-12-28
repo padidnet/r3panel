@@ -970,7 +970,11 @@ grep -q 'dry-run: no files, state or services changed' /tmp/update-dry.log
 [ "$(update_unit_pid r3panel.service)" = "$UPDATE_PANEL_PID" ]
 update_assert_hosted_unchanged
 
-"$UPDATE_TOOL" --check-latest >/tmp/update-check-latest.out 2>/tmp/update-check-latest.err
+if ! "$UPDATE_TOOL" --check-latest >/tmp/update-check-latest.out 2>/tmp/update-check-latest.err; then
+    cat /tmp/update-check-latest.err >&2 || true
+    exit 1
+fi
+cat /tmp/update-check-latest.out
 grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' /tmp/update-check-latest.out
 
 cp -a "$UPDATE_TEST/success" "$UPDATE_TEST/tampered"

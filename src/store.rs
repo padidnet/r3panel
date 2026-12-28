@@ -652,6 +652,7 @@ impl Store {
         }
         if version == 19 {
             self.conn.execute_batch(SCHEMA_V20)?;
+            version = 20;
         }
         if version == 20 {
             self.conn.execute_batch(SCHEMA_V21)?;

@@ -2,9 +2,9 @@
 # r3panel safe control-plane updater.
 #
 # Replaces the r3panel/helper binaries, updater, static WebUI, Adminer wrapper/
-theme, and latest Adminer/Dufs upstream files, then runs r3panel init against
-the live panel state. It never touches nginx, php-fpm, MariaDB, cron, sshd,
-Dufs/files units, hosted sites,
+# theme, and latest Adminer/Dufs upstream files, then runs r3panel init against
+# the live panel state. It never touches nginx, php-fpm, MariaDB, cron, sshd,
+# Dufs/files units, hosted sites,
 # r3panel.conf, systemd unit files or nginx configuration.
 #
 # Every release artifact is verified against a SHA256SUMS file signed by the
@@ -201,7 +201,7 @@ release_tag() {
 # skipping draft release objects. Used by --check-latest.
 latest_release_tags() {
     awk '
-        /^  \{$/ { tag = ""; draft = "" }
+        $0 == "  {" { tag = ""; draft = "" }
         /^    "tag_name":/ {
             line = $0
             sub(/^[^:]*:[[:space:]]*"/, "", line)
@@ -211,7 +211,7 @@ latest_release_tags() {
         /^    "draft":/ {
             draft = ($0 ~ /:[[:space:]]*true/) ? "true" : "false"
         }
-        /^  \},?$/ {
+        $0 == "  }" || $0 == "  }," {
             if (tag != "" && draft != "true") print tag
             tag = ""
             draft = ""
