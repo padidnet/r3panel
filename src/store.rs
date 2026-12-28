@@ -42,7 +42,8 @@ const SCHEMA_V22: &str = include_str!("../migrations/0022.sql");
 const SCHEMA_V23: &str = include_str!("../migrations/0023.sql");
 const SCHEMA_V24: &str = include_str!("../migrations/0024.sql");
 const SCHEMA_V25: &str = include_str!("../migrations/0025.sql");
-const SCHEMA_VERSION: i64 = 25;
+const SCHEMA_V26: &str = include_str!("../migrations/0026.sql");
+const SCHEMA_VERSION: i64 = 26;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +149,7 @@ pub struct App {
     pub user_id: i64,
     /// Unique per-user app slug.
     pub name: String,
-    /// `python`, `node`, `lua`, `binary` or `custom`.
+    /// `python`, `node`, `lua`, `binary`, `custom` or `php`.
     pub runtime: String,
     /// Relative working directory under the home.
     pub working_dir: String,
@@ -187,6 +188,58 @@ pub struct AppFields {
     pub autostart: bool,
     /// Enabled flag.
     pub enabled: bool,
+}
+
+/// Latest helper-measured systemd status for one app worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppStatus {
+    /// Owning app id.
+    pub app_id: i64,
+    /// systemd ActiveState (for example `active`, `failed`, `inactive`).
+    pub state: String,
+    /// systemd SubState (for example `running`, `dead`, `auto-restart`).
+    pub sub_state: String,
+    /// Main process id (`0` when inactive).
+    pub pid: u32,
+    /// systemd restart counter.
+    pub restarts: u32,
+    /// systemd Result value.
+    pub result: String,
+    /// Last process exit status.
+    pub exit_code: i32,
+    /// Current memory usage in bytes.
+    pub memory_bytes: u64,
+    /// Current task count.
+    pub tasks: u64,
+    /// Bounded failure summary when unhealthy.
+    pub last_error: String,
+    /// When the helper recorded this sample.
+    pub updated_at: i64,
+}
+
+/// One Composer deployment job for a PHP app worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDeployment {
+    /// Immutable deployment id.
+    pub id: i64,
+    /// Owning app id.
+    pub app_id: i64,
+    /// Owning user id.
+    pub user_id: i64,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Current helper stage.
+    pub stage: String,
+    /// Bounded error detail.
+    pub error: String,
+    /// Bounded Composer output tail.
+    pub output: String,
+    /// When the deployment was queued.
+    pub requested_at: i64,
+    /// When the helper started it.
+    pub started_at: Option<i64>,
+    /// When it completed or failed.
+    pub finished_at: Option<i64>,
 }
 
 /// One optional sub-path route mounted on a verified domain.
@@ -582,6 +635,8 @@ pub enum StoreError {
     MissingApp(i64),
     /// An account backup/restore job is already pending or running for this user.
     BackupJobActive(i64),
+    /// A Composer deployment is already pending or running for this app.
+    AppDeployActive(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -626,6 +681,9 @@ impl fmt::Display for StoreError {
                     f,
                     "store: user {id} already has an active backup or restore job"
                 )
+            }
+            Self::AppDeployActive(id) => {
+                write!(f, "store: app {id} already has an active deployment")
             }
         }
     }
@@ -680,6 +738,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V23)?;
             self.conn.execute_batch(SCHEMA_V24)?;
             self.conn.execute_batch(SCHEMA_V25)?;
+            self.conn.execute_batch(SCHEMA_V26)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -776,6 +835,10 @@ impl Store {
         }
         if version == 24 {
             self.conn.execute_batch(SCHEMA_V25)?;
+            version = 25;
+        }
+        if version == 25 {
+            self.conn.execute_batch(SCHEMA_V26)?;
         }
         self.schema_version()
     }
@@ -1939,7 +2002,6 @@ impl Store {
         )?)
     }
 
-    /// Create a pending account backup/restore job.
     /// Create a pending account backup/restore job.
     pub fn create_account_backup(
         &mut self,
@@ -3356,6 +3418,210 @@ impl Store {
         Ok(domains > 0 || routes > 0)
     }
 
+    /// Insert or replace the latest measured status for one app.
+    pub fn upsert_app_status(&mut self, status: &AppStatus) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO app_status
+                 (app_id, state, sub_state, pid, restarts, result, exit_code,
+                  memory_bytes, tasks, last_error, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(app_id) DO UPDATE SET
+                 state = excluded.state,
+                 sub_state = excluded.sub_state,
+                 pid = excluded.pid,
+                 restarts = excluded.restarts,
+                 result = excluded.result,
+                 exit_code = excluded.exit_code,
+                 memory_bytes = excluded.memory_bytes,
+                 tasks = excluded.tasks,
+                 last_error = excluded.last_error,
+                 updated_at = excluded.updated_at",
+            params![
+                status.app_id,
+                status.state,
+                status.sub_state,
+                i64::from(status.pid),
+                i64::from(status.restarts),
+                status.result,
+                i64::from(status.exit_code),
+                status.memory_bytes as i64,
+                status.tasks as i64,
+                status.last_error,
+                status.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Latest recorded status snapshot for one app.
+    pub fn app_status(&self, app_id: i64) -> Result<Option<AppStatus>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT app_id, state, sub_state, pid, restarts, result, exit_code,
+                        memory_bytes, tasks, last_error, updated_at
+                   FROM app_status WHERE app_id = ?1",
+                params![app_id],
+                row_to_app_status,
+            )
+            .optional()?)
+    }
+
+    /// Queue one Composer deployment job for a PHP app.
+    pub fn create_app_deployment(
+        &mut self,
+        app_id: i64,
+        user_id: i64,
+        now: i64,
+    ) -> Result<AppDeployment, StoreError> {
+        let inserted = self.conn.execute(
+            "INSERT INTO app_deployments (app_id, user_id, requested_at)
+             VALUES (?1, ?2, ?3)",
+            params![app_id, user_id, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::AppDeployActive(app_id));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = self.conn.last_insert_rowid();
+        self.app_deployment(id)?
+            .ok_or(StoreError::MissingApp(app_id))
+    }
+
+    /// Look up one app deployment by id.
+    pub fn app_deployment(&self, id: i64) -> Result<Option<AppDeployment>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, app_id, user_id, status, stage, error, output,
+                        requested_at, started_at, finished_at
+                   FROM app_deployments WHERE id = ?1",
+                params![id],
+                row_to_app_deployment,
+            )
+            .optional()?)
+    }
+
+    /// Latest deployment job for one app, newest first.
+    pub fn latest_app_deployment(&self, app_id: i64) -> Result<Option<AppDeployment>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, app_id, user_id, status, stage, error, output,
+                        requested_at, started_at, finished_at
+                   FROM app_deployments WHERE app_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![app_id],
+                row_to_app_deployment,
+            )
+            .optional()?)
+    }
+
+    /// Active (pending/running) deployment job for one app, if any.
+    pub fn active_app_deployment(&self, app_id: i64) -> Result<Option<AppDeployment>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, app_id, user_id, status, stage, error, output,
+                        requested_at, started_at, finished_at
+                   FROM app_deployments
+                  WHERE app_id = ?1 AND status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                params![app_id],
+                row_to_app_deployment,
+            )
+            .optional()?)
+    }
+
+    /// Mark interrupted deployments failed and return pending deployment ids.
+    pub fn recover_pending_app_deployments(&mut self, now: i64) -> Result<Vec<i64>, StoreError> {
+        self.conn.execute(
+            "UPDATE app_deployments
+                SET status = 'failed', stage = 'interrupted',
+                    error = 'helper was interrupted before deploy finished',
+                    finished_at = ?1
+              WHERE status = 'running'",
+            params![now],
+        )?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM app_deployments WHERE status = 'pending' ORDER BY id")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    /// Atomically claim one pending deployment job.
+    pub fn claim_app_deployment(
+        &mut self,
+        id: i64,
+        now: i64,
+    ) -> Result<Option<AppDeployment>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE app_deployments
+                SET status = 'running', stage = 'preparing', started_at = ?1
+              WHERE id = ?2 AND status = 'pending'",
+            params![now, id],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        self.app_deployment(id)
+    }
+
+    /// Update the stage shown for a running deployment.
+    pub fn update_app_deployment_stage(&mut self, id: i64, stage: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE app_deployments SET stage = ?1
+              WHERE id = ?2 AND status = 'running'",
+            params![stage, id],
+        )?;
+        Ok(())
+    }
+
+    /// Record a completed deployment with bounded output.
+    pub fn complete_app_deployment(
+        &mut self,
+        id: i64,
+        output: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE app_deployments
+                SET status = 'completed', stage = 'completed', error = '',
+                    output = ?1, finished_at = ?2
+              WHERE id = ?3",
+            params![output, now, id],
+        )?;
+        Ok(())
+    }
+
+    /// Record a failed deployment with bounded error and output.
+    pub fn fail_app_deployment(
+        &mut self,
+        id: i64,
+        stage: &str,
+        error: &str,
+        output: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE app_deployments
+                SET status = 'failed', stage = ?1, error = ?2, output = ?3,
+                    finished_at = ?4
+              WHERE id = ?5",
+            params![stage, error, output, now, id],
+        )?;
+        Ok(())
+    }
+
     /// All sub-path routes, optionally filtered to one domain host.
     pub fn domain_path_routes(
         &self,
@@ -3469,6 +3735,37 @@ fn row_to_app(row: &Row<'_>) -> rusqlite::Result<App> {
         enabled: row.get::<_, i64>(9)? != 0,
         created_at: row.get(10)?,
         updated_at: row.get(11)?,
+    })
+}
+
+fn row_to_app_status(row: &Row<'_>) -> rusqlite::Result<AppStatus> {
+    Ok(AppStatus {
+        app_id: row.get(0)?,
+        state: row.get(1)?,
+        sub_state: row.get(2)?,
+        pid: row.get::<_, i64>(3)? as u32,
+        restarts: row.get::<_, i64>(4)? as u32,
+        result: row.get(5)?,
+        exit_code: row.get::<_, i64>(6)? as i32,
+        memory_bytes: row.get::<_, i64>(7)? as u64,
+        tasks: row.get::<_, i64>(8)? as u64,
+        last_error: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn row_to_app_deployment(row: &Row<'_>) -> rusqlite::Result<AppDeployment> {
+    Ok(AppDeployment {
+        id: row.get(0)?,
+        app_id: row.get(1)?,
+        user_id: row.get(2)?,
+        status: row.get(3)?,
+        stage: row.get(4)?,
+        error: row.get(5)?,
+        output: row.get(6)?,
+        requested_at: row.get(7)?,
+        started_at: row.get(8)?,
+        finished_at: row.get(9)?,
     })
 }
 

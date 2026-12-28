@@ -470,6 +470,54 @@ pub fn app_logs(path: &str, lines: &[String]) -> Value {
     })
 }
 
+/// Latest helper-measured app worker status.
+pub fn app_status(status: &store::AppStatus) -> Value {
+    json!({
+        "app_id": status.app_id,
+        "state": status.state,
+        "sub_state": status.sub_state,
+        "pid": status.pid,
+        "restarts": status.restarts,
+        "result": status.result,
+        "exit_code": status.exit_code,
+        "memory_bytes": status.memory_bytes,
+        "tasks": status.tasks,
+        "last_error": status.last_error,
+        "updated_at": status.updated_at,
+    })
+}
+
+/// One Composer deployment job.
+pub fn app_deployment(job: &store::AppDeployment) -> Value {
+    json!({
+        "id": job.id,
+        "app_id": job.app_id,
+        "user_id": job.user_id,
+        "status": job.status,
+        "stage": job.stage,
+        "error": job.error,
+        "output": job.output,
+        "requested_at": job.requested_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    })
+}
+
+/// App worker diagnostics plus log tail and latest deployment.
+pub fn app_diagnostics(view: &crate::control::AppDiagnosticsView) -> Value {
+    json!({
+        "app": app(&view.app),
+        "healthy": view.healthy,
+        "restart_policy": view.restart_policy,
+        "restart_sec": view.restart_sec,
+        "status": app_status(&view.status),
+        "log_path": view.log_path,
+        "log_lines": view.log_lines,
+        "log_text": view.log_lines.join("\n"),
+        "latest_deployment": view.latest_deployment.as_ref().map(app_deployment),
+    })
+}
+
 /// One optional domain sub-path route.
 pub fn domain_route(route: &store::DomainPathRoute) -> Value {
     json!({

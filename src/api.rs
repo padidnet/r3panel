@@ -292,6 +292,9 @@ impl App {
             routes::Handler::GetUserAppLogs => {
                 self.get_user_app_logs(request, params[0], params[1])
             }
+            routes::Handler::GetUserAppDiagnostics => {
+                self.get_user_app_diagnostics(request, params[0], params[1])
+            }
             routes::Handler::ListUserDomainRoutes => {
                 self.list_user_domain_routes(request, params[0], params[1])
             }
@@ -803,9 +806,22 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
             RouteAccess::SessionOnly
         }
-        Me | GetUser | GetUserLimits | GetUserBandwidth | GetUserUsage | ListUserKeys
-        | ListUserDatabases | ListDatabaseBackups | ListCronJobs | ListUserDomains
-        | GetUserDomain | ListUserApps | GetUserApp | GetUserAppLogs | ListUserDomainRoutes
+        Me
+        | GetUser
+        | GetUserLimits
+        | GetUserBandwidth
+        | GetUserUsage
+        | ListUserKeys
+        | ListUserDatabases
+        | ListDatabaseBackups
+        | ListCronJobs
+        | ListUserDomains
+        | GetUserDomain
+        | ListUserApps
+        | GetUserApp
+        | GetUserAppLogs
+        | GetUserAppDiagnostics
+        | ListUserDomainRoutes
         | ListUserBackups => RouteAccess::Scope(AccountRead),
         UserAction
         | AddUserKey
@@ -1115,6 +1131,9 @@ fn map_store(error: store::StoreError) -> ApiError {
         store::StoreError::MissingApp(_) => ApiError::not_found(),
         store::StoreError::BackupJobActive(_) => {
             ApiError::new(409, "conflict", "a backup or restore job is already active")
+        }
+        store::StoreError::AppDeployActive(_) => {
+            ApiError::new(409, "conflict", "an app deployment is already active")
         }
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")

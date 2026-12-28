@@ -292,6 +292,26 @@ impl App {
         Ok(super::Response::json(200, present::app_logs(&path, &lines)))
     }
 
+    pub(super) fn get_user_app_diagnostics(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        app_id: &str,
+    ) -> Result<super::Response, ApiError> {
+        let auth = self.authenticate(request)?;
+        let user = self.user_target(&auth, super::parse_user_id(id)?)?;
+        let app_id = parse_positive_id(app_id)?;
+        let app = self
+            .store
+            .app_by_id(app_id)
+            .map_err(super::map_store)?
+            .filter(|app| app.user_id == user.id)
+            .ok_or_else(ApiError::not_found)?;
+        let view = control::app_diagnostics(&self.store, &self.config, &user, &app)
+            .map_err(map_control)?;
+        Ok(super::Response::json(200, present::app_diagnostics(&view)))
+    }
+
     pub(super) fn list_user_domain_routes(
         &mut self,
         request: &super::Request,

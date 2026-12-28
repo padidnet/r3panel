@@ -8,10 +8,19 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path};
 
+use crate::config::Config;
 use crate::names;
 
 /// Supported app runtime labels.
-pub const RUNTIMES: &[&str] = &["python", "node", "lua", "binary", "custom"];
+pub const RUNTIMES: &[&str] = &["python", "node", "lua", "binary", "custom", "php"];
+/// Systemd restart policy used for generated app worker units.
+pub const APP_RESTART_POLICY: &str = "always";
+/// Delay between automatic app worker restarts (seconds).
+pub const APP_RESTART_SECONDS: u32 = 3;
+/// Maximum Composer deployment runtime (seconds).
+pub const DEPLOY_TIMEOUT_SECONDS: u32 = 900;
+/// Maximum stored deployment output characters.
+pub const DEPLOY_OUTPUT_LIMIT: usize = 8000;
 
 /// App validation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +48,7 @@ impl fmt::Display for AppError {
             ),
             Self::Runtime(value) => write!(
                 f,
-                "app runtime `{value}` must be one of python, node, lua, binary, custom"
+                "app runtime `{value}` must be one of python, node, lua, binary, custom, php"
             ),
             Self::WorkingDir => write!(
                 f,
@@ -113,6 +122,149 @@ pub fn validate_port(port: i64) -> Result<u16, AppError> {
     } else {
         Err(AppError::Port)
     }
+}
+
+/// Resolve the configured PHP CLI binary for one user PHP version.
+pub fn php_cli_bin(config: &Config, php_version: &str) -> Result<String, AppError> {
+    if !config
+        .php_versions
+        .iter()
+        .any(|version| version == php_version)
+    {
+        return Err(AppError::Command(format!(
+            "PHP version {php_version} is not configured"
+        )));
+    }
+    let binary = config.php_cli_bin.replace("{version}", php_version);
+    if binary.is_empty()
+        || !binary.starts_with('/')
+        || binary.len() > 4096
+        || binary.chars().any(|ch| ch.is_control() || ch == '\0')
+    {
+        return Err(AppError::Command(
+            "configured PHP CLI binary must be an absolute path".to_string(),
+        ));
+    }
+    let name = Path::new(&binary)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if is_shell_name(name) {
+        return Err(AppError::Command(
+            "shell executables are not allowed; run the interpreter/program directly".to_string(),
+        ));
+    }
+    Ok(binary)
+}
+
+fn is_shell_name(name: &str) -> bool {
+    matches!(
+        name,
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish" | "csh" | "tcsh"
+    )
+}
+
+/// Validate and resolve a PHP runtime worker command against the configured
+/// PHP CLI binary. `php` is accepted as a portable alias for the configured
+/// versioned CLI; the resulting argv always executes the configured binary.
+pub fn app_argv_for(
+    username: &str,
+    user_root: &Path,
+    runtime: &str,
+    command: &str,
+    php_bin: Option<&str>,
+) -> Result<Vec<String>, AppError> {
+    let mut tokens = tokenize_command(command)?;
+    if runtime == "php" {
+        let Some(php_bin) = php_bin else {
+            return Err(AppError::Command(
+                "php runtime requires a configured PHP CLI binary".to_string(),
+            ));
+        };
+        if !php_bin.starts_with('/') || php_bin.chars().any(|ch| ch.is_control() || ch == '\0') {
+            return Err(AppError::Command(
+                "configured PHP CLI binary must be an absolute path".to_string(),
+            ));
+        }
+        let php_name = Path::new(php_bin)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if is_shell_name(php_name) {
+            return Err(AppError::Command(
+                "shell executables are not allowed".to_string(),
+            ));
+        }
+        let first = tokens[0].as_str();
+        if first != "php" && first != php_name && first != php_bin {
+            return Err(AppError::Command(format!(
+                "php runtime command must start with `php` or `{php_name}`"
+            )));
+        }
+        tokens[0] = php_bin.to_string();
+        return Ok(tokens);
+    }
+    let executable = resolve_executable(username, user_root, &tokens[0])?;
+    tokens[0] = executable;
+    Ok(tokens)
+}
+
+/// Parsed `systemctl show` properties for one app unit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitStatus {
+    /// systemd `ActiveState`.
+    pub state: String,
+    /// systemd `SubState`.
+    pub sub_state: String,
+    /// systemd `MainPID`.
+    pub pid: u32,
+    /// systemd `NRestarts`.
+    pub restarts: u32,
+    /// systemd `Result`.
+    pub result: String,
+    /// systemd `ExecMainStatus`.
+    pub exit_code: i32,
+    /// systemd `MemoryCurrent`.
+    pub memory_bytes: u64,
+    /// systemd `TasksCurrent`.
+    pub tasks: u64,
+}
+
+/// Parse `systemctl show` key=value output for app worker diagnostics.
+pub fn parse_systemctl_show(output: &str) -> UnitStatus {
+    let mut status = UnitStatus {
+        state: "unknown".to_string(),
+        ..UnitStatus::default()
+    };
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "ActiveState" if !value.is_empty() => {
+                status.state = value.chars().take(32).collect();
+            }
+            "SubState" => status.sub_state = value.chars().take(64).collect(),
+            "MainPID" => status.pid = value.parse().unwrap_or(0),
+            "NRestarts" => status.restarts = value.parse().unwrap_or(0),
+            "Result" => status.result = value.chars().take(64).collect(),
+            "ExecMainStatus" => status.exit_code = value.parse().unwrap_or(0),
+            "MemoryCurrent" => status.memory_bytes = value.parse().unwrap_or(0),
+            "TasksCurrent" => status.tasks = value.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    status
+}
+
+/// Bound helper deployment/status output to the newest `max_chars` characters.
+pub fn tail_chars(input: &str, max_chars: usize) -> String {
+    let count = input.chars().count();
+    if count <= max_chars {
+        return input.to_string();
+    }
+    input.chars().skip(count - max_chars).collect()
 }
 
 /// Tokenize a command like a minimal shell (quotes/escapes, no expansions).
@@ -225,10 +377,7 @@ pub fn resolve_executable(
     if token.is_empty() || token.len() > 4096 || token.chars().any(|ch| ch.is_control()) {
         return Err(AppError::Command("executable is invalid".to_string()));
     }
-    let shell_name = token
-        .rsplit('/')
-        .next()
-        .is_some_and(|name| matches!(name, "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish"));
+    let shell_name = token.rsplit('/').next().is_some_and(is_shell_name);
     if shell_name {
         return Err(AppError::Command(
             "shell executables are not allowed; run the interpreter/program directly".to_string(),
@@ -373,6 +522,7 @@ mod tests {
             assert!(validate_name(bad).is_err(), "{bad}");
         }
         assert_eq!(validate_runtime("node").unwrap(), "node");
+        assert_eq!(validate_runtime("php").unwrap(), "php");
         assert!(validate_runtime("ruby").is_err());
         assert_eq!(validate_working_dir(".").unwrap(), ".");
         assert_eq!(validate_working_dir("app/server").unwrap(), "app/server");
@@ -429,5 +579,52 @@ mod tests {
         assert!(validate_env_json("[]").is_err());
         let file = render_env_file(r#"{"A":"x\"y","B":"ok"}"#).unwrap();
         assert!(file.contains("A=\"x\\\"y\""));
+    }
+    #[test]
+    fn php_runtime_uses_configured_cli_and_status_parser_reads_systemd() {
+        let config = Config::default();
+        let php = php_cli_bin(&config, "8.2").unwrap();
+        assert_eq!(php, "/usr/bin/php8.2");
+        let argv = app_argv_for(
+            "shop",
+            Path::new("/home"),
+            "php",
+            "php worker.php --flag 'a b'",
+            Some(&php),
+        )
+        .unwrap();
+        assert_eq!(
+            argv,
+            vec![
+                "/usr/bin/php8.2".to_string(),
+                "worker.php".to_string(),
+                "--flag".to_string(),
+                "a b".to_string()
+            ]
+        );
+        assert!(app_argv_for(
+            "shop",
+            Path::new("/home"),
+            "php",
+            "python3 worker.py",
+            Some(&php)
+        )
+        .is_err());
+        assert!(php_cli_bin(&config, "7.4").is_err());
+
+        let status = parse_systemctl_show(
+            "ActiveState=active\nSubState=running\nMainPID=4321\nNRestarts=2\nResult=success\nExecMainStatus=0\nMemoryCurrent=1048576\nTasksCurrent=4\n",
+        );
+        assert_eq!(status.state, "active");
+        assert_eq!(status.sub_state, "running");
+        assert_eq!(status.pid, 4321);
+        assert_eq!(status.restarts, 2);
+        assert_eq!(status.memory_bytes, 1_048_576);
+        assert_eq!(status.tasks, 4);
+        let missing = parse_systemctl_show("MemoryCurrent=[not set]\nMainPID=0\n");
+        assert_eq!(missing.state, "unknown");
+        assert_eq!(missing.memory_bytes, 0);
+        assert_eq!(tail_chars("abcdef", 3), "def");
+        assert_eq!(tail_chars("abc", 3), "abc");
     }
 }

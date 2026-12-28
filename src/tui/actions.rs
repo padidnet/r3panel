@@ -757,7 +757,7 @@ impl ActionKind {
             AddApp => "Add app",
             UpdateApp => "Update app",
             DeleteApp => "Delete app",
-            AppAction => "Start/stop/restart app",
+            AppAction => "Start/stop/restart/deploy app",
             AddDomainRoute => "Add domain path route",
             DeleteDomainRoute => "Delete domain path route",
             SetAuditLimit => "Set audit limit",
@@ -832,7 +832,7 @@ pub fn palette_for(
                     (SetUserOverrides, "Edit overrides"),
                     (UpdateApp, "Edit app"),
                     (DeleteApp, "Delete app"),
-                    (AppAction, "Start/stop/restart app"),
+                    (AppAction, "Start/stop/restart/deploy app"),
                     (CreateAccountBackup, "Create account backup"),
                     (RestoreAccountBackup, "Restore account backup"),
                 ] {
@@ -1402,7 +1402,7 @@ fn field_default(
         (AddApp | UpdateApp, "runtime") => text(
             "Runtime",
             "python".to_string(),
-            "python, node, lua, binary or custom",
+            "python, node, lua, binary, custom or php",
         ),
         (AddApp | UpdateApp, "working_dir") => {
             text("Working dir", ".".to_string(), "relative to home")
@@ -1428,7 +1428,11 @@ fn field_default(
             context.app_id.map(|id| id.to_string()).unwrap_or_default(),
             "app id",
         ),
-        (AppAction, "action") => text("Action", "restart".to_string(), "start, stop or restart"),
+        (AppAction, "action") => text(
+            "Action",
+            "restart".to_string(),
+            "start, stop, restart or deploy",
+        ),
         (AddDomainRoute, "user_id") | (DeleteDomainRoute, "user_id") => {
             text("User", user_default, "username or numeric id")
         }
@@ -2252,8 +2256,8 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 .or(form.context.app_id)
                 .ok_or_else(|| "`app_id` is required".to_string())?;
             let action = required(v("action"), "action")?;
-            if !matches!(action.as_str(), "start" | "stop" | "restart") {
-                return Err("`action` must be start, stop or restart".to_string());
+            if !matches!(action.as_str(), "start" | "stop" | "restart" | "deploy") {
+                return Err("`action` must be start, stop, restart or deploy".to_string());
             }
             let name = form
                 .context

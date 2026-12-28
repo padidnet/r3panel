@@ -2016,3 +2016,118 @@ fn orphaned_update_failure_records_only_active_jobs() {
     assert_eq!(completed.status, "completed");
     assert_eq!(completed.error, "");
 }
+
+#[test]
+fn php_worker_app_sync_and_composer_deploy_update_diagnostics() {
+    let mut fixture = fixture("php-app-worker");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                max_apps: Some(2),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    let app = fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "worker".to_string(),
+                runtime: "php".to_string(),
+                working_dir: "worker".to_string(),
+                command: "php worker.php".to_string(),
+                env_json: r#"{"MODE":"worker"}"#.to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    let unit = fixture.root.join("systemd/r3panel-app-shop-worker.service");
+    let unit_text = fs::read_to_string(&unit).unwrap();
+    assert!(unit_text.contains("ExecStart=\"/usr/bin/php8.2\" \"worker.php\""));
+    assert!(unit_text.contains("Restart=always"));
+    assert!(unit_text.contains("RestartSec=3"));
+    let status = fixture.store.app_status(app.id).unwrap().unwrap();
+    assert_eq!(status.state, "active");
+    assert_eq!(status.pid, 4242);
+
+    let worker_dir = fixture.config.user_root.join(&user.username).join("worker");
+    fs::create_dir_all(&worker_dir).unwrap();
+    let job = fixture
+        .store
+        .create_app_deployment(app.id, user.id, 4)
+        .unwrap();
+    let deploy_before = runner.log.len();
+    sync_app_deployments(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let deploy_log = runner.log[deploy_before..].join("\n");
+    assert!(deploy_log.contains("/usr/bin/systemd-run"));
+    assert!(deploy_log.contains("--slice=user-30000.slice"));
+    assert!(deploy_log.contains("--uid=shop"));
+    assert!(deploy_log.contains("--working-directory="));
+    assert!(deploy_log.contains("/usr/bin/composer install --no-dev"));
+    let deployed = fixture.store.app_deployment(job.id).unwrap().unwrap();
+    assert_eq!(deployed.status, "completed");
+    assert_eq!(deployed.output, "mock composer deploy ok\n");
+    assert!(fixture
+        .store
+        .latest_app_deployment(app.id)
+        .unwrap()
+        .is_some());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "app.deploy.completed"));
+
+    let python_app = fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 bot.py".to_string(),
+                env_json: "{}".to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            5,
+        )
+        .unwrap();
+    let failed_job = fixture
+        .store
+        .create_app_deployment(python_app.id, user.id, 6)
+        .unwrap();
+    sync_app_deployments(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let failed = fixture
+        .store
+        .app_deployment(failed_job.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status, "failed");
+    assert_eq!(
+        failed.error,
+        "deploy is only supported for php runtime apps"
+    );
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "app.deploy.failed"));
+    let missing = fixture.store.app_by_id(0).unwrap();
+    assert!(missing.is_none());
+}

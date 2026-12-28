@@ -2099,12 +2099,29 @@ pub fn remove_cron_job(
 fn validate_app_fields(
     user: &store::User,
     config: &config::Config,
+    limits: &packages::EffectiveLimits,
     fields: &store::AppFields,
 ) -> Result<store::AppFields, ControlError> {
     let name = apps::validate_name(&fields.name)?;
     let runtime = apps::validate_runtime(&fields.runtime)?;
     let working_dir = apps::validate_working_dir(&fields.working_dir)?;
-    let _ = apps::app_argv(&user.username, &config.user_root, &fields.command)?;
+    let php_bin = if runtime == "php" {
+        if !limits.php_enabled {
+            return Err(ControlError::Feature(
+                "PHP hosting is disabled for this user".to_string(),
+            ));
+        }
+        Some(apps::php_cli_bin(config, &limits.php)?)
+    } else {
+        None
+    };
+    let _ = apps::app_argv_for(
+        &user.username,
+        &config.user_root,
+        &runtime,
+        &fields.command,
+        php_bin.as_deref(),
+    )?;
     let command = fields.command.trim().to_string();
     let env_json = apps::validate_env_json(&fields.env_json)?;
     let port = match fields.port {
@@ -2139,7 +2156,7 @@ pub fn add_app(
         .ok_or(ControlError::MissingUser(user_id))?;
     let limits = effective_limits(store, &user)?;
     enforce_enabled_limit(store.user_apps(user_id)?.len(), limits.max_apps, "apps")?;
-    let validated = validate_app_fields(&user, config, fields)?;
+    let validated = validate_app_fields(&user, config, &limits, fields)?;
     let app = store.add_app(user_id, &validated, now)?;
     queue::enqueue(&config.run_dir, user_id)?;
     audit(
@@ -2175,7 +2192,8 @@ pub fn update_app(
     {
         return Err(ControlError::MissingApp(app_id));
     }
-    let validated = validate_app_fields(&user, config, fields)?;
+    let limits = effective_limits(store, &user)?;
+    let validated = validate_app_fields(&user, config, &limits, fields)?;
     let app = store
         .update_app(user_id, app_id, &validated, now)?
         .ok_or(ControlError::MissingApp(app_id))?;
@@ -2222,7 +2240,8 @@ pub fn delete_app(
     Ok(())
 }
 
-/// Start, stop or restart an app through desired state and the helper.
+/// Start, stop, restart or deploy an app through desired state and the helper.
+#[allow(clippy::cognitive_complexity)]
 pub fn app_action(
     store: &mut store::Store,
     config: &config::Config,
@@ -2238,13 +2257,51 @@ pub fn app_action(
         .app_by_id(app_id)?
         .filter(|app| app.user_id == user_id)
         .ok_or(ControlError::MissingApp(app_id))?;
+    if action == "deploy" {
+        if app.runtime != "php" {
+            return Err(ControlError::Feature(
+                "deploy is only supported for php runtime apps".to_string(),
+            ));
+        }
+        let user = store
+            .user(user_id)?
+            .ok_or(ControlError::MissingUser(user_id))?;
+        let limits = effective_limits(store, &user)?;
+        if !limits.php_enabled {
+            return Err(ControlError::Feature(
+                "PHP hosting is disabled for this user".to_string(),
+            ));
+        }
+        if limits.max_apps == 0 {
+            return Err(ControlError::Feature(
+                "app hosting is disabled for this user (max_apps is 0)".to_string(),
+            ));
+        }
+        if !app.enabled || !app.autostart {
+            return Err(ControlError::Feature(
+                "start the app before deploying".to_string(),
+            ));
+        }
+        apps::php_cli_bin(config, &limits.php)?;
+        let job = store.create_app_deployment(app.id, user_id, now)?;
+        queue::enqueue(&config.run_dir, user_id)?;
+        audit(
+            store,
+            actor,
+            user_id,
+            "app.deploy",
+            &format!("{} {} job {}", app.id, app.name, job.id),
+            now,
+        )?;
+        return Ok(app);
+    }
     let (enabled, autostart) = match action {
         "start" => (true, true),
         "stop" => (false, app.autostart),
         "restart" => (true, true),
         _ => {
             return Err(ControlError::Feature(
-                "app action must be start, stop or restart".to_string(),
+                "app action must be start, stop, restart or deploy".to_string(),
             ))
         }
     };
@@ -2261,6 +2318,56 @@ pub fn app_action(
         now,
     )?;
     Ok(updated)
+}
+
+/// Diagnostics snapshot for one app worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDiagnosticsView {
+    /// App definition.
+    pub app: store::App,
+    /// Latest helper-measured systemd status.
+    pub status: store::AppStatus,
+    /// Whether the unit is active/running according to the latest sample.
+    pub healthy: bool,
+    /// Generated systemd restart policy.
+    pub restart_policy: &'static str,
+    /// Generated systemd restart backoff delay in seconds.
+    pub restart_sec: u32,
+    /// App log path.
+    pub log_path: String,
+    /// Tail of the app log.
+    pub log_lines: Vec<String>,
+    /// Latest Composer deployment job, if any.
+    pub latest_deployment: Option<store::AppDeployment>,
+}
+
+/// Read status, restart policy, log tail and latest deployment for one app.
+pub fn app_diagnostics(
+    store: &store::Store,
+    config: &config::Config,
+    user: &store::User,
+    app: &store::App,
+) -> Result<AppDiagnosticsView, ControlError> {
+    let status = store
+        .app_status(app.id)?
+        .unwrap_or_else(|| store::AppStatus {
+            app_id: app.id,
+            state: "unknown".to_string(),
+            ..store::AppStatus::default()
+        });
+    let healthy = status.state == "active" && status.sub_state == "running";
+    let (log_path, log_lines) = app_log_lines(config, user, app, 40)?;
+    let latest_deployment = store.latest_app_deployment(app.id)?;
+    Ok(AppDiagnosticsView {
+        app: app.clone(),
+        status,
+        healthy,
+        restart_policy: apps::APP_RESTART_POLICY,
+        restart_sec: apps::APP_RESTART_SECONDS,
+        log_path,
+        log_lines,
+        latest_deployment,
+    })
 }
 
 /// Read the last `limit` lines (1-1000) of an app log as text.

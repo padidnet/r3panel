@@ -414,7 +414,8 @@
               "node",
               "lua",
               "binary",
-              "custom"
+              "custom",
+              "php"
             ],
             "type": "string"
           },
@@ -452,13 +453,124 @@
             "enum": [
               "start",
               "stop",
-              "restart"
+              "restart",
+              "deploy"
             ],
             "type": "string"
           }
         },
         "required": [
           "action"
+        ],
+        "type": "object"
+      },
+      "AppDeployment": {
+        "additionalProperties": false,
+        "properties": {
+          "app_id": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "output": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "integer"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "started_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app_id",
+          "error",
+          "finished_at",
+          "id",
+          "output",
+          "requested_at",
+          "stage",
+          "started_at",
+          "status",
+          "user_id"
+        ],
+        "type": "object"
+      },
+      "AppDiagnostics": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/App"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "latest_deployment": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AppDeployment"
+              }
+            ],
+            "nullable": true
+          },
+          "log_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "log_path": {
+            "type": "string"
+          },
+          "log_text": {
+            "type": "string"
+          },
+          "restart_policy": {
+            "type": "string"
+          },
+          "restart_sec": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppStatus"
+          }
+        },
+        "required": [
+          "app",
+          "healthy",
+          "latest_deployment",
+          "log_lines",
+          "log_path",
+          "log_text",
+          "restart_policy",
+          "restart_sec",
+          "status"
         ],
         "type": "object"
       },
@@ -481,6 +593,62 @@
           "path",
           "lines",
           "text"
+        ],
+        "type": "object"
+      },
+      "AppStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "app_id": {
+            "type": "integer"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pid": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restarts": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "sub_state": {
+            "type": "string"
+          },
+          "tasks": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app_id",
+          "exit_code",
+          "last_error",
+          "memory_bytes",
+          "pid",
+          "restarts",
+          "result",
+          "state",
+          "sub_state",
+          "tasks",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -649,7 +817,8 @@
               "node",
               "lua",
               "binary",
-              "custom"
+              "custom",
+              "php"
             ],
             "type": "string"
           },
@@ -2077,7 +2246,8 @@
               "node",
               "lua",
               "binary",
-              "custom"
+              "custom",
+              "php"
             ],
             "type": "string"
           },
@@ -4739,8 +4909,51 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Start, stop or restart a user app"
+        "summary": "Start, stop, restart or deploy a user app"
       }
+    },
+    "/v1/users/{user_id}/apps/{app_id}/diagnostics": {
+      "get": {
+        "operationId": "getUserAppDiagnostics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppDiagnostics"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get app worker status, restart policy, log tail and latest deployment"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/AppId"
+        }
+      ]
     },
     "/v1/users/{user_id}/apps/{app_id}/logs": {
       "get": {
@@ -6598,5 +6811,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 25
+  "x-r3panel-schema-version": 26
 }

@@ -585,9 +585,62 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     );
     fixture.json(&["cron", "remove", "carol", &job_id, "--json"], None);
 
+    // PHP worker apps, Composer deploy queue and diagnostics.
+    fixture.json(
+        &["user", "override", "carol", "--max-apps", "2", "--json"],
+        None,
+    );
+    let worker = fixture.json(
+        &[
+            "app",
+            "add",
+            "carol",
+            "worker",
+            "--runtime",
+            "php",
+            "--working-dir",
+            "worker",
+            "--command",
+            "php worker.php",
+            "--env-json",
+            r#"{"MODE":"worker"}"#,
+            "--no-port",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(worker["runtime"], json!("php"));
+    let worker_id = worker["id"].as_i64().unwrap();
+    fixture.json(&["app", "list", "carol", "--json"], None);
+    let diagnostics = fixture.json(&["app", "diagnostics", "carol", "worker", "--json"], None);
+    assert_eq!(diagnostics["healthy"], json!(false));
+    assert_eq!(diagnostics["restart_policy"], json!("always"));
+    assert_eq!(diagnostics["restart_sec"], json!(3));
+    assert_eq!(diagnostics["latest_deployment"], Value::Null);
+    let deployed = fixture.json(&["app", "deploy", "carol", "worker", "--json"], None);
+    assert_eq!(deployed["id"], json!(worker_id));
+    let diagnostics = fixture.json(&["app", "diagnostics", "carol", "worker", "--json"], None);
+    assert_eq!(diagnostics["latest_deployment"]["status"], json!("pending"));
+    fixture.rejects(
+        &[
+            "app",
+            "add",
+            "carol",
+            "badphp",
+            "--runtime",
+            "php",
+            "--command",
+            "python3 x.py",
+            "--json",
+        ],
+        None,
+    );
+    fixture.rejects(&["app", "diagnostics", "carol", "worker", "extra"], None);
+    fixture.json(&["app", "delete", "carol", "worker", "--json"], None);
+
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(25));
+    assert_eq!(status["schema_version"], json!(26));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture

@@ -438,6 +438,34 @@ impl Runner {
         Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
     }
 
+    fn run_capture(&mut self, program: &str, args: &[String]) -> Result<(bool, String), String> {
+        let line = format!("{program} {}", args.join(" "));
+        self.log.push(line.clone());
+        if self.mock {
+            #[cfg(test)]
+            if let Some(needle) = &self.fail_on {
+                if line.contains(needle) {
+                    return Ok((false, "mock failure".to_string()));
+                }
+            }
+            return Ok((true, "mock composer deploy ok\n".to_string()));
+        }
+        let output = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("{program}: {error}"))?;
+        let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&stderr);
+        }
+        Ok((output.status.success(), combined))
+    }
+
     fn sql(&mut self, sql: &str) -> Result<(), String> {
         self.run_mysql(sql, sql)
     }
@@ -1571,6 +1599,8 @@ fn reconcile(
     sync_cron_schedule(config, store, runner)?;
     sync_slices(config, store, runner)?;
     sync_backup_jobs(config, store)?;
+    sync_app_deployments(config, store, runner)?;
+    sync_all_app_statuses(config, store, runner)?;
     sync_usage(config, store, runner)
 }
 
@@ -2532,9 +2562,128 @@ fn sync_app_log_acl(
     Ok(())
 }
 
+fn write_app_env_file(
+    config: &config::Config,
+    runner: &Runner,
+    user: &store::User,
+    app: &store::App,
+) -> Result<PathBuf, String> {
+    let env_text = apps::render_env_file(&app.env_json)
+        .map_err(|error| format!("app {}: {error}", app.name))?;
+    let env_dir = names::app_env_dir(&config.run_dir, &user.username);
+    fs::create_dir_all(&env_dir).map_err(|error| format!("{}: {error}", env_dir.display()))?;
+    fs::set_permissions(&env_dir, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("{}: {error}", env_dir.display()))?;
+    let env_path = names::app_env_file(&config.run_dir, &user.username, &app.name);
+    let _ = write_atomic_file(&env_path, &env_text, 0o600)?;
+    if !runner.is_mock() {
+        let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+        let _ = std::os::unix::fs::chown(&env_dir, Some(uid), Some(uid));
+        let _ = std::os::unix::fs::chown(&env_path, Some(uid), Some(uid));
+    }
+    Ok(env_path)
+}
+
+fn sample_app_status(
+    config: &config::Config,
+    runner: &mut Runner,
+    user: &store::User,
+    app: &store::App,
+    desired_running: bool,
+    now: i64,
+) -> Result<store::AppStatus, String> {
+    let unit = names::app_service(&user.username, &app.name);
+    let unit_path = config.systemd_unit_dir.join(&unit);
+    let mut status = if runner.is_mock() {
+        store::AppStatus {
+            app_id: app.id,
+            state: if desired_running {
+                "active"
+            } else {
+                "inactive"
+            }
+            .to_string(),
+            sub_state: if desired_running { "running" } else { "dead" }.to_string(),
+            pid: if desired_running { 4242 } else { 0 },
+            restarts: 0,
+            result: "success".to_string(),
+            exit_code: 0,
+            memory_bytes: 0,
+            tasks: 0,
+            last_error: String::new(),
+            updated_at: now,
+        }
+    } else if unit_path.exists() {
+        let mut args = vec!["show".to_string(), unit, "--no-pager".to_string()];
+        for property in [
+            "ActiveState",
+            "SubState",
+            "MainPID",
+            "NRestarts",
+            "Result",
+            "ExecMainStatus",
+            "MemoryCurrent",
+            "TasksCurrent",
+        ] {
+            args.push("-p".to_string());
+            args.push(property.to_string());
+        }
+        if let Some(output) = runner.output("systemctl", &args)? {
+            let parsed = apps::parse_systemctl_show(&output);
+            store::AppStatus {
+                app_id: app.id,
+                state: parsed.state,
+                sub_state: parsed.sub_state,
+                pid: parsed.pid,
+                restarts: parsed.restarts,
+                result: parsed.result,
+                exit_code: parsed.exit_code,
+                memory_bytes: parsed.memory_bytes,
+                tasks: parsed.tasks,
+                last_error: String::new(),
+                updated_at: now,
+            }
+        } else {
+            store::AppStatus {
+                app_id: app.id,
+                state: "unknown".to_string(),
+                sub_state: String::new(),
+                result: String::new(),
+                last_error: "systemctl show failed".to_string(),
+                updated_at: now,
+                ..store::AppStatus::default()
+            }
+        }
+    } else {
+        store::AppStatus {
+            app_id: app.id,
+            state: "inactive".to_string(),
+            sub_state: "not-installed".to_string(),
+            result: String::new(),
+            updated_at: now,
+            ..store::AppStatus::default()
+        }
+    };
+    if status.state == "failed" {
+        let result = if status.result.is_empty() {
+            "failed"
+        } else {
+            status.result.as_str()
+        };
+        status.last_error = tls::short_error(&format!("{result} (exit {})", status.exit_code), 512);
+    } else if desired_running && matches!(status.state.as_str(), "inactive" | "failed") {
+        status.last_error = tls::short_error(
+            &format!("service is {} ({})", status.state, status.sub_state),
+            512,
+        );
+    }
+    Ok(status)
+}
+
+#[allow(clippy::cognitive_complexity)]
 fn sync_apps(
     config: &config::Config,
-    store: &store::Store,
+    store: &mut store::Store,
     runner: &mut Runner,
     user: &store::User,
     limits: &packages::EffectiveLimits,
@@ -2556,28 +2705,30 @@ fn sync_apps(
             if !app.enabled || !app.autostart {
                 continue;
             }
-            apps::app_argv(&user.username, &config.user_root, &app.command)
-                .map_err(|error| format!("app {}: {error}", app.name))?;
+            let php_bin = if app.runtime == "php" {
+                if !limits.php_enabled {
+                    return Err(format!(
+                        "app {}: PHP hosting is disabled for this user",
+                        app.name
+                    ));
+                }
+                Some(
+                    apps::php_cli_bin(config, &limits.php)
+                        .map_err(|error| format!("app {}: {error}", app.name))?,
+                )
+            } else {
+                None
+            };
+            apps::app_argv_for(
+                &user.username,
+                &config.user_root,
+                &app.runtime,
+                &app.command,
+                php_bin.as_deref(),
+            )
+            .map_err(|error| format!("app {}: {error}", app.name))?;
             desired_ids.insert(app.id);
-            let env_text = apps::render_env_file(&app.env_json)
-                .map_err(|error| format!("app {}: {error}", app.name))?;
-            let env_dir = names::app_env_dir(&config.run_dir, &user.username);
-            fs::create_dir_all(&env_dir)
-                .map_err(|error| format!("{}: {error}", env_dir.display()))?;
-            fs::set_permissions(&env_dir, fs::Permissions::from_mode(0o700))
-                .map_err(|error| format!("{}: {error}", env_dir.display()))?;
-            if !runner.is_mock() {
-                if let Some((uid, gid)) = owner {
-                    let _ = std::os::unix::fs::chown(&env_dir, Some(uid), Some(gid));
-                }
-            }
-            let env_path = names::app_env_file(&config.run_dir, &user.username, &app.name);
-            let _ = write_atomic_file(&env_path, &env_text, 0o600)?;
-            if !runner.is_mock() {
-                if let Some((uid, gid)) = owner {
-                    let _ = std::os::unix::fs::chown(&env_path, Some(uid), Some(gid));
-                }
-            }
+            write_app_env_file(config, runner, user, app)?;
             let log_path = names::app_log(&config.user_root, &user.username, &app.name);
             if let Some(parent) = log_path.parent() {
                 fs::create_dir_all(parent)
@@ -2651,6 +2802,264 @@ fn sync_apps(
     }
     if unit_changed {
         runner.exec("systemctl", &["daemon-reload".to_string()])?;
+    }
+    let now = now();
+    for app in &apps_list {
+        let desired = desired_ids.contains(&app.id);
+        let status = sample_app_status(config, runner, user, app, desired, now)?;
+        store
+            .upsert_app_status(&status)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn sync_all_app_statuses(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let now = now();
+    for user in store.users().map_err(|error| error.to_string())? {
+        let effective = user_effective_limits(store, &user)?;
+        let apps = store
+            .user_apps(user.id)
+            .map_err(|error| error.to_string())?;
+        for app in apps {
+            let desired =
+                user.state == "running" && effective.max_apps > 0 && app.enabled && app.autostart;
+            let status = sample_app_status(config, runner, &user, &app, desired, now)?;
+            store
+                .upsert_app_status(&status)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+struct DeployFailure {
+    stage: &'static str,
+    error: String,
+    output: String,
+}
+
+fn deployment_working_dir(
+    config: &config::Config,
+    user: &store::User,
+    app: &store::App,
+) -> Result<PathBuf, String> {
+    let home_path = names::home(&config.user_root, &user.username);
+    let mut dir = Dir::open(&home_path)?;
+    if app.working_dir != "." {
+        for component in app.working_dir.split('/') {
+            dir = dir
+                .child(component)
+                .map_err(|error| format!("working_dir {}: {error}", app.working_dir))?;
+        }
+    }
+    drop(dir);
+    Ok(if app.working_dir == "." {
+        home_path
+    } else {
+        home_path.join(&app.working_dir)
+    })
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn execute_app_deployment(
+    config: &config::Config,
+    store: &store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+    app: &store::App,
+    job: &store::AppDeployment,
+) -> Result<String, DeployFailure> {
+    let fail = |stage: &'static str, error: String| DeployFailure {
+        stage,
+        error,
+        output: String::new(),
+    };
+    if user.state != "running" {
+        return Err(fail("preparing", "user is not running".to_string()));
+    }
+    let limits = user_effective_limits(store, user).map_err(|error| fail("preparing", error))?;
+    if !limits.php_enabled {
+        return Err(fail(
+            "preparing",
+            "PHP hosting is disabled for this user".to_string(),
+        ));
+    }
+    if limits.max_apps == 0 {
+        return Err(fail(
+            "preparing",
+            "app hosting is disabled for this user (max_apps is 0)".to_string(),
+        ));
+    }
+    if app.runtime != "php" {
+        return Err(fail(
+            "preparing",
+            "deploy is only supported for php runtime apps".to_string(),
+        ));
+    }
+    if !app.enabled || !app.autostart {
+        return Err(fail("preparing", "app is stopped".to_string()));
+    }
+    let php_bin = apps::php_cli_bin(config, &limits.php)
+        .map_err(|error| fail("preparing", error.to_string()))?;
+    apps::app_argv_for(
+        &user.username,
+        &config.user_root,
+        &app.runtime,
+        &app.command,
+        Some(&php_bin),
+    )
+    .map_err(|error| fail("preparing", error.to_string()))?;
+    let working_dir =
+        deployment_working_dir(config, user, app).map_err(|error| fail("preparing", error))?;
+    let env_file =
+        write_app_env_file(config, runner, user, app).map_err(|error| fail("preparing", error))?;
+    store
+        .update_app_deployment_stage(job.id, "composer")
+        .map_err(|error| fail("composer", error.to_string()))?;
+
+    let uid =
+        u32::try_from(user.id).map_err(|_| fail("composer", "invalid user id".to_string()))?;
+    let unix_user = names::unix_user(&user.username);
+    let home = names::home(&config.user_root, &user.username);
+    let unit = format!("r3panel-deploy-{uid}-{}-{}", app.id, job.id);
+    let mut args = vec![
+        "--quiet".to_string(),
+        "--wait".to_string(),
+        "--pipe".to_string(),
+        "--collect".to_string(),
+        format!("--unit={unit}"),
+        format!("--slice=user-{uid}.slice"),
+        format!("--uid={unix_user}"),
+        format!("--gid={unix_user}"),
+        format!("--working-directory={}", working_dir.display()),
+        format!("--property=EnvironmentFile={}", env_file.display()),
+        format!("--setenv=HOME={}", home.display()),
+        format!("--setenv=USER={unix_user}"),
+        format!("--setenv=LOGNAME={unix_user}"),
+        format!(
+            "--setenv=COMPOSER_HOME={}",
+            home.join(".composer").display()
+        ),
+        format!(
+            "--setenv=COMPOSER_CACHE_DIR={}",
+            home.join(".cache").join("composer").display()
+        ),
+        "--setenv=COMPOSER_NO_INTERACTION=1".to_string(),
+        "--setenv=PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
+        format!("--property=RuntimeMaxSec={}", apps::DEPLOY_TIMEOUT_SECONDS),
+    ];
+    args.extend([
+        config.composer_bin.clone(),
+        "install".to_string(),
+        "--no-dev".to_string(),
+        "--no-interaction".to_string(),
+        "--no-progress".to_string(),
+        "--prefer-dist".to_string(),
+        "--optimize-autoloader".to_string(),
+    ]);
+    let (success, output) =
+        runner
+            .run_capture(&config.systemd_run_bin, &args)
+            .map_err(|error| DeployFailure {
+                stage: "composer",
+                error,
+                output: String::new(),
+            })?;
+    if !success {
+        return Err(DeployFailure {
+            stage: "composer",
+            error: "composer install failed".to_string(),
+            output,
+        });
+    }
+    Ok(output)
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn sync_app_deployments(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    let now = now();
+    let ids = store
+        .recover_pending_app_deployments(now)
+        .map_err(|error| error.to_string())?;
+    for id in ids {
+        let Some(job) = store
+            .claim_app_deployment(id, now)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        let app = match store
+            .app_by_id(job.app_id)
+            .map_err(|error| error.to_string())?
+        {
+            Some(app) if app.user_id == job.user_id => app,
+            _ => {
+                store
+                    .fail_app_deployment(job.id, "preparing", "app no longer exists", "", now)
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+        };
+        let user = match store.user(job.user_id).map_err(|error| error.to_string())? {
+            Some(user) => user,
+            None => {
+                store
+                    .fail_app_deployment(job.id, "preparing", "user no longer exists", "", now)
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+        };
+        match execute_app_deployment(config, store, runner, &user, &app, &job) {
+            Ok(output) => {
+                let bounded = apps::tail_chars(&output, apps::DEPLOY_OUTPUT_LIMIT);
+                store
+                    .complete_app_deployment(job.id, &bounded, now)
+                    .map_err(|error| error.to_string())?;
+                if app.enabled && app.autostart && user.state == "running" {
+                    let unit = names::app_service(&user.username, &app.name);
+                    runner.exec_ok("systemctl", &["try-restart".into(), unit]);
+                    if let Ok(limits) = user_effective_limits(store, &user) {
+                        let desired = limits.max_apps > 0 && app.enabled && app.autostart;
+                        if let Ok(status) =
+                            sample_app_status(config, runner, &user, &app, desired, now)
+                        {
+                            let _ = store.upsert_app_status(&status);
+                        }
+                    }
+                }
+                let _ = store.audit(
+                    None,
+                    Some(user.id),
+                    "app.deploy.completed",
+                    &format!("job {} app {} {}", job.id, app.id, app.name),
+                    now,
+                );
+            }
+            Err(failure) => {
+                let output = apps::tail_chars(&failure.output, apps::DEPLOY_OUTPUT_LIMIT);
+                let error = tls::short_error(&failure.error, 512);
+                eprintln!("app deployment {} failed: {error}", job.id);
+                store
+                    .fail_app_deployment(job.id, failure.stage, &error, &output, now)
+                    .map_err(|error| error.to_string())?;
+                let _ = store.audit(
+                    None,
+                    Some(user.id),
+                    "app.deploy.failed",
+                    &format!("job {} app {} {}: {error}", job.id, app.id, app.name),
+                    now,
+                );
+            }
+        }
     }
     Ok(())
 }

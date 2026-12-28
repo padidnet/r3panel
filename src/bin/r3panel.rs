@@ -48,8 +48,8 @@ Commands:
                                   terminal or read from one stdin line
   package list|add|update|remove ...
                                   manage hosting package definitions and limits and feature gates
-  app add|update|delete|list|start|stop|restart|logs <user> ...
-                                  manage long-running Python/Node/Lua/binary apps
+  app add|update|delete|list|start|stop|restart|deploy|logs|diagnostics <user> ...
+                                  manage long-running Python/Node/Lua/PHP/binary apps
   php versions [--json]           list installed PHP versions and global extensions
   status                          print panel status and resource counts
   audit [limit]                   list recent audit records (default 100, max 1000)

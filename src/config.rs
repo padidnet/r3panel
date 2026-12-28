@@ -37,6 +37,8 @@ pub struct Config {
     pub php_fpm_bin: String,
     /// PHP CLI binary; `{version}` is replaced.
     pub php_cli_bin: String,
+    /// Composer binary used for PHP app deployments.
+    pub composer_bin: String,
     /// Supported PHP versions.
     pub php_versions: Vec<String>,
     /// php-fpm service; `{version}` is replaced.
@@ -143,6 +145,7 @@ impl Default for Config {
             php_extension_dir: String::new(),
             php_fpm_bin: "php-fpm{version}".to_string(),
             php_cli_bin: "/usr/bin/php{version}".to_string(),
+            composer_bin: "/usr/bin/composer".to_string(),
             php_versions: vec![
                 "8.2".to_string(),
                 "8.3".to_string(),
@@ -273,6 +276,9 @@ impl Config {
                 "php_fpm_bin" => config.php_fpm_bin = word(key, value)?,
                 "php_cli_bin" => {
                     config.php_cli_bin = absolute(key, value)?.to_string_lossy().into_owned()
+                }
+                "composer_bin" => {
+                    config.composer_bin = absolute(key, value)?.to_string_lossy().into_owned()
                 }
                 "php_versions" => {
                     config.php_versions = value
@@ -635,6 +641,7 @@ mod tests {
         assert_eq!(config.user_root, PathBuf::from("/home"));
         assert_eq!(config.cron_include, PathBuf::from("/etc/cron.d/r3panel"));
         assert_eq!(config.systemd_run_bin, "/usr/bin/systemd-run");
+        assert_eq!(config.composer_bin, "/usr/bin/composer");
         assert_eq!(config.php_versions, vec!["8.2", "8.3", "8.4", "8.5"]);
         assert_eq!(config.brand_title, "r3panel");
         assert_eq!(config.brand_description, "rock-style control panel");

@@ -34,8 +34,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 25);
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.schema_version().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 26);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -72,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -650,7 +650,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -691,7 +691,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -781,7 +781,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -862,7 +862,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -927,7 +927,7 @@ fn v17_database_migrates_to_current_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -1058,7 +1058,7 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 25);
+    assert_eq!(copy.schema_version().unwrap(), 26);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());
@@ -1093,7 +1093,7 @@ fn v18_database_migrates_to_v19_with_email() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 25);
+    assert_eq!(store.migrate().unwrap(), 26);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.email, "");
     store.set_email("shop", "shop@example.com", 2).unwrap();
@@ -1101,4 +1101,109 @@ fn v18_database_migrates_to_v19_with_email() {
         store.user(user.id).unwrap().unwrap().email,
         "shop@example.com"
     );
+}
+
+#[test]
+fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
+    let path = temp_db("migrate-v25");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22,
+            SCHEMA_V23, SCHEMA_V24, SCHEMA_V25,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 25);
+    let user = add(&mut store, "shop", 30_000);
+    let existing = store
+        .add_app(
+            user.id,
+            &AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 bot.py".to_string(),
+                env_json: "{}".to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            2,
+        )
+        .unwrap();
+    assert_eq!(store.migrate().unwrap(), 26);
+    let preserved = store.app_by_id(existing.id).unwrap().unwrap();
+    assert_eq!(preserved.name, "bot");
+    let php = store
+        .add_app(
+            user.id,
+            &AppFields {
+                name: "worker".to_string(),
+                runtime: "php".to_string(),
+                working_dir: "worker".to_string(),
+                command: "php worker.php".to_string(),
+                env_json: r#"{"MODE":"worker"}"#.to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    assert_eq!(php.runtime, "php");
+
+    let status = AppStatus {
+        app_id: php.id,
+        state: "active".to_string(),
+        sub_state: "running".to_string(),
+        pid: 4321,
+        restarts: 2,
+        result: "success".to_string(),
+        exit_code: 0,
+        memory_bytes: 1024,
+        tasks: 3,
+        last_error: String::new(),
+        updated_at: 4,
+    };
+    store.upsert_app_status(&status).unwrap();
+    assert_eq!(store.app_status(php.id).unwrap().unwrap(), status);
+
+    let first = store.create_app_deployment(php.id, user.id, 5).unwrap();
+    assert_eq!(first.status, "pending");
+    assert!(matches!(
+        store.create_app_deployment(php.id, user.id, 6),
+        Err(StoreError::AppDeployActive(_))
+    ));
+    let claimed = store.claim_app_deployment(first.id, 6).unwrap().unwrap();
+    assert_eq!(claimed.status, "running");
+    assert_eq!(claimed.stage, "preparing");
+    store
+        .update_app_deployment_stage(first.id, "composer")
+        .unwrap();
+    store
+        .complete_app_deployment(first.id, "composer output", 7)
+        .unwrap();
+    let done = store.latest_app_deployment(php.id).unwrap().unwrap();
+    assert_eq!(done.status, "completed");
+    assert_eq!(done.stage, "completed");
+    assert_eq!(done.output, "composer output");
+    assert_eq!(done.finished_at, Some(7));
+
+    let second = store.create_app_deployment(php.id, user.id, 8).unwrap();
+    assert!(store.claim_app_deployment(second.id, 9).unwrap().is_some());
+    let pending = store.recover_pending_app_deployments(10).unwrap();
+    assert!(pending.is_empty());
+    let failed = store.latest_app_deployment(php.id).unwrap().unwrap();
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.stage, "interrupted");
+    store
+        .fail_app_deployment(second.id, "composer", "boom", "details", 11)
+        .unwrap();
+    let failed = store.app_deployment(second.id).unwrap().unwrap();
+    assert_eq!(failed.error, "boom");
+    assert_eq!(failed.output, "details");
 }

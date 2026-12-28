@@ -87,6 +87,7 @@ php_extension_dir =
 php_fpm_bin     = /usr/sbin/php-fpm{version}
 php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
+composer_bin    = /usr/bin/composer
 php_versions    = <detected installed versions>
 nginx_bin       = /usr/sbin/nginx
 nginx_service   = nginx
@@ -1347,23 +1348,55 @@ The helper evaluates effective limits before creating or enabling any resource:
 Stopping a user keeps enabled SFTP/Dufs/database access but disables web,
 PHP/app units and cron, and locks shell access; starting re-applies the gates.
 
-### Long-running apps
+### Long-running apps, PHP workers, Composer deploy and diagnostics
 
 Apps are direct-argv systemd services (no shell), one unit per
 `<username>/<app>`, running as the user in the standard user slice and the
 user's network namespace. Supported runtime labels are `python`, `node`, `lua`,
-`binary` and `custom`; the command's executable must stay under the user's home
-or an approved system prefix (`/usr/bin`, `/usr/local/bin`, `/bin`, etc.).
-Environment JSON is stored and written as a root-owned `0600` environment file
-in the run directory; app logs append to `<home>/logs/apps/<app>.log` and are
-tail-read by the panel through path-specific `setfacl` grants for the
-unprivileged `r3panel` service user (home/`logs` remain `0700`, log files
-`0600`). An optional port (1024–65535) allows a domain or route
-to reverse-proxy to the app through its veth address; with no port the app is a
-worker/bot. `autostart` controls whether enabling the user starts the app;
-`enabled`/start/stop/restart actions converge the unit. Deleting an app is
-rejected while a domain or route references it unless the relationship is
-removed first.
+`php`, `binary` and `custom`; the command's executable must stay under the
+user's home or an approved system prefix (`/usr/bin`, `/usr/local/bin`, `/bin`,
+etc.). For `runtime = "php"` the command must start with `php` (or the
+configured CLI basename, for example `php8.2`); the helper/validator resolves
+`php` to `php_cli_bin` with the account's effective PHP version (default
+`/usr/bin/php{version}`), requires PHP hosting enabled and configured for the
+account, and emits that absolute CLI path in `ExecStart` — other runtimes keep
+direct executable resolution. Environment JSON is stored and written as a
+root-owned `0600` environment file in the run directory; app logs append to
+`<home>/logs/apps/<app>.log` and are tail-read by the panel through
+path-specific `setfacl` grants for the unprivileged `r3panel` service user
+(home/`logs` remain `0700`, log files `0600`). An optional port (1024–65535)
+allows a domain or route to reverse-proxy to the app through its veth address;
+with no port the app is a worker/bot. `autostart` controls whether enabling the
+user starts the app; `enabled`/start/stop/restart actions converge the unit.
+Deleting an app is rejected while a domain or route references it unless the
+relationship is removed first.
+
+**Composer deploy path (schema v26):** `POST
+/v1/users/{user_id}/apps/{app_id}/actions` with `{"action":"deploy"}` (or
+`r3panel app deploy <user> <app>`) is accepted for enabled/autostart `php` apps
+when PHP/app hosting is enabled. One active `app_deployments` job per app is
+allowed; the helper claims it and runs the fixed command `composer_bin install
+--no-dev --no-interaction --no-progress --prefer-dist --optimize-autoloader`
+through `systemd-run` as the tenant in `user-<uid>.slice` with the app's
+working directory (validated under the home without symlinks), its
+`EnvironmentFile`, `COMPOSER_HOME=<home>/.composer`,
+`COMPOSER_CACHE_DIR=<home>/.cache/composer`, `COMPOSER_NO_INTERACTION=1`, and
+a 900-second `RuntimeMaxSec`. Output (bounded to
+the newest 8000 characters) and status/stage/error are stored in the job; on
+success the helper try-restarts the app unit and records `app.deploy.completed`
+(or `app.deploy.failed`). Interrupted running jobs are marked failed on the
+next reconcile.
+
+**Worker diagnostics:** the helper samples each app unit on reconcile with
+`systemctl show` (`ActiveState`, `SubState`, `MainPID`, `NRestarts`, `Result`,
+`ExecMainStatus`, `MemoryCurrent`, `TasksCurrent`) into `app_status`. `GET
+/v1/users/{user_id}/apps/{app_id}/diagnostics`, `r3panel app diagnostics <user>
+<app>`, and the WebUI Diagnostics modal report health (`active`/`running`),
+PID, restart count, systemd result/exit, memory/tasks, the generated restart
+policy (`always`) and backoff (`3s`), failure summary, last log tail and the
+latest Composer deployment output. The app log endpoint remains available for
+longer tails. Diagnostics are snapshots updated on reconcile, not a live
+stream.
 
 The per-user network namespace is named `r3panel-<username>`, with veth pair
 `r3h<uid>`/`r3n<uid>` and a deterministic `/30` in `10.200.0.0/16` derived from

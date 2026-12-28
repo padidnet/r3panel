@@ -19,6 +19,14 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- PHP worker runtime, Composer deployments and app diagnostics (schema v26):
+  `php` app runtime resolves commands to the account's configured `php_cli_bin`;
+  `app deploy` runs fixed Composer `install` as the tenant in the user slice
+  with bounded output and restarts the unit; helper samples systemd
+  state/PID/restarts/result/memory/tasks into `app_status`; API/CLI/WebUI
+  diagnostics report health, restart policy/backoff, log tail and latest
+  deployment (`GET /v1/users/{user_id}/apps/{app_id}/diagnostics`,
+  `r3panel app diagnostics`).
 - Per-user resource usage and combined database quota (schema v25):
   `GET /v1/users/{user_id}/usage`, `r3panel user usage <user>`, WebUI
   Resource usage card and TUI read mapping report home disk bytes, per-database

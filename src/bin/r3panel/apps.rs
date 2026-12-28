@@ -119,6 +119,15 @@ fn fields_from_args(
     Ok((fields.name.clone(), fields))
 }
 
+fn only_json_tail(args: &[String], used: usize, usage: &str) -> Result<(), Box<dyn Error>> {
+    for argument in args.iter().skip(used) {
+        if argument != "--json" {
+            return Err(format!("unexpected argument `{argument}`; {usage}").into());
+        }
+    }
+    Ok(())
+}
+
 fn required<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, Box<dyn Error>> {
     args.get(index)
         .map(String::as_str)
@@ -135,7 +144,7 @@ fn print_json(value: serde_json::Value) {
 pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
         println!(
-            "usage: app add|update|delete|list|start|stop|restart|logs <username> ... [--json]"
+            "usage: app add|update|delete|list|start|stop|restart|deploy|logs|diagnostics <username> ... [--json]"
         );
         return Ok(());
     }
@@ -239,9 +248,14 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        "start" | "stop" | "restart" => {
+        "start" | "stop" | "restart" | "deploy" => {
             let user_id = resolve_user(&store, required(args, 1, "username")?)?;
             let app = resolve_app(&store, user_id, required(args, 2, "app name")?)?;
+            only_json_tail(
+                args,
+                3,
+                "usage: app <start|stop|restart|deploy> <username> <app> [--json]",
+            )?;
             let updated = control::app_action(
                 &mut store,
                 &config,
@@ -253,6 +267,8 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             )?;
             if json {
                 print_json(present::app(&updated));
+            } else if args[0] == "deploy" {
+                println!("app {} {} deploy queued", updated.id, updated.name);
             } else {
                 println!(
                     "app {} {} enabled={}",
@@ -285,6 +301,53 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             } else {
                 println!("{path}");
                 for line in lines {
+                    println!("{line}");
+                }
+            }
+            Ok(())
+        }
+        "diagnostics" => {
+            let user_id = resolve_user(&store, required(args, 1, "username")?)?;
+            let app = resolve_app(&store, user_id, required(args, 2, "app name")?)?;
+            only_json_tail(args, 3, "usage: app diagnostics <username> <app> [--json]")?;
+            let user = store
+                .user(user_id)?
+                .ok_or_else(|| format!("user {user_id} does not exist"))?;
+            let view = control::app_diagnostics(&store, &config, &user, &app)?;
+            if json {
+                print_json(present::app_diagnostics(&view));
+            } else {
+                println!(
+                    "app {} {} healthy={} state={} sub_state={} pid={} restarts={} result={} exit_code={} memory_bytes={} tasks={} restart_policy={} restart_sec={} updated_at={}",
+                    view.app.id,
+                    view.app.name,
+                    view.healthy,
+                    view.status.state,
+                    view.status.sub_state,
+                    view.status.pid,
+                    view.status.restarts,
+                    view.status.result,
+                    view.status.exit_code,
+                    view.status.memory_bytes,
+                    view.status.tasks,
+                    view.restart_policy,
+                    view.restart_sec,
+                    view.status.updated_at
+                );
+                if !view.status.last_error.is_empty() {
+                    println!("last_error: {}", view.status.last_error);
+                }
+                if let Some(job) = &view.latest_deployment {
+                    println!(
+                        "latest_deployment id={} status={} stage={} error={}",
+                        job.id, job.status, job.stage, job.error
+                    );
+                    if !job.output.is_empty() {
+                        println!("{}", job.output);
+                    }
+                }
+                println!("{}", view.log_path);
+                for line in &view.log_lines {
                     println!("{line}");
                 }
             }

@@ -1035,6 +1035,7 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "listUserApps" => ("app list", "Users detail apps"),
         "getUserApp" => ("app list", "Users detail apps"),
         "getUserAppLogs" => ("app logs", "Users detail app logs"),
+        "getUserAppDiagnostics" => ("app diagnostics", "Users detail apps diagnostics"),
         "listDomainRoutes" => ("domain route list", "Domains detail routes"),
         "listUserBackups" => ("backup list", "Users detail backups"),
         _ => return None,
@@ -1084,7 +1085,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 28);
+    assert_eq!(mapped_reads, 29);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -1223,7 +1224,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 55, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 56, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template

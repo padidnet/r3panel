@@ -525,8 +525,19 @@ pub fn app_unit(
     } else {
         home.join(&app.working_dir)
     };
-    let argv = crate::apps::app_argv(&account.username, &config.user_root, &app.command)
-        .map_err(|error| error.to_string())?;
+    let php_bin = if app.runtime == "php" {
+        Some(crate::apps::php_cli_bin(config, &account.php).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let argv = crate::apps::app_argv_for(
+        &account.username,
+        &config.user_root,
+        &app.runtime,
+        &app.command,
+        php_bin.as_deref(),
+    )
+    .map_err(|error| error.to_string())?;
     let exec_start = crate::apps::systemd_exec_start(&argv);
     let env_file = names::app_env_file(&config.run_dir, &account.username, &app.name);
     let log_file = names::app_log(&config.user_root, &account.username, &app.name);
@@ -548,8 +559,8 @@ pub fn app_unit(
          NetworkNamespacePath={netns}\n\
          EnvironmentFile=-{env_file}\n\
          ExecStart={exec_start}\n\
-         Restart=always\n\
-         RestartSec=3\n\
+         Restart={restart_policy}\n\
+         RestartSec={restart_sec}\n\
          StandardOutput=append:{log_file}\n\
          StandardError=append:{log_file}\n\
          NoNewPrivileges=yes\n\
@@ -571,6 +582,8 @@ pub fn app_unit(
          WantedBy=multi-user.target\n",
         app_name = app.name,
         runtime = app.runtime,
+        restart_policy = crate::apps::APP_RESTART_POLICY,
+        restart_sec = crate::apps::APP_RESTART_SECONDS,
         working = working_dir.display(),
         env_file = env_file.display(),
         log_file = log_file.display(),
@@ -1197,6 +1210,15 @@ mod tests {
         assert!(app_unit.contains("NetworkNamespacePath=/run/netns/r3panel-shop"));
         assert!(app_unit.contains("StandardOutput=append:/home/shop/logs/apps/bot.log"));
         assert!(app_unit.contains("BindReadOnlyPaths=/run/mysqld/mysqld.sock"));
+        let php_app = crate::store::App {
+            runtime: "php".to_string(),
+            command: "php worker.php".to_string(),
+            ..app
+        };
+        let php_unit = app_unit(&user, &php_app, &cfg).unwrap();
+        assert!(php_unit.contains("ExecStart=\"/usr/bin/php8.2\" \"worker.php\""));
+        assert!(php_unit.contains("Restart=always"));
+        assert!(php_unit.contains("RestartSec=3"));
     }
 
     #[test]

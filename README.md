@@ -9,9 +9,9 @@ One user is one hosting account:
 - one user-owned home (`/home/<username>`),
 - zero or more domains mapped to PHP, static or app targets, with optional
   per-domain PHP settings/extensions and static/app sub-path routes,
-- zero or more long-running apps (Python, Node.js, Lua, binary or custom
+- zero or more long-running apps (Python, Node.js, Lua, PHP, binary or custom
   command) running as systemd services inside the user's slice and private
-  network namespace,
+  network namespace, with Composer deploys and sampled worker diagnostics,
 - zero or more prefixed MariaDB databases (`<username>_<suffix>`, unix_socket
   auth plus optional per-database password users with encrypted
   secrets/rotation),
@@ -97,6 +97,7 @@ r3panel token add shop --name deploy --scope files:read --scope files:write
 r3panel token list shop            # scoped API tokens for automation
 r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel user usage shop            # disk, database, quota, CPU/memory/tasks/IO usage
+r3panel app diagnostics shop bot   # worker state, restarts, backoff, log tail and deploy status
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
 r3panel metrics                    # Prometheus text; --json for throttle + operational counters
@@ -294,6 +295,8 @@ per-domain TLS mode/status/expiry/error metadata for ACME issuance and HTTPS
 redirects;
 schema v25 adds per-database byte sizes, per-user usage snapshots and combined
 home+database quota enforcement (over-quota databases become recovery-only);
+schema v26 adds the `php` app worker runtime, helper-sampled app status and
+Composer deployment jobs;
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

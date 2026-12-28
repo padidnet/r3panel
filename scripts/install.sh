@@ -154,7 +154,7 @@ ensure_dir() {
 install_packages() {
     [ "$NO_PACKAGES" -eq 1 ] && return 0
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required unless --no-packages is used"
-    packages="nginx mariadb-server cron openssh-server curl wget tar openssl ca-certificates bind9-dnsutils acl"
+    packages="nginx mariadb-server cron openssh-server curl wget tar openssl ca-certificates bind9-dnsutils acl composer"
     DEBIAN_FRONTEND=noninteractive apt-get update
     desired_versions=${R3PANEL_PHP_VERSIONS:-"8.2 8.3 8.4 8.5"}
     php_packages=
@@ -1238,6 +1238,7 @@ php_extension_dir =
 php_fpm_bin     = /usr/sbin/php-fpm{version}
 php_fpm_service = php{version}-fpm
 php_cli_bin     = /usr/bin/php{version}
+composer_bin    = /usr/bin/composer
 php_versions    = $PHP_VERSIONS
 nginx_bin       = $NGINX_BIN
 nginx_service   = nginx

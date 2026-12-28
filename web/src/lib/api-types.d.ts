@@ -508,6 +508,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{user_id}/apps/{app_id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        /** Get app worker status, restart policy, log tail and latest deployment */
+        get: operations["getUserAppDiagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{user_id}/apps/{app_id}/logs": {
         parameters: {
             query?: never;
@@ -950,7 +970,7 @@ export interface components {
             name: string;
             port: number | null;
             /** @enum {string} */
-            runtime: "python" | "node" | "lua" | "binary" | "custom";
+            runtime: "python" | "node" | "lua" | "binary" | "custom" | "php";
             updated_at: number;
             user_id: number;
             /** @default . */
@@ -958,12 +978,49 @@ export interface components {
         };
         AppAction: {
             /** @enum {string} */
-            action: "start" | "stop" | "restart";
+            action: "start" | "stop" | "restart" | "deploy";
+        };
+        AppDeployment: {
+            app_id: number;
+            error: string;
+            finished_at: number | null;
+            id: number;
+            output: string;
+            requested_at: number;
+            stage: string;
+            started_at: number | null;
+            /** @enum {string} */
+            status: "pending" | "running" | "completed" | "failed";
+            user_id: number;
+        };
+        AppDiagnostics: {
+            app: components["schemas"]["App"];
+            healthy: boolean;
+            latest_deployment: components["schemas"]["AppDeployment"] | null;
+            log_lines: string[];
+            log_path: string;
+            log_text: string;
+            restart_policy: string;
+            restart_sec: number;
+            status: components["schemas"]["AppStatus"];
         };
         AppLogs: {
             lines: string[];
             path: string;
             text: string;
+        };
+        AppStatus: {
+            app_id: number;
+            exit_code: number;
+            last_error: string;
+            memory_bytes: number;
+            pid: number;
+            restarts: number;
+            result: string;
+            state: string;
+            sub_state: string;
+            tasks: number;
+            updated_at: number;
         };
         AuditEntry: {
             action: string;
@@ -1021,7 +1078,7 @@ export interface components {
             name: string;
             port?: number | null;
             /** @enum {string} */
-            runtime: "python" | "node" | "lua" | "binary" | "custom";
+            runtime: "python" | "node" | "lua" | "binary" | "custom" | "php";
             /** @default . */
             working_dir: string;
         };
@@ -1399,7 +1456,7 @@ export interface components {
             name?: string;
             port?: number | null;
             /** @enum {string} */
-            runtime?: "python" | "node" | "lua" | "binary" | "custom";
+            runtime?: "python" | "node" | "lua" | "binary" | "custom" | "php";
             /** @default . */
             working_dir: string;
         };
@@ -2788,6 +2845,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppLogs"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getUserAppDiagnostics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppDiagnostics"];
                 };
             };
             401: components["responses"]["Unauthorized"];

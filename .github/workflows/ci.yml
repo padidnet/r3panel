@@ -65,7 +65,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             nginx mariadb-server php8.2-fpm php8.2-cli php8.2-mysql \
             cron openssh-server openssh-client sshpass curl wget tar unzip coreutils jq sqlite3 openssl acl \
-            software-properties-common
+            composer software-properties-common
       - name: build
         run: cargo build --locked
       - name: real integration

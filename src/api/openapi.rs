@@ -48,7 +48,7 @@ fn build() -> String {
             "description": DESCRIPTION,
             "license": {"name": "MIT OR Apache-2.0"}
         },
-        "x-r3panel-schema-version": 25,
+        "x-r3panel-schema-version": 26,
         "servers": [
             {
                 "url": "https://panel.example.com",

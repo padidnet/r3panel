@@ -2825,7 +2825,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(25));
+    assert_eq!(status_value["schema_version"], json!(26));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -3100,7 +3100,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(25));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(26));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -3912,4 +3912,145 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         tested, expected,
         "optional-field acceptance probes drifted from OpenAPI"
     );
+}
+
+#[test]
+fn php_app_workers_deploy_and_diagnostics_are_account_scoped() {
+    let mut fixture = fixture("php-app-worker");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    grant_overrides(
+        &mut fixture.app,
+        &alice,
+        crate::packages::UserOverrides {
+            max_apps: Some(2),
+            ..Default::default()
+        },
+    );
+    grant_overrides(
+        &mut fixture.app,
+        &bob,
+        crate::packages::UserOverrides {
+            max_apps: Some(2),
+            ..Default::default()
+        },
+    );
+    let app = &mut fixture.app;
+    let (_root_cookie, _root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
+
+    let created = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"name":"worker","runtime":"php","working_dir":"worker","command":"php worker.php"}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let created_value = value(&created);
+    let app_id = created_value["id"].as_i64().unwrap();
+    assert_eq!(created_value["runtime"], json!("php"));
+
+    let invalid = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"name":"bad","runtime":"php","command":"python3 worker.py"}"#),
+    ));
+    assert_eq!(invalid.status, 400, "{}", invalid.body);
+
+    let python_app = app
+        .store
+        .add_app(
+            alice.id,
+            &store::AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "python3 bot.py".to_string(),
+                env_json: "{}".to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            now(),
+        )
+        .unwrap();
+
+    let forbidden = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/apps/{app_id}/diagnostics", alice.id),
+        &bob_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(forbidden.status, 403);
+    let ok = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/apps/{app_id}/diagnostics", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let diagnostic = value(&ok);
+    assert_eq!(diagnostic["healthy"], json!(false));
+    assert_eq!(diagnostic["status"]["state"], json!("unknown"));
+    assert_eq!(diagnostic["restart_policy"], json!("always"));
+    assert_eq!(diagnostic["restart_sec"], json!(3));
+    assert_eq!(diagnostic["latest_deployment"], Value::Null);
+
+    let deployed = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps/{app_id}/actions", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"action":"deploy"}"#),
+    ));
+    assert_eq!(deployed.status, 200, "{}", deployed.body);
+    let deployment = app.store.latest_app_deployment(app_id).unwrap().unwrap();
+    assert_eq!(deployment.status, "pending");
+    let duplicate = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps/{app_id}/actions", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"action":"deploy"}"#),
+    ));
+    assert_eq!(duplicate.status, 409, "{}", duplicate.body);
+    let diagnostics = app.handle(authed(
+        "GET",
+        &format!("/v1/users/{}/apps/{app_id}/diagnostics", alice.id),
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(diagnostics.status, 200);
+    let diagnostics = value(&diagnostics);
+    assert_eq!(diagnostics["latest_deployment"]["status"], json!("pending"));
+    assert!(diagnostics["log_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("worker.log"));
+
+    let not_php = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps/{}/actions", alice.id, python_app.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"action":"deploy"}"#),
+    ));
+    assert_eq!(not_php.status, 403, "{}", not_php.body);
+
+    let forbidden_deploy = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/apps/{app_id}/actions", alice.id),
+        &bob_cookie,
+        &bob_csrf,
+        Some(r#"{"action":"deploy"}"#),
+    ));
+    assert_eq!(forbidden_deploy.status, 403);
 }
