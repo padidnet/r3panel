@@ -510,7 +510,7 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
       log: (message: string) => console.info("[unkernel]", message),
       onOutput: (bytes: Uint8Array) => {
         const text = new TextDecoder().decode(bytes);
-        if (text.trim()) console.info("[guest]", text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd());
+        if (text.trim()) console.debug("[guest]", text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd());
       },
     });
 

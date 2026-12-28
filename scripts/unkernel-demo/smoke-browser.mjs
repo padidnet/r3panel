@@ -140,6 +140,13 @@ try {
     if (message.type() === "error") consoleErrors.push(line);
   });
   page.on("requestfailed", (request) => consoleLines.push(`[requestfailed] ${request.url()} ${request.failure()?.errorText ?? ""}`));
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      const line = `[http ${response.status()}] ${response.url()}`;
+      consoleLines.push(line);
+      if (response.status() >= 500) consoleErrors.push(line);
+    }
+  });
 
   const started = Date.now();
   log(`navigating ${url}\n`);
@@ -201,7 +208,7 @@ try {
     } catch {}
   }
 } finally {
-  for (const line of consoleLines.filter((l) => l.startsWith("[error]") || l.startsWith("[warning]") || l.includes("[r3panel-demo]") || l.includes("[unkernel]") || l.includes("[guest]"))) {
+  for (const line of consoleLines.filter((l) => l.startsWith("[error]") || l.startsWith("[warning]") || l.startsWith("[http") || l.startsWith("[requestfailed]") || l.includes("[r3panel-demo]") || l.includes("[unkernel]"))) {
     log(`${line}\n`);
   }
   for (const line of pageErrors) log(`PAGEERROR ${line}\n`);
