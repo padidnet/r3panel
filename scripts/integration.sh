@@ -897,7 +897,7 @@ wait_for "usage snapshot recorded" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user usage store --json |
   jq -e '\''.updated_at > 0 and .disk_bytes > 0 and .database_bytes > 0 and .over_quota == true and .database_over_quota == true'\'' >/dev/null'
 test -f /home/store/logs/apps/rotate-probe.log.1
-api GET "/v1/users/$SHOP_ID/usage" >/tmp/usage-api.json
+root_api GET "/v1/users/$SHOP_ID/usage" >/tmp/usage-api.json
 jq -e '.over_quota == true and .database_over_quota == true and .app_log_bytes > 0 and .quota_mb == 1' /tmp/usage-api.json >/dev/null
 if runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "INSERT INTO quota_probe VALUES ('blocked')" >/dev/null 2>&1; then
     echo "over-quota database write was accepted" >&2
