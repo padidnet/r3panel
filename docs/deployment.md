@@ -1348,6 +1348,21 @@ The helper evaluates effective limits before creating or enabling any resource:
 Stopping a user keeps enabled SFTP/Dufs/database access but disables web,
 PHP/app units and cron, and locks shell access; starting re-applies the gates.
 
+Suspension is a distinct `suspended` lifecycle state that blocks every access
+path: `r3panel user suspend <user> [--reason TEXT]` (or root API
+`POST /v1/users/{id}/actions` with `{"action":"suspend","reason":"..."}`)
+revokes the user's panel sessions and rejects new logins, then queues the
+helper. The helper removes the readiness marker, shared/isolated PHP pools and
+app units, removes managed SSH keys and locks the OS account, stops/disables
+the Dufs and files socket units, removes the user's netns, clears the cron
+dispatcher entry, skips the user in the nginx map/TLS generation, and revokes
+database grants from both the tenant account and its per-database password
+accounts. The last active root account cannot be suspended. `user resume`
+returns the account to `stopped`; the helper restores SFTP access/authorized
+keys and database grants (database password accounts are re-upserted), and
+`user start` restores web/PHP/files/app/cron service. Suspension and resume are
+audited and add notifications to the user's inbox.
+
 ### Long-running apps, PHP workers, Composer deploy and diagnostics
 
 Apps are direct-argv systemd services (no shell), one unit per
@@ -1407,6 +1422,38 @@ namespace IP. Hosts that disallow namespace creation (for example restricted
 CI containers) log a helper warning and continue provisioning without netns;
 full app networking requires the helper's `CAP_SYS_ADMIN`/`CAP_NET_ADMIN`
 capabilities in the systemd unit.
+
+### Suspension, TOTP two-factor auth and notifications (schema v27)
+
+`suspended` is stored on `users` with `suspended_at`/`suspended_reason`;
+`suspend`/`resume` are exposed through CLI (`r3panel user suspend|resume`),
+the root API/TUI (`SuspendUser` action), and the WebUI account panel.
+
+TOTP uses RFC 6238 HMAC-SHA1, 6 digits, 30-second steps, a ±1 step window and
+replay protection through `user_totp.last_used_step`. A self-service session
+calls `POST /v1/auth/totp/setup` (`{}`) to get a pending base32 secret and
+`otpauth://` URI, then `POST /v1/auth/totp/enable` with `{"code":"123456"}` to
+confirm and receive eight one-time recovery codes (`r3panel user totp-status`
+shows enrollment). The 160-bit secret is sealed with the local state key
+(`secrets.key`, AAD `totp:<user_id>`); recovery codes are stored only as
+SHA-256 hashes in `user_recovery_codes` and are consumed once. Once enabled,
+`POST /v1/auth/login` requires `totp_code` (TOTP or recovery code); omitting it
+returns `401` with code `totp_required`, and HTTP Basic auth (files/Adminer
+auth_request) is rejected while TOTP is enabled. `POST /v1/auth/totp/disable`
+requires the current password plus a TOTP/recovery code and revokes the
+account's other sessions. Scoped API tokens continue to authenticate
+independently.
+
+Notifications are a bounded per-user inbox (`notifications`) with
+category/severity/message/read state. Control/helper events add entries for
+account suspension/resume, TOTP enable/disable/recovery use, backup and
+Composer deploy completion/failure, combined database quota transitions, and
+bandwidth warning/limit events. Users read their inbox with `GET
+/v1/auth/notifications` (or the WebUI bell) and mark one entry or all unread
+entries with `POST /v1/auth/notifications/read` (`{"id":N}` or `{"all":true}`);
+CLI operators can use `r3panel notification list|read <user>`. Operator
+mutations remain scoped to the authenticated user id, so one account cannot
+read or mark another's notifications.
 
 ### PHP versions, settings and isolated mode
 

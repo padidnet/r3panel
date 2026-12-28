@@ -52,7 +52,7 @@ pub fn decode_base32(text: &str) -> Option<Vec<u8>> {
         .filter(|byte| !byte.is_ascii_whitespace())
         .map(|byte| byte.to_ascii_uppercase())
         .collect();
-    if normalized.is_empty() || normalized.iter().any(|byte| *byte == b'=') {
+    if normalized.is_empty() || normalized.contains(&b'=') {
         return None;
     }
     let mut out = Vec::new();

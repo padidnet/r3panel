@@ -98,6 +98,10 @@ r3panel token list shop            # scoped API tokens for automation
 r3panel user bandwidth shop        # current-month transfer usage and limit
 r3panel user usage shop            # disk, database, quota, CPU/memory/tasks/IO usage
 r3panel app diagnostics shop bot   # worker state, restarts, backoff, log tail and deploy status
+r3panel user suspend shop --reason "abuse report"
+r3panel user resume shop
+r3panel user totp-status shop      # TOTP enrollment and remaining recovery codes
+r3panel notification list shop     # per-user inbox (list/read)
 r3panel status                     # panel counts, queue and schema
 r3panel audit 50                   # recent audited actions
 r3panel metrics                    # Prometheus text; --json for throttle + operational counters
@@ -139,7 +143,11 @@ automation: `Authorization: Bearer` for the JSON API and Basic
 revocation. Users manage only their own hosting account and can change their
 own password; `root` sees all, manages users and their resources, and can read
 aggregate throttle counters at `/v1/metrics`; the same identity-free counters
-are exported as Prometheus gauges at `/v1/metrics/prometheus`. Production
+are exported as Prometheus gauges at `/v1/metrics/prometheus`. Optional
+per-user TOTP two-factor authentication (`/v1/auth/totp`, authenticator code at
+login, one-use recovery codes, password+code re-auth to disable; HTTP Basic is
+rejected while enabled) and a per-user notification inbox
+(`/v1/auth/notifications`) are available for all accounts. Production
 cookies are `Secure`, so the API must be reached over HTTPS. The OpenAPI 3.0
 document is served at `/v1/openapi.json`.
 
@@ -297,6 +305,9 @@ schema v25 adds per-database byte sizes, per-user usage snapshots and combined
 home+database quota enforcement (over-quota databases become recovery-only);
 schema v26 adds the `php` app worker runtime, helper-sampled app status and
 Composer deployment jobs;
+schema v27 adds the `suspended` lifecycle state, TOTP two-factor auth
+(sealed secret, hashed one-use recovery codes, login replay protection) and a
+per-user notification inbox;
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

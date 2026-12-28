@@ -973,6 +973,220 @@ wait_for "PHP worker healthy after deploy" sh -c '
   jq -e '\''.healthy == true and .status.pid > 0'\'' >/dev/null'
 root_api GET "/v1/users/$SHOP_ID/apps/$APP_ID/diagnostics" >/tmp/app-diag-deployed.json
 jq -e '.latest_deployment.status == "completed" and (.latest_deployment.output | length) > 0' /tmp/app-diag-deployed.json >/dev/null
+log "TOTP two-factor login, notifications and account suspension lifecycle"
+STORE_PASSWORD="$NEW_SHOP_PASSWORD"
+export STORE_PASSWORD
+curl -sS -D /tmp/store-session.headers -o /tmp/store-session.json -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login
+STORE_COOKIE="$(grep -i '^set-cookie:' /tmp/store-session.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
+STORE_CSRF="$(jq -r .csrf /tmp/store-session.json)"
+test -n "$STORE_COOKIE"
+test -n "$STORE_CSRF"
+export STORE_COOKIE STORE_CSRF
+store_api() {
+    sa_method=$1
+    sa_path=$2
+    sa_data=${3:-}
+    if [ -n "$sa_data" ]; then
+        curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $STORE_COOKIE" -H "X-CSRF-Token: $STORE_CSRF" \
+            -H 'Content-Type: application/json' -X "$sa_method" -d "$sa_data" "https://127.0.0.1:8443$sa_path"
+    else
+        curl -sS -H "Host: $PANEL_HOST" -H "Cookie: $STORE_COOKIE" -H "X-CSRF-Token: $STORE_CSRF" \
+            -X "$sa_method" "https://127.0.0.1:8443$sa_path"
+    fi
+}
+totp_code() {
+    /usr/bin/php8.2 -r '
+        $secret = strtoupper(preg_replace("/[^A-Z2-7]/i", "", $argv[1]));
+        $alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        $bits = "";
+        foreach (str_split($secret) as $ch) {
+            $pos = strpos($alphabet, $ch);
+            if ($pos === false) { exit(1); }
+            $bits .= str_pad(decbin($pos), 5, "0", STR_PAD_LEFT);
+        }
+        $key = "";
+        foreach (str_split($bits, 8) as $byte) {
+            if (strlen($byte) === 8) {
+                $key .= chr(bindec($byte));
+            }
+        }
+        $counter = pack("N2", 0, intdiv(time(), 30));
+        $hash = hash_hmac("sha1", $counter, $key, true);
+        $offset = ord($hash[19]) & 0x0f;
+        $binary = ((ord($hash[$offset]) & 0x7f) << 24)
+            | (ord($hash[$offset + 1]) << 16)
+            | (ord($hash[$offset + 2]) << 8)
+            | ord($hash[$offset + 3]);
+        printf("%06d", $binary % 1000000);
+    ' "$1"
+}
+
+# Backup and Composer deploy completions populate the per-user inbox.
+store_api GET /v1/auth/notifications >/tmp/notifications.json
+jq -e 'length >= 2 and any(.[]; .category == "backup") and any(.[]; .category == "deploy")' \
+    /tmp/notifications.json >/dev/null
+FIRST_NOTIFICATION_ID="$(jq -r '.[0].id' /tmp/notifications.json)"
+store_api POST /v1/auth/notifications/read \
+    "$(jq -n --argjson id "$FIRST_NOTIFICATION_ID" '{id:$id}')" >/tmp/notification-read.json
+jq -e '.updated == 1' /tmp/notification-read.json >/dev/null
+
+store_api GET /v1/auth/totp >/tmp/totp-status-initial.json
+jq -e '.enabled == false and .pending == false and .recovery_codes_remaining == 0' \
+    /tmp/totp-status-initial.json >/dev/null
+store_api POST /v1/auth/totp/setup '{}' >/tmp/totp-setup.json
+TOTP_SECRET="$(jq -r .secret /tmp/totp-setup.json)"
+jq -e '.otpauth_uri | startswith("otpauth://totp/r3panel:store?")' /tmp/totp-setup.json >/dev/null
+TOTP_CODE="$(totp_code "$TOTP_SECRET")"
+test "${#TOTP_CODE}" = 6
+store_api POST /v1/auth/totp/enable \
+    "$(jq -n --arg code "$TOTP_CODE" '{code:$code}')" >/tmp/totp-enable.json
+jq -e '(.recovery_codes | length) == 8' /tmp/totp-enable.json >/dev/null
+TOTP_RECOVERY_1="$(jq -r '.recovery_codes[0]' /tmp/totp-enable.json)"
+TOTP_RECOVERY_2="$(jq -r '.recovery_codes[1]' /tmp/totp-enable.json)"
+r3panel --config "$CONFIG" user totp-status store --json >/tmp/totp-cli.json
+jq -e '.enabled == true and .recovery_codes_remaining == 8' /tmp/totp-cli.json >/dev/null
+
+# Password-only login is rejected and challenge-less Basic access fails closed.
+test "$(curl -sS -o /tmp/totp-required.json -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login)" = "401"
+jq -e '.code == "totp_required"' /tmp/totp-required.json >/dev/null
+TOTP_FILES_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$STORE_PASSWORD" \
+    -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/store/")"
+case "$TOTP_FILES_STATUS" in
+    200|204) echo "HTTP Basic file access bypassed enabled TOTP" >&2; exit 1 ;;
+esac
+test "$(curl -sS -o /tmp/totp-recovery-login.json -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg username store --arg password "$STORE_PASSWORD" \
+        --arg code "$TOTP_RECOVERY_1" '{username:$username,password:$password,totp_code:$code}')" \
+    https://127.0.0.1:8443/v1/auth/login)" = "200"
+jq -e '.user.username == "store"' /tmp/totp-recovery-login.json >/dev/null
+store_api GET /v1/auth/totp >/tmp/totp-status.json
+jq -e '.enabled == true and .recovery_codes_remaining == 7' /tmp/totp-status.json >/dev/null
+store_api POST /v1/auth/totp/disable \
+    "$(jq -n --arg password "$STORE_PASSWORD" --arg code "$TOTP_RECOVERY_2" \
+        '{password:$password,code:$code}')" >/tmp/totp-disable.json
+jq -e '.ok == true' /tmp/totp-disable.json >/dev/null
+store_api GET /v1/auth/totp >/tmp/totp-status-disabled.json
+jq -e '.enabled == false and .recovery_codes_remaining == 0' /tmp/totp-status-disabled.json >/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login)" = "200"
+
+# Suspension baseline: web, files, databases, SFTP, worker app and cron are live.
+test "$(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)" = "db-ok"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$STORE_PASSWORD" \
+    -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/store/")" = "200"
+runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "SELECT 1" >/dev/null
+MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
+    store_shopdb -e "SELECT 1" >/dev/null
+test -f /run/r3panel/store/ready
+test -d /run/netns/r3panel-store
+systemctl is-active --quiet r3panel-app-store-worker.service
+grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel
+
+r3panel --config "$CONFIG" user suspend store --reason "integration suspension" --json >/tmp/suspend.json
+jq -e '.state == "suspended" and .suspended_reason == "integration suspension" and .suspended_at != null' \
+    /tmp/suspend.json >/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H "Cookie: $STORE_COOKIE" https://127.0.0.1:8443/v1/auth/me)" = "401"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login)" = "401"
+run_helper
+wait_for "suspended runtime converged" sh -c '
+  test ! -e /run/r3panel/store/ready &&
+  ! systemctl is-active --quiet r3panel-app-store-worker.service'
+test ! -e /run/r3panel/store/ready
+test ! -e /etc/php/8.2/fpm/pool.d/store.conf
+test ! -e /etc/r3panel/ssh/authorized_keys/store
+test ! -e /etc/systemd/system/r3panel-app-store-worker.service
+test ! -e /run/netns/r3panel-store
+! systemctl is-active --quiet r3panel-dufs@store.service
+! grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel
+SITE_SUSPENDED_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $SITE_HOST" http://127.0.0.1/)"
+case "$SITE_SUSPENDED_STATUS" in
+    421|503) ;;
+    *) echo "suspended site unexpectedly returned $SITE_SUSPENDED_STATUS" >&2; exit 1 ;;
+esac
+SUSPENDED_FILES_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$STORE_PASSWORD" \
+    -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/store/")"
+case "$SUSPENDED_FILES_STATUS" in
+    200|204) echo "suspended files access still succeeded" >&2; exit 1 ;;
+esac
+if runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "SELECT 1" >/dev/null 2>&1; then
+    echo "suspended tenant database grants still work" >&2
+    exit 1
+fi
+if MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
+    store_shopdb -e "SELECT 1" >/dev/null 2>&1; then
+    echo "suspended database password grants still work" >&2
+    exit 1
+fi
+if printf 'pwd\nquit\n' | sftp -i /tmp/r3panel-sftp-key -o IdentitiesOnly=yes \
+    -o BatchMode=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null store@127.0.0.1 \
+    >/tmp/sftp-suspended.out 2>/dev/null; then
+    echo "suspended SFTP access still works" >&2
+    exit 1
+fi
+
+r3panel --config "$CONFIG" user resume store --json >/tmp/resume.json
+jq -e '.state == "stopped" and .suspended_at == null and .suspended_reason == ""' \
+    /tmp/resume.json >/dev/null
+run_helper
+wait_for "resumed key restored" test -f /etc/r3panel/ssh/authorized_keys/store
+test "$(curl -sS -o /tmp/store-resumed-login.json -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login)" = "200"
+curl -sS -D /tmp/store-resumed.headers -o /tmp/store-resumed.json -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"store","password":"'"$STORE_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login
+STORE_COOKIE="$(grep -i '^set-cookie:' /tmp/store-resumed.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
+STORE_CSRF="$(jq -r .csrf /tmp/store-resumed.json)"
+export STORE_COOKIE STORE_CSRF
+store_api GET /v1/auth/notifications >/tmp/notifications-resumed.json
+jq -e 'any(.[]; .message | contains("suspended")) and any(.[]; .message | contains("suspension"))' \
+    /tmp/notifications-resumed.json >/dev/null
+r3panel --config "$CONFIG" notification list store --json >/tmp/notifications-cli.json
+jq -e 'any(.[]; .category == "security") and any(.[]; .category == "account")' \
+    /tmp/notifications-cli.json >/dev/null
+r3panel --config "$CONFIG" notification read store --all --json >/tmp/notification-cli-read.json
+jq -e '.updated >= 1' /tmp/notification-cli-read.json >/dev/null
+
+rm -f /home/store/worker-heartbeat.txt
+r3panel --config "$CONFIG" user start store --json >/tmp/start-after-resume.json
+jq -e '.state == "starting"' /tmp/start-after-resume.json >/dev/null
+run_helper
+wait_for "restarted user running" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf user list --json |
+  jq -e '\''any(.[]; (.id|tostring) == env.SHOP_ID and .state == "running")'\'' >/dev/null'
+wait_for "site restored after suspension" sh -c '
+  test "$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)" = "db-ok"'
+wait_for "files service restored" systemctl is-active --quiet r3panel-dufs@store.service
+wait_for "worker app restored" systemctl is-active --quiet r3panel-app-store-worker.service
+wait_for "worker heartbeat restored" grep -q '^php-worker-ok$' /home/store/worker-heartbeat.txt
+test "$(curl -sS -o /dev/null -w '%{http_code}' -u "store:$STORE_PASSWORD" \
+    -H "Host: $PANEL_HOST" "https://127.0.0.1:8443/files/store/")" = "200"
+runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "SELECT 1" >/dev/null
+MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
+    store_shopdb -e "SELECT 1" >/dev/null
+test -f /run/r3panel/store/ready
+grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel
+printf 'pwd\nquit\n' | sftp -i /tmp/r3panel-sftp-key -o IdentitiesOnly=yes \
+    -o PreferredAuthentications=publickey -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null store@127.0.0.1 >/tmp/sftp-restored.out 2>/tmp/sftp-restored.err
+grep -q "/" /tmp/sftp-restored.out
+
 r3panel --config "$CONFIG" app stop store worker --json >/tmp/app-stop.json
 run_helper
 r3panel --config "$CONFIG" user override store --clear-max-apps --json >/tmp/app-limit-clear.json

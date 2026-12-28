@@ -19,6 +19,18 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- Account suspension, TOTP two-factor auth and notification inbox (schema v27):
+  `r3panel user suspend <user> [--reason TEXT]` / `user resume <user>` enter a
+  distinct `suspended` state that revokes sessions, blocks logins and makes the
+  helper remove web/PHP/apps/files/SFTP/cron/netns access and revoke database
+  grants; resume returns to `stopped` and `user start` restores service. TOTP
+  adds `GET /v1/auth/totp`, `POST /v1/auth/totp/setup|enable|disable`,
+  `totp_code` at login (`401 totp_required` when missing), sealed secrets,
+  eight hashed one-use recovery codes and replay protection; HTTP Basic auth is
+  rejected while enabled. Per-user notifications are listed/marked through
+  `GET /v1/auth/notifications` and `POST /v1/auth/notifications/read` (CLI
+  `notification list|read`, WebUI bell) for account, TOTP, backup/deploy,
+  quota and bandwidth events; `user totp-status` reports enrollment.
 - PHP worker runtime, Composer deployments and app diagnostics (schema v26):
   `php` app runtime resolves commands to the account's configured `php_cli_bin`;
   `app deploy` runs fixed Composer `install` as the tenant in the user slice

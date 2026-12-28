@@ -1640,7 +1640,6 @@ fn suspend_runtime(
 }
 
 /// Converge one tenant to its desired state. Returns whether routing changed.
-/// Converge one tenant to its desired state. Returns whether routing changed.
 fn converge(
     config: &config::Config,
     store: &mut store::Store,

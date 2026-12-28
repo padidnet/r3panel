@@ -358,10 +358,13 @@ that user's database. That is the isolation boundary.
 | Noisy neighbours on shared FPM masters | medium | per-pool limits, host cgroup and standard `user-<uid>.slice` drop-in limits for Dufs/files, PAM SSH/SFTP sessions and transient cron units, HTTP `limit_rate` shaping; PHP-FPM shared-master isolation remains external/future work |
 | User-run backups are lost or corrupt | medium | user sees the result; offsite copies are the user's or operator's responsibility |
 | Path traversal | medium | derived roots; `openat2(RESOLVE_BENEATH)` for panel file ops |
-| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions |
+| Credential stuffing / session theft | medium | argon2id, 10 failures/15 min per username and 30 per source address (IPv6 /64) persisted in SQLite, `HttpOnly; Secure; SameSite`, hashed tokens, 12 h idle / 7 d absolute; password change re-auths and revokes other sessions; optional TOTP is enforced at login and Basic auth is rejected while enabled |
 | Stolen API token / scope escalation | medium | 256-bit hashed secrets shown once, explicit least-privilege scopes checked against route/method, account role/self authorization still enforced, optional expiry, immediate revoke, session-only token management/password/logout, Dufs only via same auth_request |
 | XSS/CSRF in UI | medium | static SolidJS/Vite panel and Adminer theme assets, strict CSP on panel UI/API; Adminer keeps its nonce CSP and upstream inline scripts while loading the root-owned nonce-protected theme bundle from a same-origin auth-gated route; `nosniff`/`no-referrer`, in-memory per-session CSRF token, Solid escaping, no dynamic `innerHTML`; optional user email only adds `img-src` allowlist for Gravatar with no-referrer and initials fallback |
 | Cron storms / PHP workers | medium | pool limits, standard `user-<uid>.slice` CPU/memory/IO/process limits for Dufs/files, PAM sessions and cron transient units, per-job `timeout`/`ulimit`; PHP-FPM shared-master isolation remains external/future work |
+| TOTP secret or recovery code disclosure | high | 160-bit secrets sealed with the local `0600` state key (ChaCha20-Poly1305, AAD `totp:<user_id>`); recovery codes stored only as SHA-256 hashes, one-use, issued once; last-used step rejects replay; disabling requires current password plus TOTP/recovery code and revokes other sessions |
+| Suspension bypass | high | control revokes all sessions and rejects login while `suspended`; helper removes readiness, PHP pools, app units and keys, locks the OS account, stops files/Dufs units and netns, clears cron scheduling, omits web/TLS maps and revokes tenant + database-password grants; resume returns to `stopped`; last active root cannot be suspended |
+| Notification cross-account access | low | per-user inbox queries and mark-read updates are constrained by the authenticated user id; message/category/severity fields are bounded and control/helper-generated |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |
@@ -390,7 +393,10 @@ that user's database. That is the isolation boundary.
   `r3panel*` names fail validation (ADR-028).
 - **No public panel file CRUD API.** File access is delegated to OpenSSH SFTP
   and Dufs/WebDAV; operator file operations go through the unix socket.
-- **No TOTP in v1.** A small, welcome addition later.
+- **No external notification delivery.** The inbox is in-panel only; there is
+  no SMTP/SMS/webhook transport. TOTP is optional per user (RFC 6238 HMAC-SHA1
+  only; no WebAuthn/passkey factor yet) and recovery codes must be stored by
+  the user.
 - **No audit of user PHP code.** Users run their own software.
 
 ## Audit order
