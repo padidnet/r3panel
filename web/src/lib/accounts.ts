@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { PanelRole } from "./role";
+import { stripBase } from "./base";
 
 export interface SavedAccount {
   username: string;
@@ -99,7 +100,7 @@ export function forgetAccount(username: string): void {
 }
 
 export function accountFromPath(pathname = location.pathname): string {
-  const parts = pathname.split("/").filter(Boolean);
+  const parts = stripBase(pathname).split("/").filter(Boolean);
   if ((parts[0] === "root" || parts[0] === "user") && parts[1]) {
     try {
       return decodeURIComponent(parts[1]).trim().toLowerCase();

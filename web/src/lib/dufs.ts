@@ -1,3 +1,4 @@
+import { withBase } from "./base";
 export interface DufsPathItem {
   path_type: "Dir" | "SymlinkDir" | "File" | "SymlinkFile";
   name: string;
@@ -92,7 +93,7 @@ export function isDirectory(entry: Pick<DufsPathItem, "path_type">): boolean {
 }
 
 export function filesRootUrl(username: string): string {
-  return `/files/${encodeURIComponent(username)}/`;
+  return withBase(`/files/${encodeURIComponent(username)}/`);
 }
 
 export function filesDirUrl(username: string, path: string): string {

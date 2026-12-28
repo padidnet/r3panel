@@ -170,9 +170,19 @@ rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin /var/
 rm -rf /usr/share/doc /usr/share/man /usr/share/info /var/cache/man 2>/dev/null || true
 mkdir -p /var/log/nginx /var/log/apt /var/log/journal /tmp
 
-# Mark the custom demo image id (the base initramfs reads it).
-printf 'r3panel-demo-v1\n' >/usr/lib/kw-image
-chmod 0644 /usr/lib/kw-image
+# Name the distro and mark a build-specific image id (the base initramfs
+# uses them to keep persistent root changes on the attached data disk).
+build_id=""
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        r3panel.image=*) build_id=${arg#r3panel.image=} ;;
+    esac
+done
+[ -n "$build_id" ] || build_id=$(date +%s)
+printf 'r3panel\n' >/usr/lib/kw-distro
+printf 'r3panel-demo-%s\n' "$build_id" >/usr/lib/kw-image
+chmod 0644 /usr/lib/kw-distro /usr/lib/kw-image
+echo "image id: $(cat /usr/lib/kw-image) distro: $(cat /usr/lib/kw-distro)"
 sync
 echo "== demo boot2 complete (ready for tar) =="
 exit 0

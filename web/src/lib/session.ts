@@ -10,6 +10,7 @@ import {
 import { ApiError, api, onUnauthorized, setActiveAccount, setCsrfToken } from "./api";
 import { loadBranding } from "./branding";
 import type { LoginResponse, User } from "./types";
+import { stripBase } from "./base";
 
 export interface Session {
   user: User;
@@ -43,7 +44,7 @@ export async function bootstrap(): Promise<void> {
   bootstrapped = true;
   try {
     const brand = loadBranding();
-    if (location.pathname === "/add-account") {
+    if (stripBase(location.pathname) === "/add-account") {
       setActiveAccount("");
       setSession(null);
       setCsrfToken("");

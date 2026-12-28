@@ -13,6 +13,7 @@ import {
   TokenIcon,
 } from "../components/ui/Icons";
 import { api, apiErrorMessage } from "../lib/api";
+import { withBase } from "../lib/base";
 import { UserAppsPanel } from "../components/user/UserAppsPanel";
 import type { UserLimits } from "../lib/types";
 import { currentUser } from "../lib/session";
@@ -108,7 +109,7 @@ export function UserDetailContent(props: {
                   <Show when={limits()?.effective.webdav_enabled !== false}>
                     <a
                       class="btn btn-secondary btn-sm btn-external"
-                      href={`/files/${account().username}/`}
+                      href={withBase(`/files/${account().username}/`)}
                       target="_blank"
                       rel="noopener"
                     >
@@ -119,7 +120,7 @@ export function UserDetailContent(props: {
                   <Show when={limits()?.effective.php_enabled !== false}>
                     <a
                       class="btn btn-secondary btn-sm btn-external"
-                      href={`/adminer/${account().username}/`}
+                      href={withBase(`/adminer/${account().username}/`)}
                       target="_blank"
                       rel="noopener"
                     >

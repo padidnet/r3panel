@@ -82,6 +82,7 @@ jobs:
           DEMO_SCRIPTS_DIR: ${{ github.workspace }}/scripts/unkernel-demo
           OUT_DIR: /tmp/unkernel-demo/out
           STATE_DIR: /tmp/unkernel-demo/state
+          DEMO_IMAGE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR" "$STATE_DIR"

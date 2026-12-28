@@ -15,6 +15,7 @@ import { api } from "../lib/api";
 import { branding } from "../lib/branding";
 import { currentUser, logout, refreshMe } from "../lib/session";
 import { roleBase, useRole, type PanelRole } from "../lib/role";
+import { stripBase, withBase } from "../lib/base";
 import { setTheme, theme, type ThemePreference } from "../lib/theme";
 import { Avatar } from "./Avatar";
 import { Logo } from "./Logo";
@@ -51,8 +52,9 @@ const themeOptions: { value: ThemePreference; label: string }[] = [
 ];
 
 function isNavActive(item: NavItem, pathname: string): boolean {
-  if (item.end) return pathname === item.href;
-  return pathname === item.href || pathname.startsWith(`${item.href}/`);
+  const path = stripBase(pathname);
+  if (item.end) return path === item.href;
+  return path === item.href || path.startsWith(`${item.href}/`);
 }
 
 function AccountSwitchCard(props: {
@@ -62,9 +64,11 @@ function AccountSwitchCard(props: {
   currentUsername: string;
 }) {
   const href = () =>
-    props.role === "root"
-      ? `${roleBase("root", props.account.username)}/dashboard`
-      : `${roleBase("user", props.account.username)}/account`;
+    withBase(
+      props.role === "root"
+        ? `${roleBase("root", props.account.username)}/dashboard`
+        : `${roleBase("user", props.account.username)}/account`,
+    );
   const active = () =>
     props.currentRole === props.role && props.currentUsername === props.account.username;
   const roleLabel = () => (props.role === "root" ? "Root" : "User");
@@ -214,7 +218,7 @@ function UserMenu(props: {
               </For>
               <a
                 class="menu-item account-add-item"
-                href={`${import.meta.env.BASE_URL}add-account`}
+                href={withBase("/add-account")}
                 target="_blank"
                 rel="noopener"
                 role="menuitem"

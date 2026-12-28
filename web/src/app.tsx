@@ -4,6 +4,7 @@ import { bootstrap, ready, session } from "./lib/session";
 import { useRole, type PanelRole } from "./lib/role";
 import { roleBase } from "./lib/role";
 import { currentUser } from "./lib/session";
+import { BASE_PATH, stripBase } from "./lib/base";
 import { RoleLayout } from "./components/RoleLayout";
 import { LoginPage } from "./pages/LoginPage";
 import { UsersPage } from "./pages/UsersPage";
@@ -24,7 +25,7 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 
 function Root(props: ParentProps) {
   const location = useLocation();
-  const addingAccount = () => location.pathname === "/add-account";
+  const addingAccount = () => stripBase(location.pathname) === "/add-account";
   onMount(() => {
     void bootstrap();
   });
@@ -84,11 +85,9 @@ function LegacyRedirect(props: { role: PanelRole; suffix: string }) {
   return <Navigate href={href()} />;
 }
 
-const routerBase = import.meta.env.BASE_URL.replace(/\/$/, "");
-
 export function App() {
   return (
-    <Router base={routerBase || undefined} root={Root}>
+    <Router base={BASE_PATH || undefined} root={Root}>
       <Route path="/" component={HomeRedirect} />
       <Route path="/add-account" component={AddAccountRoute} />
       <Route path="/root/:username" component={RootRoleLayout}>

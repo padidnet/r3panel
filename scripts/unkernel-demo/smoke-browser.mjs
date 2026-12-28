@@ -160,12 +160,29 @@ try {
   const started = Date.now();
   log(`navigating ${url}\n`);
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  const bannerEarly = await page.locator("#browser-demo-banner").isVisible().catch(() => false);
   await page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
   const title = await page.locator("main.content .page-header h1").first().innerText();
-  log(`app loaded after ${Date.now() - started}ms: title=${JSON.stringify(title)}\n`);
+  const dashboardUrl = new URL(page.url());
+  log(`app loaded after ${Date.now() - started}ms: title=${JSON.stringify(title)} url=${dashboardUrl.pathname}\n`);
   const loaderHidden = await page.locator("#demo-loader").evaluate((el) => el.hasAttribute("hidden")).catch(() => false);
-  log(`loaderHidden=${loaderHidden}\n`);
+  log(`loaderHidden=${loaderHidden} bannerDuringLoad=${bannerEarly}\n`);
+  const banner = page.locator("#browser-demo-banner");
+  const bannerVisible = await banner.isVisible();
+  const bannerText = (await banner.innerText()).replace(/\s+/g, " ").trim();
+  const bannerPosition = await banner.evaluate((el) => getComputedStyle(el).position);
+  const bannerDismissables = await banner.locator("button, [role=button], [aria-label*='close' i]").count();
+  log(`banner visible=${bannerVisible} position=${bannerPosition} dismissables=${bannerDismissables} text=${JSON.stringify(bannerText)}\n`);
   await page.screenshot({ path: join(outDir, "smoke-dashboard.png") });
+
+  // Account switch links are plain anchors and must include the base path.
+  await page.locator(".user-menu-trigger").click();
+  await page.waitForSelector(".account-switch-card", { timeout: 15_000 });
+  const accountHrefs = await page.locator(".account-switch-card").evaluateAll((els) =>
+    els.map((el) => el.getAttribute("href") || ""),
+  );
+  log(`account switch hrefs=${JSON.stringify(accountHrefs)}\n`);
+  await page.keyboard.press("Escape");
 
   // Navigate to Packages through the real header nav and verify the toggles.
   await page.locator("header .header-nav a", { hasText: "Packages" }).click();
@@ -182,24 +199,50 @@ try {
   const before = await phpSwitch.getAttribute("aria-checked");
   await phpSwitch.click();
   await page.waitForSelector(".toast-success", { timeout: 60_000 });
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(2500);
   const after = await firstCard.locator("button[role=switch][aria-label='PHP']").getAttribute("aria-checked");
   const toast = await page.locator(".toast-success").first().innerText();
   log(`php toggle before=${before} after=${after} toast=${JSON.stringify(toast)}\n`);
   await page.screenshot({ path: join(outDir, "smoke-packages-toggled.png") });
 
-  // Deep-link reload through 404.html fallback.
+  // Deep-link reload through 404.html fallback; this also reboots the VM from
+  // the persisted data disk, so the PHP toggle must still be off.
   await page.goto(`${url}root/siteadmin/users`, { waitUntil: "domcontentloaded", timeout: 60_000 });
   await page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
   const usersTitle = await page.locator("main.content .page-header h1").first().innerText();
-  log(`deep-link users title=${JSON.stringify(usersTitle)}\n`);
+  const usersUrl = new URL(page.url());
+  log(`deep-link users title=${JSON.stringify(usersTitle)} url=${usersUrl.pathname}\n`);
   await page.screenshot({ path: join(outDir, "smoke-users-deeplink.png") });
+  await page.locator("header .header-nav a", { hasText: "Packages" }).click();
+  await page.waitForSelector(".package-card", { timeout: 60_000 });
+  const persistedPhp = await page.locator(".package-card").first().locator("button[role=switch][aria-label='PHP']").getAttribute("aria-checked");
+  const bannerAfterReload = await page.locator("#browser-demo-banner").isVisible();
+  log(`persisted php toggle after reload=${persistedPhp} bannerVisible=${bannerAfterReload}\n`);
+  await page.screenshot({ path: join(outDir, "smoke-packages-persisted.png") });
 
   log(`image bytes requested: ${imageBytes}\n`);
   log(`consoleLines=${consoleLines.length} consoleErrors=${consoleErrors.length} pageErrors=${pageErrors.length}\n`);
   if (!loaderHidden) throw new Error("demo loader was not hidden after boot");
+  if (!bannerEarly || !bannerVisible || !bannerAfterReload) throw new Error("demo banner was not persistently visible");
+  if (bannerPosition !== "fixed") throw new Error(`demo banner should be fixed, got ${bannerPosition}`);
+  if (bannerDismissables !== 0) throw new Error("demo banner must be non-dismissible");
+  if (!bannerText.includes("r3panel browser demo") || !bannerText.includes("Saved in this browser")) {
+    throw new Error(`unexpected banner text: ${bannerText}`);
+  }
+  if (!dashboardUrl.pathname.startsWith(basePath) || !dashboardUrl.pathname.endsWith("/root/siteadmin/dashboard")) {
+    throw new Error(`UI URL lost base path after login: ${dashboardUrl.pathname}`);
+  }
+  if (accountHrefs.length === 0 || accountHrefs.some((href) => !href.startsWith(basePath))) {
+    throw new Error(`account switch link lost base path: ${JSON.stringify(accountHrefs)}`);
+  }
+  if (!accountHrefs.includes(`${basePath}user/siteadmin/account`)) {
+    throw new Error(`account switch user href missing: ${JSON.stringify(accountHrefs)}`);
+  }
+  if (!usersUrl.pathname.startsWith(basePath)) throw new Error(`deep-link URL lost base path: ${usersUrl.pathname}`);
+  if (!usersUrl.pathname.endsWith("/root/siteadmin/users")) throw new Error(`deep-link URL wrong: ${usersUrl.pathname}`);
   if (toggleCount < 6) throw new Error(`expected package switches, got ${toggleCount}`);
   if (before !== "true" || after !== "false") throw new Error(`PHP toggle did not PATCH: before=${before} after=${after}`);
+  if (persistedPhp !== "false") throw new Error(`PHP toggle did not persist across reload: ${persistedPhp}`);
   if (pageErrors.length > 0) throw new Error(`page errors: ${pageErrors.join("\n")}`);
   if (usersTitle.trim().toLowerCase() !== "users") throw new Error(`deep-link reload failed: ${usersTitle}`);
   ok = true;

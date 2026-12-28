@@ -1,3 +1,5 @@
+import { withBase } from "./base";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
@@ -55,7 +57,7 @@ async function request<T>(
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(withBase(path), {
       method,
       credentials: "same-origin",
       headers,

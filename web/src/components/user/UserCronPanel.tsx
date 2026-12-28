@@ -7,6 +7,7 @@ import { FormModal, type FieldSpec } from "../ui/FormModal";
 import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
+import { withBase } from "../../lib/base";
 import { formatDate } from "../../lib/format";
 import type { CronJob, User } from "../../lib/types";
 
@@ -76,7 +77,7 @@ export function UserCronPanel(props: { user: User }) {
       render: (job) => (
         <a
           class="link-action"
-          href={`/files/${props.user.username}/${job.log_file}`}
+          href={withBase(`/files/${props.user.username}/${job.log_file}`)}
           target="_blank"
           rel="noopener"
         >

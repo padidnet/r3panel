@@ -113,7 +113,10 @@ try {
   await run(vm1, "boot1-script", "bash", ["/mnt/demo-scripts/boot1.sh"], { timeoutMs: 1_800_000 });
   await poweroff(vm1, "boot1", false);
 
-  const vm2 = await boot("boot2", { cmdline: "console=hvc0 rdinit=/init systemd.unit=multi-user.target" });
+  const imageId = process.env.DEMO_IMAGE_ID || `${Date.now()}`;
+  const vm2 = await boot("boot2", {
+    cmdline: `console=hvc0 rdinit=/init systemd.unit=multi-user.target r3panel.image=${imageId}`,
+  });
   await run(vm2, "boot2-script", "bash", ["/mnt/demo-scripts/boot2.sh"], { timeoutMs: 1_200_000 });
 
   hostLog("exporting merged root filesystem via tar stream");

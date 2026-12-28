@@ -30,12 +30,21 @@
         <ul class="demo-loader-facts">
           <li>Runs a real Debian 13 aarch64 Linux VM locally in this tab; no backend server is involved.</li>
           <li>The prebuilt demo image is downloaded on demand and cached by your browser.</li>
-          <li>All changes are temporary and reset when the page reloads.</li>
+          <li>Changes are saved in this browser's local storage (IndexedDB) and persist across reloads.</li>
         </ul>
         <div id="demo-error" class="demo-loader-error" role="alert" hidden></div>
       </div>
     </div>
     <noscript><p class="demo-noscript">The r3panel browser demo needs JavaScript and WebAssembly JSPI.</p></noscript>
+    <script>
+      window.__BROWSER_DEMO_BANNER__ = {
+        badge: "Demo",
+        title: "r3panel browser demo",
+        text: "Runs locally in your browser — Debian 13 VM, changes persist across reloads.",
+        state: "Saved in this browser",
+      };
+    </script>
+    <script src="%BASE_URL%browser-demo-banner.js"></script>
     <script type="module" src="/demo-src/main.tsx"></script>
   </body>
 </html>

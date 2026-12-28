@@ -1,5 +1,5 @@
 import { checkSupport, createKernel } from "unkernel";
-import type { BootProgress, KernelHandle } from "unkernel";
+import type { BootProgress, DiskSpec, KernelHandle } from "unkernel";
 
 export interface DemoManifest {
   version: number;
@@ -11,6 +11,55 @@ export interface DemoManifest {
     root: { username: string; password: string };
     user: { username: string; password: string };
   };
+}
+
+const BASE_PATH = import.meta.env.BASE_URL.replace(/\/$/, "");
+
+function stripBase(pathname: string): string {
+  if (!BASE_PATH) return pathname;
+  if (pathname === BASE_PATH) return "/";
+  if (pathname.startsWith(`${BASE_PATH}/`)) return pathname.slice(BASE_PATH.length);
+  return pathname;
+}
+
+interface BannerApi {
+  setState(text: string, tone?: "ok" | "warn"): void;
+}
+
+function bannerApi(): BannerApi | null {
+  return (window as unknown as { BrowserDemoBanner?: BannerApi }).BrowserDemoBanner ?? null;
+}
+
+function setBannerState(text: string, tone: "ok" | "warn" = "ok"): void {
+  bannerApi()?.setState(text, tone);
+}
+
+interface DemoDiskLock {
+  held: boolean;
+}
+
+/**
+ * Hold the persistent demo data disk for this tab's lifetime. A second tab
+ * gets a temporary in-memory snapshot instead of writing the same IndexedDB
+ * disk concurrently.
+ */
+function acquireDemoDiskLock(): Promise<DemoDiskLock> {
+  const locks = (navigator as Navigator & { locks?: LockManager }).locks;
+  if (!locks?.request) return Promise.resolve({ held: true });
+  return new Promise((resolve) => {
+    locks
+      .request("kwdisk:r3panel-demo", { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve({ held: false });
+          return undefined;
+        }
+        return new Promise<void>(() => {
+          // Keep the lock until the page closes; the promise never resolves.
+          resolve({ held: true });
+        });
+      })
+      .catch(() => resolve({ held: true }));
+  });
 }
 
 class CookieJar {
@@ -361,12 +410,16 @@ async function login(vm: KernelHandle, jar: CookieJar, username: string, passwor
 
 function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
   const originalFetch = window.fetch.bind(window);
-  const shouldProxy = (url: URL): boolean =>
-    url.origin === location.origin &&
-    (url.pathname.startsWith("/v1/") ||
-      url.pathname.startsWith("/files/") ||
-      url.pathname.startsWith("/adminer/") ||
-      url.pathname.startsWith("/api/"));
+  const shouldProxy = (url: URL): boolean => {
+    const path = stripBase(url.pathname);
+    return (
+      url.origin === location.origin &&
+      (path.startsWith("/v1/") ||
+        path.startsWith("/files/") ||
+        path.startsWith("/adminer/") ||
+        path.startsWith("/api/"))
+    );
+  };
   window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     let request: Request | null = null;
     let url: URL;
@@ -399,14 +452,15 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
       }
       const cookie = jar.header();
       if (cookie) headerRecord.Cookie = cookie;
-      const trace = url.pathname === "/v1/auth/me" || url.pathname === "/v1/branding" || url.pathname.startsWith("/v1/packages");
+      const routePath = stripBase(url.pathname);
+      const trace = routePath === "/v1/auth/me" || routePath === "/v1/branding" || routePath.startsWith("/v1/packages");
       try {
-        const raw = await rawGuestRequest(vm, method, `${url.pathname}${url.search}`, headerRecord, bodyBytes);
+        const raw = await rawGuestRequest(vm, method, `${routePath}${url.search}`, headerRecord, bodyBytes);
         for (const [name, value] of raw.headers) if (name === "set-cookie") jar.addRaw(value);
-        if (trace) console.info(`[r3panel-demo] proxy ${method} ${url.pathname} cookie=${cookie ? "yes" : "no"} -> ${raw.status}`);
+        if (trace) console.info(`[r3panel-demo] proxy ${method} ${routePath} cookie=${cookie ? "yes" : "no"} -> ${raw.status}`);
         return rawToResponse(raw, method !== "HEAD");
       } catch (error) {
-        console.info(`[r3panel-demo] proxy ${method} ${url.pathname} FAILED: ${error instanceof Error ? error.message : String(error)}`);
+        console.info(`[r3panel-demo] proxy ${method} ${routePath} FAILED: ${error instanceof Error ? error.message : String(error)}`);
         throw error;
       }
     })();
@@ -433,7 +487,7 @@ function installLinkGuard(): void {
       if (!(link instanceof HTMLAnchorElement)) return;
       const url = new URL(link.href, location.href);
       if (url.origin !== location.origin) return;
-      const path = url.pathname;
+      const path = stripBase(url.pathname);
       if (
         path.startsWith("/files/") ||
         path.startsWith("/adminer/") ||
@@ -448,26 +502,14 @@ function installLinkGuard(): void {
   );
 }
 
-function installBanner(manifest: DemoManifest): void {
-  const banner = document.createElement("div");
-  banner.className = "demo-banner";
-  const text = document.createElement("span");
-  text.innerHTML = "";
-  const strong = document.createElement("strong");
-  strong.textContent = "r3panel demo";
-  text.append(strong, document.createTextNode(" · Debian 13 aarch64 VM in your browser · resets on reload"));
-  const reload = document.createElement("button");
-  reload.type = "button";
-  reload.textContent = "Reload demo";
-  reload.title = `Demo accounts: ${manifest.accounts.root.username} / ${manifest.accounts.user.username} · password ${manifest.accounts.root.password}`;
-  reload.addEventListener("click", () => location.reload());
-  banner.append(text, reload);
-  document.body.append(banner);
-}
-
 export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoManifest }> {
   const ui = loaderUi();
   try {
+    try {
+      await navigator.storage?.persist?.();
+    } catch {
+      // Storage persistence is best-effort; the data disk still uses IndexedDB.
+    }
     setStage(ui, "Checking browser…", "Checking WebAssembly JSPI support…", 1);
     const support = await checkSupport();
     if (!support.ok) throw new Error(`Unsupported browser: ${support.problems.join("; ")}`);
@@ -488,9 +530,26 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
       5,
     );
 
+    const diskLock = await acquireDemoDiskLock();
+    setBannerState(
+      diskLock.held ? "Saved in this browser" : "Temporary tab session",
+      diskLock.held ? "ok" : "warn",
+    );
+    if (!diskLock.held) {
+      console.info("[r3panel-demo] another tab owns the persistent demo disk; this tab uses a temporary snapshot");
+    }
+    const disks: DiskSpec[] = [
+      {
+        kind: "data",
+        template: "bundled",
+        name: "r3panel-demo",
+        mode: diskLock.held ? "persistent" : "snapshot",
+      },
+    ];
     const vm = await createKernel({
       kernel: kernelUrl,
       distro: imageUrl,
+      disks,
       memoryMiB: manifest.memoryMiB ?? 2048,
       memoryFallbackMiB: [1536, 1024],
       onProgress: (progress: BootProgress) => {
@@ -527,7 +586,6 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
     await login(vm, jar, manifest.accounts.root.username, manifest.accounts.root.password);
     installProxyFetch(vm, jar);
     installLinkGuard();
-    installBanner(manifest);
     (window as unknown as { __R3PANEL_DEMO__?: unknown }).__R3PANEL_DEMO__ = { vm, manifest };
     setStage(ui, "Opening r3panel…", "Connected to the real panel API inside the browser VM.", 100);
     return { vm, manifest };

@@ -4,6 +4,7 @@ import { Card, ErrorBanner, KeyValue, KeyValueGrid, PageHeader, StatCard } from 
 import { api, apiErrorMessage } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
 import { isRoot } from "../lib/session";
+import { withBase } from "../lib/base";
 import type { ThrottleMetrics } from "../lib/types";
 
 export function MetricsPage() {
@@ -24,7 +25,7 @@ export function MetricsPage() {
         subtitle="Aggregate throttle counters, helper state and operational gauges."
         actions={
           <div class="page-actions">
-            <a class="btn btn-secondary btn-sm" href="/v1/metrics/prometheus" target="_blank" rel="noopener">
+            <a class="btn btn-secondary btn-sm" href={withBase("/v1/metrics/prometheus")} target="_blank" rel="noopener">
               Prometheus text
             </a>
             <Button type="button" variant="secondary" size="sm" onClick={() => void metricsActions.refetch()}>
