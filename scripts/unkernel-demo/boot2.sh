@@ -179,6 +179,11 @@ ln -sf /dev/null /etc/systemd/system/serial-getty@hvc0.service
 ln -sf /dev/null /etc/systemd/system/dev-hvc0.device
 # No modprobe binary in the image; skip systemd's template modprobe attempts.
 ln -sf /dev/null /etc/systemd/system/modprobe@.service
+# The browser demo has no logins, desktop bus or inbound SSH: skip the units
+# that only cost emulated boot time (logind, user-sessions, dbus, sshd).
+for unit in ssh.service ssh.socket systemd-logind.service systemd-user-sessions.service dbus.service dbus.socket; do
+    ln -sf /dev/null "/etc/systemd/system/$unit"
+done
 
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin /var/cache/debconf/*.dat-old /var/log/journal/* /var/log/apt/* /var/log/nginx/* /var/log/alternatives.log /var/log/dpkg.log /tmp/* /root/.bash_history /home/user
 rm -rf /usr/share/doc /usr/share/man /usr/share/info /var/cache/man 2>/dev/null || true
