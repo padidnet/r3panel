@@ -915,7 +915,6 @@ $MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.quota_probe"
 rm -f /home/store/logs/apps/rotate-probe.log /home/store/logs/apps/rotate-probe.log.1
 
 log "PHP worker app, Composer deploy and worker diagnostics"
-set -x
 r3panel --config "$CONFIG" user override store --max-apps 2 --json >/tmp/app-limit.json
 jq -e '.effective.max_apps == 2' /tmp/app-limit.json >/dev/null
 install -d -m 0755 -o store -g store /home/store/worker
@@ -957,8 +956,6 @@ grep -q '^RestartSec=3$' /etc/systemd/system/r3panel-app-store-worker.service
 wait_for "PHP worker heartbeat" grep -q '^php-worker-ok$' /home/store/worker-heartbeat.txt
 wait_for "PHP worker app log" grep -q 'worker tick' /home/store/logs/apps/worker.log
 root_api GET "/v1/users/$SHOP_ID/apps/$APP_ID/diagnostics" >/tmp/app-diag.json
-cat /tmp/app-diag.json
-systemctl show r3panel-app-store-worker.service --no-pager -p ActiveState -p SubState -p MainPID -p NRestarts -p Result -p ExecMainStatus -p MemoryCurrent -p TasksCurrent || true
 jq -e '.healthy == true and .status.state == "active" and .status.pid > 0 and .restart_policy == "always" and .restart_sec == 3 and (.log_lines | length) > 0 and .latest_deployment == null' /tmp/app-diag.json >/dev/null
 r3panel --config "$CONFIG" app diagnostics store worker --json >/tmp/app-diag-cli.json
 jq -e '.healthy == true and .status.pid > 0 and (.log_lines | length) > 0' /tmp/app-diag-cli.json >/dev/null
@@ -984,7 +981,6 @@ test ! -e /etc/systemd/system/r3panel-app-store-worker.service
 r3panel --config "$CONFIG" app delete store worker --json >/tmp/app-delete.json
 rm -rf /home/store/worker /home/store/worker-heartbeat.txt /home/store/logs/apps/worker.log
 
-set +x
 log "safe signed updates: dry-run, verification failures, live update and rollback"
 UPDATE_TOOL=/usr/local/sbin/r3panel-update
 UPDATE_TEST=/tmp/r3panel-update-test
