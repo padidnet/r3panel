@@ -49,6 +49,8 @@ on_exit() {
             echo "== adminer db body (first 40 lines)" >&2
             head -40 /tmp/adminer-db.html >&2 || true
         fi
+        echo "== listening sockets" >&2
+        ss -ltnp 2>/dev/null | head -60 >&2 || true
         echo "== nginx error log" >&2
         tail -40 /var/log/nginx/error.log >&2 2>/dev/null || true
         echo "== php-fpm log" >&2
