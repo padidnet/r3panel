@@ -19,6 +19,14 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- Full-account backups, restores and portable imports/exports (schema v24):
+  `r3panel backup list|create|restore` plus root/self API/CLI/TUI/WebUI
+  `GET/POST /v1/users/{user_id}/backups` and
+  `POST /v1/users/{user_id}/backups/restore`. Helper jobs archive home files
+  and every active database dump under `<home>/.r3panel/backups/` with
+  manifest, checksum and size, validate archives on restore/import, extract
+  files and import SQL as the tenant uid, and support `--archive-path`
+  migration imports with `confirm:true`.
 - Per-domain automatic TLS and HTTPS redirects (schema v23): domains gain
   `tls_mode` (`off`, `on`, `redirect`), bounded `tls_status`/`tls_error`,
   expiry and checked timestamps; the root helper issues and renews certificates

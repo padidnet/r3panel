@@ -87,6 +87,10 @@ r3panel database add shop shopdb --password-user
 r3panel database rotate shop 1
 r3panel database password shop 1
 r3panel database backup-add shop 1 nightly --size-bytes 4096 --status verified
+r3panel backup list shop
+r3panel backup create shop
+r3panel backup restore shop --backup-id 1 --confirm
+r3panel backup restore shop --archive-path imported-export.tar.gz --confirm
 r3panel cron add shop '*/5 * * * *' 'php /home/shop/public_html/cron.php'
 r3panel cron update shop 1 --timeout 120 --enable
 r3panel token add shop --name deploy --scope files:read --scope files:write
@@ -175,6 +179,13 @@ php-fpm/nginx start.
 Adminer is served root-owned through the user's PHP-FPM pool with a passwordless
 wrapper that pins the login to `<username>` and a self-hosted r3panel stylesheet
 theme loaded without modifying upstream Adminer.
+Full account backups are queued as helper jobs: `backup create` archives home
+files (excluding `.r3panel`) plus every active database into a tar.gz under
+`<home>/.r3panel/backups/` with a manifest, SHA-256 checksum and size; restore
+or import from an uploaded archive validates the manifest/listing, restores
+files as the tenant uid, and imports SQL through the tenant's own MariaDB
+account. Archives count against the user's quota and require the same username
+for cross-install imports.
 
 The nginx map generator and the static site block
 are embedded by `scripts/install.sh` and installed at `/etc/nginx/r3panel/site.conf`: a stopped user is a clean 503 via the readiness file.

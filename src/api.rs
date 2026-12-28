@@ -804,7 +804,9 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         }
         Me | GetUser | GetUserLimits | GetUserBandwidth | ListUserKeys | ListUserDatabases
         | ListDatabaseBackups | ListCronJobs | ListUserDomains | GetUserDomain | ListUserApps
-        | GetUserApp | GetUserAppLogs | ListUserDomainRoutes => RouteAccess::Scope(AccountRead),
+        | GetUserApp | GetUserAppLogs | ListUserDomainRoutes | ListUserBackups => {
+            RouteAccess::Scope(AccountRead)
+        }
         UserAction
         | AddUserKey
         | RemoveUserKey
@@ -828,6 +830,8 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | AppAction
         | AddUserDomainRoute
         | DeleteUserDomainRoute
+        | CreateUserBackup
+        | RestoreUserBackup
         | AdminerAuthorize => RouteAccess::Scope(AccountWrite),
         FilesAuthorize => {
             let method = request
@@ -1025,6 +1029,7 @@ fn map_control(error: control::ControlError) -> ApiError {
     match error {
         control::ControlError::Hosting(error) => ApiError::bad(error.to_string()),
         control::ControlError::Domain(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Backup(error) => ApiError::bad(error.to_string()),
         control::ControlError::Database(error) => ApiError::bad(error.to_string()),
         control::ControlError::Key(error) => ApiError::bad(error.to_string()),
         control::ControlError::Cron(error) => ApiError::bad(error.to_string()),

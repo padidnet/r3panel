@@ -1491,6 +1491,10 @@ same HTTPS URL while `/.well-known/acme-challenge/` remains on HTTP. Rejected:
 ACME/network code in the unprivileged panel, user-writable certificate paths,
 per-request certificate loading in nginx, and implicit wildcard issuance.
 
+## ADR-066 — Full-account backup archives via additive helper jobs
+
+Schema v24 adds `account_backups` pending/running/completed/failed jobs with one active job per user. The panel only records intent (backup, or restore by completed backup id/relative archive path) and enqueues the user; the root helper archives home files plus every active database dump into `<home>/.r3panel/backups/`, records checksum/size/status and audits completion/failure. Database dumps/imports run as the tenant uid/gid over MariaDB unix_socket auth, never root SQL; restore validates the manifest/listing, matches the owning username and active databases, and extracts home entries as the tenant with owner/permission preservation disabled. Portable export/import is the same archive moved to another installation with the same username; cPanel-specific backup parsing is not part of this ADR. Archives count against user quota and remain user-downloadable. Rejected: panel-side filesystem/database access, root SQL import of user archives, storing dumps inside SQLite, owning backup bytes outside user quota, and implicit destructive restore without `confirm:true`.
+
 ## ADR-063 — Schema v20 feature gates, apps, PHP modes and sub-path routes
 
 Schema v20 adds package/override feature gates (`sftp_enabled`,

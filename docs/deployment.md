@@ -1230,6 +1230,23 @@ checksum_sha256?, status?}` and `DELETE .../backups/{backup_id}` (CLI:
 `database backup-add|backups|backup-remove`). The panel stores and lists metadata;
 moving backup files remains external.
 
+### Account backups and migration
+
+Every user can queue full-account backups and restores/imports:
+
+```sh
+r3panel backup create shop --json
+r3panel backup list shop --json
+r3panel backup restore shop --backup-id 1 --confirm --json
+r3panel backup restore shop --archive-path imported-export.tar.gz --confirm --json
+```
+
+API equivalents are `GET/POST /v1/users/{user_id}/backups` and `POST /v1/users/{user_id}/backups/restore`; the WebUI exposes a Backups tab with create/restore/import controls, and TUI Users actions/tables mirror the same service calls. Exactly one pending/running backup job is allowed per user. The panel writes a pending unprivileged `account_backups` row (schema v24), enqueues the user, and the root helper claims the job with `TimeoutStartSec=3600`.
+
+Backups archive `manifest.json` (`format=r3panel-backup`, version 1, username, created timestamp, sorted database list), `home/...` (all home files excluding `.r3panel`) and `databases/<dbname>.sql` dumps into `<home>/.r3panel/backups/r3panel-backup-<job>-<created>.tar.gz`. The archive is root-staged under `backup_work_dir` (`/var/backups/r3panel/work`), written root-owned to the user's backup directory, chowned to the tenant (`0600`), and counts against filesystem quota. The user can download/upload archives through Files/WebDAV/SFTP. Database dumps are produced by `mysqldump` running with the tenant uid/gid over the unix socket (so only that tenant's databases and privileges are available); the manifest/checksum/size and status are recorded on completion.
+
+Restore/import requires `confirm:true`, either a completed `backup_id` or a relative regular-file `archive_path` under the same user's home. The helper validates the manifest username, archive member listing (only `manifest.json`, `home/*`, and `databases/<name>.sql`; no absolute/`..`/backslash/control paths), database files match the manifest, and every database is active and owned by the account. It extracts `home/*` as the tenant uid/gid with `--no-same-owner --no-same-permissions`, then pipes each SQL member through `tar -xOzf` into the MariaDB client running as the tenant uid (never root SQL import). Existing files/tables for the archive are overwritten; extra tables/files are left untouched. Cross-install migration uses the same archive with the same username; create the target databases first. Restore does not roll back automatically, so take a fresh backup before destructive restores. Failed jobs record a bounded error; interrupted running jobs are marked failed on the next helper invocation. The existing per-database metadata endpoints remain for lightweight external backup bookkeeping.
+
 ## 14. Cron dispatch
 
 Cron jobs are stored in SQLite and scheduled by the standard `cron` daemon, but

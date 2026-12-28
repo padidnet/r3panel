@@ -367,6 +367,12 @@ that user's database. That is the isolation boundary.
 
 ## Deliberate omissions
 
+- **Backups run as root but restore/import never escapes the tenant.** Archive
+  manifests/listing are validated, backup bytes live under the user's quota,
+  file extraction and MariaDB SQL import run with the tenant uid/gid, and
+  destructive restore requires explicit confirmation. Archives do not contain
+  other accounts' data or root-owned state; wildcard/cPanel-native backup
+  conversion is not implemented.
 - **Per-domain TLS delegates to external ACME.** The core stores only TLS
   policy/status metadata and a root-owned certificate pair directory; no ACME
   protocol implementation, CA, or DNS zone model lives in the panel. The root
