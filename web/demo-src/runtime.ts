@@ -454,10 +454,15 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
       if (cookie) headerRecord.Cookie = cookie;
       const routePath = stripBase(url.pathname);
       const trace = routePath === "/v1/auth/me" || routePath === "/v1/branding" || routePath.startsWith("/v1/packages");
+      const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
       try {
         const raw = await rawGuestRequest(vm, method, `${routePath}${url.search}`, headerRecord, bodyBytes);
         for (const [name, value] of raw.headers) if (name === "set-cookie") jar.addRaw(value);
         if (trace) console.info(`[r3panel-demo] proxy ${method} ${routePath} cookie=${cookie ? "yes" : "no"} -> ${raw.status}`);
+        if (mutating && raw.status >= 200 && raw.status < 300) {
+          const flushed = await vm.sync({ timeout: 8000 });
+          console.info(`[r3panel-demo] persistent disk sync after ${method} ${routePath}: ${flushed}`);
+        }
         return rawToResponse(raw, method !== "HEAD");
       } catch (error) {
         console.info(`[r3panel-demo] proxy ${method} ${routePath} FAILED: ${error instanceof Error ? error.message : String(error)}`);
