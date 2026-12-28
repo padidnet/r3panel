@@ -3500,7 +3500,6 @@ FROM information_schema.tables GROUP BY table_schema";
 }
 
 const ACME_RETRY_SECONDS: i64 = 3600;
-const ACME_RETRY_SECONDS: i64 = 3600;
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
