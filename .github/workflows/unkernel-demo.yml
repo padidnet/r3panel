@@ -53,14 +53,14 @@ jobs:
           set -euo pipefail
           root=/tmp/unkernel-demo
           mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/assets/offline" "$root/node" "$root/out" "$root/state"
-          gh release download v0.10.10 --repo "${{ github.repository }}" \
+          gh release download v0.11.0 --repo "${{ github.repository }}" \
             --pattern 'r3panel-aarch64-unknown-linux-musl' \
             --pattern 'r3panel-helper-aarch64-unknown-linux-musl' \
-            --pattern 'r3panel-web-0.10.10.tar.gz' \
+            --pattern 'r3panel-web-0.11.0.tar.gz' \
             --dir "$root/download"
           install -m 0755 "$root/download/r3panel-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel"
           install -m 0755 "$root/download/r3panel-helper-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel-helper"
-          tar -xzf "$root/download/r3panel-web-0.10.10.tar.gz" -C "$root/assets/web"
+          tar -xzf "$root/download/r3panel-web-0.11.0.tar.gz" -C "$root/assets/web"
           cp -a scripts/. "$root/assets/scripts/"
           chmod +x "$root/assets/scripts/"*.sh
           dufs_tag=$(gh api repos/sigoden/dufs/releases/latest --jq .tag_name)
