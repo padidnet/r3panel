@@ -793,3 +793,28 @@ each item is a concrete change, not a framework.
 - [x] Converted generic `FormModal` checkboxes and the SPA fallback option to
   toggle rows; refreshed tokens and global styles for light/dark root and user
   themes, header/mobile nav, cards, forms, tables, tabs, modal and toasts.
+
+## Done — unkernel in-browser spike (minimal Debian 13 stack)
+
+- [x] Added manual GitHub Actions workflow `unkernel-spike.yml` with
+  `scripts/unkernel-spike/` harness using unkernel `0.3.0-261211-8c60aa6`,
+  Debian 13.7 aarch64, 2 CPUs / 4 GiB RAM and a persistent 4 GiB data disk
+  (no local checks or mock servers).
+- [x] Boot 1 under `kw-init` installed nginx, MariaDB 11.8, PHP 8.4,
+  OpenSSH, cron, nftables and systemd 257.13, then switched `/sbin/init` to
+  systemd with kw-layer/kw-net/kwtty units (run 52235211750, ~6m30s end-to-end
+  across two boots).
+- [x] Boot 2 ran systemd as PID 1 and installed r3panel with
+  `scripts/install.sh --no-packages` using the new offline asset cache,
+  `quota_backend=none`, `domain_verify_interval=0`, seeded package `starter`
+  (PHP 8.4, CPU 100%, 512 MiB RAM, IO 100, TasksMax=64) and
+  user `demo`.
+- [x] Verified real helper boot + reconcile (user `running`), user home/pool
+  socket/MariaDB account, nginx/PHP-FPM/MariaDB/r3panel services active, panel
+  HTTPS 200, API health/login 200, and systemd accepting the user slice drop-in
+  (`CPUQuotaPerSecUSec=1s`, `MemoryMax=536870912`, `IOWeight=100`, `TasksMax=64`).
+- [x] Observations: Debian's default nginx fails initially on IPv6 `[::]:80`
+  (no IPv6 in unkernel) until r3panel replaces its config;
+  `systemd-modules-load.service` fails harmlessly; browser build still needs
+  COI/SMP check, snapshot/rootfs size measurement and UI API proxy wiring.
+

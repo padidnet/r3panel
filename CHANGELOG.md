@@ -25,6 +25,9 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   detailed limits, override chips and a redesigned bandwidth meter.
 - Generic `FormModal` checkbox fields and the SPA fallback domain option now
   render as right-aligned toggle rows.
+- `scripts/install.sh` accepts `R3PANEL_OFFLINE_ASSETS` to install
+  pre-fetched Dufs, Adminer and Adminer theme files instead of contacting
+  GitHub, used by the manual `unkernel-spike` workflow's Debian 13 aarch64 VM.
 
 ### Changed
 
