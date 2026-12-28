@@ -96,7 +96,7 @@ if [ -x /usr/local/bin/r3panel ] && [ -f "$CONFIG" ]; then
         --default-php 8.4 --json >/tmp/package.json 2>/tmp/package.err \
         && cat /tmp/package.json || { cat /tmp/package.err; fail_step "package add"; }
 
-    if printf 'DemoPassword12345!\n' | /usr/local/bin/r3panel --config "$CONFIG" user add admin \
+    if printf 'DemoPassword12345!\n' | /usr/local/bin/r3panel --config "$CONFIG" user add siteadmin \
         --role root --display-name "Demo Admin" --email admin@demo.test --php 8.4 --json \
         >/tmp/admin.json 2>/tmp/admin.err; then
         cat /tmp/admin.json
@@ -147,7 +147,7 @@ echo "== verify panel HTTP bridge and demo login =="
 curl -fsS -H 'Host: panel.test' http://127.0.0.1:8080/v1/health || fail_step "panel health via 8080"
 curl -sS -o /tmp/login.json -D /tmp/login.headers \
     -H 'Host: panel.test' -H 'Content-Type: application/json' \
-    -d '{"username":"admin","password":"DemoPassword12345!"}' \
+    -d '{"username":"siteadmin","password":"DemoPassword12345!"}' \
     http://127.0.0.1:8080/v1/auth/login || fail_step "admin login"
 head -1 /tmp/login.headers || true
 head -c 300 /tmp/login.json || true; echo

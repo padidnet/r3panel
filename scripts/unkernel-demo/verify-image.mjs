@@ -57,7 +57,7 @@ async function main() {
   const login = await vm.fetch("http://panel.test:8080/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "admin", password: "DemoPassword12345!" }),
+    body: JSON.stringify({ username: "siteadmin", password: "DemoPassword12345!" }),
   });
   log(`login status=${login.status}\n`);
   const cookieHeader = login.headers.get("set-cookie") ?? "";
