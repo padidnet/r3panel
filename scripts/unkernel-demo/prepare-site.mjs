@@ -35,6 +35,7 @@ const manifest = {
   builtAt: new Date().toISOString(),
   image: { url: `demo/${imageName}`, size: statSync(imageFile).size, sha256: imageHash },
   kernel: `demo/${kernelName}`,
+  kernelSize: statSync(kernelFile).size,
   memoryMiB: 2048,
   accounts: {
     root: { username: "siteadmin", password: "DemoPassword12345!" },

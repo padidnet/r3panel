@@ -6,6 +6,7 @@ export interface DemoManifest {
   builtAt?: string;
   image: { url: string; size: number; sha256: string };
   kernel: string;
+  kernelSize?: number;
   memoryMiB?: number;
   accounts: {
     root: { username: string; password: string };
@@ -519,10 +520,11 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
 
     const imageUrl = new URL(manifest.image.url, base).href;
     const kernelUrl = new URL(manifest.kernel, base).href;
+    const kernelSize = manifest.kernelSize ?? 0;
     setStage(
       ui,
       "Starting r3panel browser demo…",
-      `Demo image: ${formatMiB(manifest.image.size)} · ${manifest.image.sha256.slice(0, 16)}… · memory ${manifest.memoryMiB ?? 2048} MiB`,
+      `Demo image: ${formatMiB(manifest.image.size)} · unkernel: ${kernelSize > 0 ? formatMiB(kernelSize) : "loading"} · memory ${manifest.memoryMiB ?? 2048} MiB`,
       5,
     );
 
@@ -548,7 +550,11 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
         const label = kernelStageLabel(progress);
         let detail = "Preparing the Linux kernel and demo image…";
         if (progress.stage === "download" && "loaded" in progress && "total" in progress) {
-          detail = `${formatMiB(progress.loaded ?? 0)} / ${formatMiB(progress.total ?? 0)} of the unkernel Linux kernel`;
+          const loaded = progress.loaded ?? 0;
+          const total = progress.total || kernelSize;
+          detail = total > 0
+            ? `${formatMiB(loaded)} / ${formatMiB(total)} of the unkernel Linux kernel`
+            : `Downloading the unkernel Linux kernel (${formatMiB(loaded)})`;
         } else if (progress.stage === "compiled" && "ms" in progress) {
           detail = `Kernel compiled in ${progress.ms} ms`;
         } else if (progress.stage === "memory" && "mib" in progress) {
