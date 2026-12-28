@@ -373,7 +373,11 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
             outHeaders.append(name, value);
           }
           console.info(`[r3panel-demo] proxy login -> ${raw.status} jar=${jar.header() ? "set" : "empty"}`);
-          return new Response(raw.body, { status: raw.status, statusText: raw.statusText, headers: outHeaders });
+          return new Response(new TextDecoder().decode(raw.body), {
+            status: raw.status,
+            statusText: raw.statusText,
+            headers: outHeaders,
+          });
         }
         const response = await vm.fetch(`http://panel.test:8080${url.pathname}${url.search}`, {
           method,
