@@ -33,12 +33,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Install host erofs tooling
+      - name: Build patched unkernel erofs tooling
+        id: tools
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq erofs-utils
-          mkfs.erofs --version || true
+          root=/tmp/unkernel-demo
+          mkdir -p "$root/tools"
+          git clone --depth 1 --branch v0.3.0-261211-8c60aa6 https://github.com/pithings/unkernel.git "$root/unkernel"
+          curl -fsSL --retry 3 https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz -o "$root/zig.tar.xz"
+          tar -xJf "$root/zig.tar.xz" -C "$root/tools"
+          export ZIG="$root/tools/zig-x86_64-linux-0.16.0/zig"
+          EROFS_BIN=$(ZIG="$ZIG" bash "$root/unkernel/guest/tools/erofs-utils.sh")
+          test -x "$EROFS_BIN/mkfs.erofs"
+          echo "erofs_bin=$EROFS_BIN" >> "$GITHUB_OUTPUT"
       - name: Prepare r3panel release assets and unkernel
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +83,7 @@ jobs:
           npm install --no-package-lock unkernel@0.3.0-261211-8c60aa6
           cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/build-image.mjs" "$root/node/build-image.mjs"
           cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/verify-image.mjs" "$root/node/verify-image.mjs"
+          cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/trace-boot.mjs" "$root/node/trace-boot.mjs"
       - name: Build demo root filesystem tar
         env:
           ASSETS_DIR: /tmp/unkernel-demo/assets
@@ -87,16 +95,20 @@ jobs:
           set -euo pipefail
           mkdir -p "$OUT_DIR" "$STATE_DIR"
           node /tmp/unkernel-demo/node/build-image.mjs
-      - name: Build erofs demo image
+      - name: Build optimized erofs demo image
+        env:
+          UNKERNEL_TOOLS: /tmp/unkernel-demo/unkernel
+          OUT_DIR: /tmp/unkernel-demo/out
+          ROOTFS_DIR: /tmp/unkernel-demo/rootfs
+          ROOTFS_TAR: /tmp/unkernel-demo/out/rootfs.tar
+          NODE_DIR: /tmp/unkernel-demo/node
+          EROFS_BIN: ${{ steps.tools.outputs.erofs_bin }}
+          DEMO_IMAGE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          root=/tmp/unkernel-demo
-          sudo rm -rf "$root/rootfs"
-          mkdir -p "$root/rootfs"
-          sudo tar --numeric-owner --xattrs --xattrs-include='*' --acls -xpf "$root/out/rootfs.tar" -C "$root/rootfs"
-          sudo mkfs.erofs -zlz4hc -L kwroot "$root/out/r3panel-demo.erofs" "$root/rootfs"
-          ls -lh "$root/out/r3panel-demo.erofs"
-          sha256sum "$root/out/r3panel-demo.erofs"
+          bash scripts/unkernel-demo/build-erofs.sh 2>&1 | tee /tmp/unkernel-demo/out/erofs.log
+          ls -lh /tmp/unkernel-demo/out/r3panel-demo.erofs
+          sha256sum /tmp/unkernel-demo/out/r3panel-demo.erofs
       - name: Verify demo image boots with systemd
         env:
           DEMO_IMAGE: /tmp/unkernel-demo/out/r3panel-demo.erofs
@@ -113,6 +125,10 @@ jobs:
             /tmp/unkernel-demo/out/r3panel-demo.erofs
             /tmp/unkernel-demo/out/build.log
             /tmp/unkernel-demo/out/build-report.json
+            /tmp/unkernel-demo/out/erofs.log
+            /tmp/unkernel-demo/out/boot-files
+            /tmp/unkernel-demo/out/trace-summary.json
+            /tmp/unkernel-demo/out/final-trace.json
             /tmp/unkernel-demo/out/verify
           if-no-files-found: error
 

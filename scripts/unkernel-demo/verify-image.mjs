@@ -35,6 +35,7 @@ async function main() {
       if (t.trim()) log(t);
     },
   });
+  log(`distro info: ${JSON.stringify(vm.distro)}\n`);
   const booted = Date.now();
   let healthy = false;
   let healthText = "";
@@ -47,6 +48,10 @@ async function main() {
     await sleep(1000);
   }
   log(`\nhealth after ${Date.now() - booted}ms: ${healthy ? healthText : "FAILED"}\n`);
+  if (healthy) {
+    const blame = await vm.exec("sh", ["-c", "systemd-analyze blame --no-pager | head -25; echo ---; systemd-analyze critical-chain --no-pager | head -25"], { user: "root", timeout: 30000 }).catch((error) => ({ stdout: "", stderr: String(error) }));
+    log(`--- systemd blame ---\n${blame.stdout}${blame.stderr}---\n`);
+  }
   if (!healthy) {
     const rc = await vm.exec("sh", ["-c", "systemctl --failed --no-pager; journalctl -b -n 80 --no-pager"], { user: "root", timeout: 30000 }).catch((e) => ({ stdout: "", stderr: String(e) }));
     log(rc.stdout); log(rc.stderr);

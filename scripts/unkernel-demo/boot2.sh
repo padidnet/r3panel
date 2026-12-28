@@ -72,6 +72,18 @@ server {
 NGINX
 nginx -t 2>&1 || fail_step "nginx -t after demo proxy"
 
+# Tune MariaDB for the single-CPU browser VM: a smaller buffer pool starts
+# much faster and doublewrite is unnecessary for the demo's ephemeral guest.
+mkdir -p /etc/mysql/mariadb.conf.d
+cat >/etc/mysql/mariadb.conf.d/99-browser-demo.cnf <<'CNF'
+[mysqld]
+innodb_buffer_pool_size = 32M
+innodb_log_buffer_size = 4M
+innodb_doublewrite = 0
+skip-name-resolve
+CNF
+
+systemctl restart mariadb.service || fail_step "restart mariadb"
 systemctl restart r3panel.service || fail_step "restart r3panel"
 if systemctl cat r3panel-helper-boot.service >/dev/null 2>&1; then
     timeout 60 systemctl start r3panel-helper-boot.service || fail_step "helper-boot"
@@ -165,9 +177,13 @@ systemctl mask systemd-modules-load.service apt-daily.timer apt-daily-upgrade.ti
 # The emulated kernel has no hvc0 device unit; don't wait 90s for it at boot.
 ln -sf /dev/null /etc/systemd/system/serial-getty@hvc0.service
 ln -sf /dev/null /etc/systemd/system/dev-hvc0.device
+# No modprobe binary in the image; skip systemd's template modprobe attempts.
+ln -sf /dev/null /etc/systemd/system/modprobe@.service
 
 rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/cache/apt/*.bin /var/cache/debconf/*.dat-old /var/log/journal/* /var/log/apt/* /var/log/nginx/* /var/log/alternatives.log /var/log/dpkg.log /tmp/* /root/.bash_history /home/user
 rm -rf /usr/share/doc /usr/share/man /usr/share/info /var/cache/man 2>/dev/null || true
+rm -rf /usr/share/locale /usr/share/i18n /usr/share/lintian /usr/share/bash-completion /usr/share/groff /usr/share/texinfo 2>/dev/null || true
+du -sh /usr /usr/share /usr/lib /var /var/lib /var/cache /etc 2>/dev/null || true
 mkdir -p /var/log/nginx /var/log/apt /var/log/journal /tmp
 
 # Name the distro and mark a build-specific image id (the base initramfs
