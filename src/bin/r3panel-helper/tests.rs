@@ -2194,6 +2194,8 @@ fn suspended_user_blocks_files_ssh_apps_cron_and_database_grants() {
         .unwrap();
     let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, &user.username);
     fs::write(&key_file, format!("{public_key}\n")).unwrap();
+    let old_unit = fixture.root.join("systemd/r3panel-app-shop-worker.service");
+    fs::write(&old_unit, "old unit").unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();
     reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
