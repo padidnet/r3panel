@@ -41,10 +41,11 @@ jobs:
           ASSETS_DIR: /tmp/unkernel-spike/assets
           SPIKE_DIR: ${{ github.workspace }}/scripts/unkernel-spike
           OUT_DIR: ${{ github.workspace }}/spike-out
+          DATA_DIR: /tmp/unkernel-spike/state
         run: |
           set -euo pipefail
           cp "$SPIKE_DIR/run.mjs" /tmp/unkernel-spike/node/run.mjs
-          mkdir -p "$OUT_DIR"
+          mkdir -p "$OUT_DIR" "$DATA_DIR"
           node /tmp/unkernel-spike/node/run.mjs
       - name: Upload spike results
         if: always()

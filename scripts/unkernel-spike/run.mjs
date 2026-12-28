@@ -17,8 +17,12 @@ import {
 const assetsDir = process.env.ASSETS_DIR;
 const spikeDir = process.env.SPIKE_DIR;
 const outDir = process.env.OUT_DIR;
-if (!assetsDir || !spikeDir || !outDir) throw new Error("ASSETS_DIR, SPIKE_DIR and OUT_DIR are required");
+const dataDir = process.env.DATA_DIR;
+if (!assetsDir || !spikeDir || !outDir || !dataDir) {
+  throw new Error("ASSETS_DIR, SPIKE_DIR, OUT_DIR and DATA_DIR are required");
+}
 mkdirSync(outDir, { recursive: true });
+mkdirSync(dataDir, { recursive: true });
 const logFile = join(outDir, "console.log");
 const reportFile = join(outDir, "report.json");
 const consoleLog = (text) => {
@@ -109,7 +113,7 @@ try {
   kernelModule = await loadKernelModule(bundledKernelUrl, { smp: true });
   const template = bundledBoot(kernelModule).datadisk;
   if (!template) throw new Error("kernel bundle has no unbundled data disk template");
-  dataDisk = join(outDir, "data.img");
+  dataDisk = join(dataDir, "data.img");
   const created = await createImageFromKwsparse(dataDisk, template);
   hostLog(`created data disk ${dataDisk} size=${created.size} blocks=${created.blocks}`);
   distro = await fetchDistro("debian");

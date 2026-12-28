@@ -65,7 +65,8 @@ fi
 systemctl restart r3panel.service || true
 if systemctl cat r3panel-helper-boot.service >/dev/null 2>&1; then
     timeout 60 systemctl start r3panel-helper-boot.service || true
-    echo "helper-boot active=$(systemctl is-active r3panel-helper-boot.service || true)"
+    echo "helper-boot active=$(systemctl is-active r3panel-helper-boot.service || true) result=$(systemctl show r3panel-helper-boot.service -p Result --value || true)"
+    timeout 30 journalctl -u r3panel-helper-boot.service -n 20 --no-pager || true
 fi
 
 echo "== wait for API health =="
@@ -88,6 +89,7 @@ echo "== seed one package and one user =="
 if [ -x /usr/local/bin/r3panel ] && [ -f /etc/r3panel/r3panel.conf ]; then
     /usr/local/bin/r3panel --config /etc/r3panel/r3panel.conf package add starter \
         --quota-mb 2048 --quota-inodes 100000 --bandwidth-mb 50000 \
+        --cpu-quota-percent 100 --memory-limit-mb 512 --io-weight 100 --max-processes 64 \
         --max-domains 2 --max-databases 2 --max-ssh-keys 2 --max-cron-jobs 2 \
         --default-php 8.4 --json >/tmp/package.json 2>/tmp/package.err \
         && cat /tmp/package.json || { echo "package add failed"; cat /tmp/package.err; step_fail "package add"; }
@@ -158,6 +160,15 @@ ls -l /etc/php/8.4/fpm/pool.d/ 2>/dev/null || true
 ls -l /run/php/ 2>/dev/null || true
 ls -ld /etc/systemd/system/user-*.slice.d 2>/dev/null || true
 cat /etc/systemd/system/user-*.slice.d/*.conf 2>/dev/null || true
+uid=$(id -u demo 2>/dev/null || true)
+if [ -n "$uid" ]; then
+    if [ -f "/etc/systemd/system/user-${uid}.slice.d/50-r3panel.conf" ]; then
+        echo "slice drop-in present for user-${uid}.slice"
+    else
+        echo "slice drop-in MISSING for user-${uid}.slice"
+        step_fail "slice drop-in missing"
+    fi
+fi
 echo "-- mariadb demo account --"
 mariadb -N -e "SELECT User,Host FROM mysql.user WHERE User='demo';" 2>&1 || true
 echo "-- user slice status --"
