@@ -1,21 +1,160 @@
 import { A } from "@solidjs/router";
-import { For, Show, createResource } from "solid-js";
+import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
 import { Badge, Card, ErrorBanner, KeyValue, KeyValueGrid, Loading, PageHeader, StatCard } from "../components/ui/Feedback";
 import { Button } from "../components/ui/Button";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
+import { toast } from "../components/ui/Toast";
 import { api, apiErrorMessage } from "../lib/api";
-import { formatBytes, formatDate } from "../lib/format";
+import { formatBytes, formatDate, stateTone } from "../lib/format";
 import { useRole } from "../lib/role";
-import type { Jobs, Status, ThrottleMetrics } from "../lib/types";
+import type { Jobs, Status, ThrottleMetrics, UpdateCheck, UpdateJob, UpdateStatus } from "../lib/types";
+
+const UPDATE_STAGES: Record<string, { label: string; percent: number }> = {
+  pending: { label: "Queued for helper", percent: 5 },
+  claimed: { label: "Claimed by helper", percent: 10 },
+  preparing: { label: "Preparing update", percent: 15 },
+  downloading: { label: "Downloading release", percent: 25 },
+  verifying: { label: "Verifying signature", percent: 35 },
+  extracting: { label: "Extracting release", percent: 45 },
+  preparing_assets: { label: "Preparing Adminer and Dufs assets", percent: 50 },
+  validating: { label: "Validating staged release", percent: 55 },
+  quiescing: { label: "Quiescing panel services", percent: 60 },
+  backing_up: { label: "Backing up panel state", percent: 70 },
+  preflighting: { label: "Preflighting database migration", percent: 78 },
+  activating: { label: "Activating release", percent: 84 },
+  migrating: { label: "Migrating panel state", percent: 90 },
+  starting_services: { label: "Restarting panel services", percent: 95 },
+  rolling_back: { label: "Rolling back release", percent: 90 },
+  rolled_back: { label: "Rolled back", percent: 100 },
+  completed: { label: "Completed", percent: 100 },
+  worker_failed: { label: "Update worker failed", percent: 100 },
+  spawn_failed: { label: "Could not start updater", percent: 100 },
+  claim_failed: { label: "Could not claim job", percent: 100 },
+  rollback_failed: { label: "Rollback failed", percent: 100 },
+};
+
+function updateStage(job: UpdateJob): { label: string; percent: number } {
+  const key = job.stage || (job.status === "pending" ? "pending" : job.status);
+  const known = UPDATE_STAGES[key];
+  if (known) return known;
+  return {
+    label: key.replaceAll("_", " "),
+    percent: job.status === "completed" || job.status === "failed" ? 100 : 50,
+  };
+}
+
+function updateActive(data: UpdateStatus | undefined): boolean {
+  if (!data) return false;
+  return (
+    data.check.status === "pending" ||
+    data.check.status === "running" ||
+    data.latest_job?.status === "pending" ||
+    data.latest_job?.status === "running"
+  );
+}
+
+function checkStatusLabel(status: string): string {
+  switch (status) {
+    case "pending":
+      return "queued";
+    case "running":
+      return "checking…";
+    case "completed":
+      return "checked";
+    case "failed":
+      return "failed";
+    default:
+      return "not checked";
+  }
+}
+
+function checkTone(status: string): "neutral" | "warn" | "good" | "danger" {
+  switch (status) {
+    case "pending":
+    case "running":
+      return "warn";
+    case "completed":
+      return "good";
+    case "failed":
+      return "danger";
+    default:
+      return "neutral";
+  }
+}
 
 export function DashboardPage() {
   const role = useRole();
   const [status, statusActions] = createResource(() => api.get<Status>("/v1/status"));
   const [metrics, metricsActions] = createResource(() => api.get<ThrottleMetrics>("/v1/metrics"));
   const [jobs, jobsActions] = createResource(() => api.get<Jobs>("/v1/jobs"));
+  const [update, updateActions] = createResource(() => api.get<UpdateStatus>("/v1/update"));
+  const [polling, setPolling] = createSignal(false);
+  const [checking, setChecking] = createSignal(false);
+  const [confirmUpdate, setConfirmUpdate] = createSignal(false);
 
   function refresh(): void {
-    void Promise.all([statusActions.refetch(), metricsActions.refetch(), jobsActions.refetch()]);
+    void Promise.all([
+      statusActions.refetch(),
+      metricsActions.refetch(),
+      jobsActions.refetch(),
+      updateActions.refetch(),
+    ]);
   }
+
+  function syncPolling(): void {
+    const current = update();
+    if (current && updateActive(current)) setPolling(true);
+    else if (current) setPolling(false);
+  }
+
+  async function refreshUpdate(): Promise<void> {
+    try {
+      await updateActions.refetch();
+    } catch {
+      return;
+    }
+    syncPolling();
+  }
+
+  createEffect(() => {
+    if (updateActive(update())) setPolling(true);
+  });
+
+  createEffect(() => {
+    if (!polling()) return;
+    const timer = window.setInterval(() => {
+      void refreshUpdate();
+    }, 2000);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  async function checkLatest(): Promise<void> {
+    setChecking(true);
+    try {
+      await api.post<UpdateCheck>("/v1/update/check");
+      toast.success("Latest-version check queued");
+      await updateActions.refetch();
+      syncPolling();
+    } catch (failure) {
+      toast.error(apiErrorMessage(failure));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function installUpdate(): Promise<void> {
+    const latest = update()?.latest_version;
+    if (!latest) throw new Error("Check for the latest version first.");
+    await api.post<UpdateJob>("/v1/update", { target_version: latest, confirm: true });
+    toast.success(`Update job queued for r3panel ${latest}`);
+    await updateActions.refetch();
+    syncPolling();
+  }
+
+  const updateBusy = () => updateActive(update());
+  const canCheck = () => Boolean(update()) && !checking() && !updateBusy();
+  const canInstall = () =>
+    Boolean(update()?.update_available && update()?.latest_version) && !updateBusy();
 
   return (
     <div class="stack">
@@ -122,6 +261,174 @@ export function DashboardPage() {
           </>
         )}
       </Show>
+
+      <Card
+        title="r3panel updates"
+        subtitle="Check the latest published release and run a signed background update through the root helper."
+      >
+        <Show when={update.error}>
+          <ErrorBanner message={apiErrorMessage(update.error)} />
+        </Show>
+        <Show when={update()} fallback={<Loading label="Loading update status…" />}>
+          {(data) => (
+            <>
+              <div class="stat-grid">
+                <StatCard
+                  label="Current version"
+                  value={data().current_version}
+                  hint="installed r3panel binary"
+                />
+                <StatCard
+                  label="Latest version"
+                  value={data().latest_version ?? "Unknown"}
+                  hint={
+                    data().check.checked_at
+                      ? `Checked ${formatDate(data().check.checked_at)}`
+                      : "Not checked yet"
+                  }
+                  tone={data().latest_version ? (data().update_available ? "warn" : "good") : undefined}
+                />
+                <StatCard
+                  label="Update job"
+                  value={data().latest_job ? `#${data().latest_job?.id} ${data().latest_job?.status}` : "None"}
+                  hint={
+                    data().latest_job
+                      ? updateStage(data().latest_job as UpdateJob).label
+                      : "No job requested"
+                  }
+                  tone={data().latest_job ? stateTone(data().latest_job?.status ?? "") : undefined}
+                />
+              </div>
+
+              <div class="action-grid">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  loading={checking()}
+                  disabled={!canCheck()}
+                  onClick={() => void checkLatest()}
+                >
+                  Check for latest version
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={!canInstall()}
+                  onClick={() => setConfirmUpdate(true)}
+                >
+                  {data().latest_version ? `Update to v${data().latest_version}` : "Update to latest"}
+                </Button>
+              </div>
+
+              <KeyValueGrid>
+                <KeyValue label="Installed">
+                  r3panel {data().current_version}
+                </KeyValue>
+                <KeyValue label="Latest release">
+                  {data().latest_version ? `v${data().latest_version}` : "Unknown — run a check"}
+                </KeyValue>
+                <KeyValue label="Latest check">
+                  <span>
+                    <Badge tone={checkTone(data().check.status)}>
+                      {checkStatusLabel(data().check.status)}
+                    </Badge>{" "}
+                    <span class="muted">
+                      {data().check.requested_at
+                        ? `requested ${formatDate(data().check.requested_at)}`
+                        : "no check requested"}
+                    </span>
+                  </span>
+                </KeyValue>
+                <KeyValue label="Availability">
+                  <Badge
+                    tone={
+                      data().update_available
+                        ? "warn"
+                        : data().latest_version
+                          ? "good"
+                          : "neutral"
+                    }
+                  >
+                    {data().update_available
+                      ? "Update available"
+                      : data().latest_version
+                        ? "Up to date"
+                        : "Not checked"}
+                  </Badge>
+                </KeyValue>
+              </KeyValueGrid>
+
+              <Show when={data().check.error}>
+                <p class="text-danger">{data().check.error}</p>
+              </Show>
+
+              <Show
+                when={data().latest_job}
+                fallback={
+                  <p class="hint">
+                    No update jobs have been requested. The root helper picks up queued jobs in the
+                    background and runs the signed updater.
+                  </p>
+                }
+              >
+                {(job) => {
+                  const progress = () => updateStage(job());
+                  return (
+                    <div class="notice">
+                      <div>
+                        <strong>
+                          Update job #{job().id} → r3panel {job().target_version}
+                        </strong>{" "}
+                        <Badge tone={stateTone(job().status)}>{job().status}</Badge>
+                      </div>
+                      <div
+                        class="progress"
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                        aria-valuenow={progress().percent}
+                      >
+                        <span
+                          class={job().status === "failed" ? "is-danger" : ""}
+                          style={{ width: `${progress().percent}%` }}
+                        />
+                      </div>
+                      <span>
+                        {progress().label}
+                        {job().stage ? ` · stage ${job().stage}` : ""}
+                      </span>
+                      <KeyValueGrid>
+                        <KeyValue label="Requested">{formatDate(job().requested_at)}</KeyValue>
+                        <KeyValue label="Started">{formatDate(job().started_at)}</KeyValue>
+                        <KeyValue label="Finished">{formatDate(job().finished_at)}</KeyValue>
+                        <KeyValue label="Backup">
+                          <code class="mono">{job().backup_dir || "—"}</code>
+                        </KeyValue>
+                      </KeyValueGrid>
+                      <Show when={job().error}>
+                        <span class="text-danger">{job().error}</span>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </Show>
+
+              <p class="hint">
+                The helper verifies release signatures and preflights migrations before activating an
+                update. Hosted sites keep serving while the panel control plane restarts briefly.
+              </p>
+            </>
+          )}
+        </Show>
+        <ConfirmDialog
+          open={confirmUpdate()}
+          title="Install r3panel update"
+          message={`Queue an update to r3panel ${update()?.latest_version ?? ""}? The root helper will pick it up and run it in the background while hosted sites stay up.`}
+          confirmLabel="Start update"
+          onConfirm={installUpdate}
+          onClose={() => setConfirmUpdate(false)}
+        />
+      </Card>
 
       <Show when={metrics.error}>
         <ErrorBanner message={apiErrorMessage(metrics.error)} />

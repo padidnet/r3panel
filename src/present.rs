@@ -349,6 +349,35 @@ pub fn update_job(job: &store::UpdateJob) -> Value {
     })
 }
 
+/// Latest-version check state for the root dashboard.
+pub fn update_check(check: &store::UpdateCheck) -> Value {
+    let latest_version = if check.latest_version.is_empty() {
+        Value::Null
+    } else {
+        Value::String(check.latest_version.clone())
+    };
+    json!({
+        "status": check.status,
+        "latest_version": latest_version,
+        "error": check.error,
+        "requested_at": check.requested_at,
+        "started_at": check.started_at,
+        "finished_at": check.finished_at,
+        "checked_at": check.checked_at,
+    })
+}
+
+/// Combined current/latest version, check state and latest update job.
+pub fn update_status(status: &crate::system::UpdateStatus) -> Value {
+    json!({
+        "current_version": status.current_version,
+        "latest_version": status.latest_version(),
+        "update_available": status.update_available(),
+        "check": update_check(&status.check),
+        "latest_job": status.latest_job.as_ref().map(update_job),
+    })
+}
+
 /// One long-running app.
 pub fn app(app: &store::App) -> Value {
     json!({

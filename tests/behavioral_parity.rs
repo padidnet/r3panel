@@ -1351,6 +1351,14 @@ fn api_cli_tui_golden_state_and_presenter_parity() {
         &[],
     );
     assert_read_parity(
+        get(&mut api.app, &api.cookie, "/v1/update"),
+        cli_json(&cli_fixture, &["update", "info", "--json"], None),
+        "update status",
+        &api.fixture,
+        &cli_fixture,
+        &[],
+    );
+    assert_read_parity(
         get(&mut api.app, &api.cookie, "/v1/metrics"),
         cli_json(&cli_fixture, &["metrics", "--json"], None),
         "metrics",

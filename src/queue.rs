@@ -29,6 +29,8 @@ use crate::hosting;
 const SUFFIX: &str = ".req";
 /// Empty update-job trigger marker file name.
 pub const UPDATE_REQUEST: &str = "update.req";
+/// Empty latest-version check trigger marker file name.
+pub const UPDATE_CHECK_REQUEST: &str = "update-check.req";
 /// Maximum accepted request file size.
 const MAX_REQUEST_BYTES: u64 = 64;
 /// Queue directory mode.
@@ -74,17 +76,15 @@ pub fn enqueue(run_dir: &Path, id: i64) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// Request helper update work by writing the empty trigger marker. The helper
-/// reads the validated target version and state from SQLite.
-pub fn request_update(run_dir: &Path) -> io::Result<()> {
+fn write_marker(run_dir: &Path, name: &str, temp_prefix: &str) -> io::Result<()> {
     let queue = dir(run_dir);
     ensure_queue_dir(&queue)?;
-    let target = queue.join(UPDATE_REQUEST);
+    let target = queue.join(name);
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temp = queue.join(format!(".update.{nonce}.tmp"));
+    let temp = queue.join(format!(".{temp_prefix}.{nonce}.tmp"));
     {
         let file = fs::OpenOptions::new()
             .write(true)
@@ -97,19 +97,16 @@ pub fn request_update(run_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the update marker exists (regular file or unexpected entry); the
-/// helper only reads job state from SQLite and never follows the marker.
-pub fn update_requested(run_dir: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(dir(run_dir).join(UPDATE_REQUEST)) {
+fn marker_requested(run_dir: &Path, name: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(dir(run_dir).join(name)) {
         Ok(metadata) => Ok(!metadata.file_type().is_dir()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }
 
-/// Remove the update marker, ignoring a missing entry or a caller-created dir.
-pub fn remove_update_request(run_dir: &Path) -> io::Result<()> {
-    let path = dir(run_dir).join(UPDATE_REQUEST);
+fn remove_marker(run_dir: &Path, name: &str) -> io::Result<()> {
+    let path = dir(run_dir).join(name);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
         Ok(_) => match fs::remove_file(&path) {
@@ -120,6 +117,38 @@ pub fn remove_update_request(run_dir: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// Request helper update work by writing the empty trigger marker. The helper
+/// reads the validated target version and state from SQLite.
+pub fn request_update(run_dir: &Path) -> io::Result<()> {
+    write_marker(run_dir, UPDATE_REQUEST, "update")
+}
+
+/// Whether the update marker exists (regular file or unexpected entry); the
+/// helper only reads job state from SQLite and never follows the marker.
+pub fn update_requested(run_dir: &Path) -> io::Result<bool> {
+    marker_requested(run_dir, UPDATE_REQUEST)
+}
+
+/// Remove the update marker, ignoring a missing entry or a caller-created dir.
+pub fn remove_update_request(run_dir: &Path) -> io::Result<()> {
+    remove_marker(run_dir, UPDATE_REQUEST)
+}
+
+/// Request a helper-backed latest-version check via an empty marker.
+pub fn request_update_check(run_dir: &Path) -> io::Result<()> {
+    write_marker(run_dir, UPDATE_CHECK_REQUEST, "update-check")
+}
+
+/// Whether the latest-version check marker exists.
+pub fn update_check_requested(run_dir: &Path) -> io::Result<bool> {
+    marker_requested(run_dir, UPDATE_CHECK_REQUEST)
+}
+
+/// Remove the latest-version check marker.
+pub fn remove_update_check_request(run_dir: &Path) -> io::Result<()> {
+    remove_marker(run_dir, UPDATE_CHECK_REQUEST)
 }
 
 /// Parse a request file name, returning a validated tenant id.
@@ -288,6 +317,26 @@ mod tests {
         assert!(!update_requested(&run).unwrap());
         remove_update_request(&run).unwrap();
         assert!(queue.join(UPDATE_REQUEST).is_dir());
+    }
+
+    #[test]
+    fn update_check_marker_is_separate_from_update_and_tenant_queues() {
+        let run = temp("update-check-marker");
+        enqueue(&run, 30000).unwrap();
+        assert!(!update_check_requested(&run).unwrap());
+        request_update_check(&run).unwrap();
+        assert!(update_check_requested(&run).unwrap());
+        assert!(!update_requested(&run).unwrap());
+        assert_eq!(pending(&run).unwrap(), vec![30000]);
+        assert_eq!(
+            fs::metadata(dir(&run).join(UPDATE_CHECK_REQUEST))
+                .unwrap()
+                .len(),
+            0
+        );
+        remove_update_check_request(&run).unwrap();
+        assert!(!update_check_requested(&run).unwrap());
+        remove_update_check_request(&run).unwrap();
     }
 
     #[test]

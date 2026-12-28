@@ -76,8 +76,10 @@ Commands:
                                   manage the user's crontab entries
   token list|add|revoke <user> ... manage scoped API tokens (secret shown once)
   update <version>                queue a signed control-plane update job for
-                                  the root helper (interactive: `update status`)
+                                  the root helper
   update status                   show the latest update job
+  update check                    queue a helper-backed latest-version check
+  update info                     show current/latest versions, check and job
 
 Options:
   --config PATH                   configuration file (default /etc/r3panel/r3panel.conf)

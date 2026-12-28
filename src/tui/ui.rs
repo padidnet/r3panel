@@ -185,6 +185,29 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
                 status.bandwidth_limited_users
             ),
         ),
+        section("Updates"),
+        line(
+            "versions",
+            format!(
+                "current {} / latest {}",
+                state.data.update.current_version,
+                state.data.update.latest_version().unwrap_or("unknown")
+            ),
+        ),
+        line(
+            "check / job",
+            format!(
+                "check {} / job {}",
+                state.data.update.check.status,
+                match &state.data.update.latest_job {
+                    Some(job) => format!(
+                        "#{} v{} {} stage {}",
+                        job.id, job.target_version, job.status, job.stage
+                    ),
+                    None => "none".to_string(),
+                }
+            ),
+        ),
         line(
             "throttle user",
             format!(
@@ -1509,6 +1532,7 @@ mod tests {
                     completed_at: None,
                 }],
             },
+            update: crate::system::UpdateStatus::default(),
         }
     }
 

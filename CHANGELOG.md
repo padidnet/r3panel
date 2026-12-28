@@ -7,6 +7,17 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ### Added
 
+- Root dashboard update controls and status: shows the running r3panel
+  version, last known latest published release, check state, update
+  availability and latest job with live stage progress/status. The root-only
+  API/CLI/TUI parity actions queue a helper-backed latest-version check
+  (`POST /v1/update/check`) or a signed background update job
+  (`POST /v1/update` with explicit `target_version` + confirmation), while the
+  network-isolated panel writes only empty markers; the helper runs fixed
+  `r3panel-update --check-latest` / `--helper-job` commands. Schema v21 adds
+  the singleton `update_check` row, the updater records progress stages via
+  `update progress`, and `GET /v1/update` / `r3panel update info` expose the
+  shared status read model.
 - Public in-browser demo at <https://padidnet.github.io/r3panel/> running the
   real Debian 13 aarch64 stack (systemd, nginx, PHP 8.4-FPM, MariaDB,
   r3panel/helper) locally in an unkernel VM, with a content-hashed erofs image

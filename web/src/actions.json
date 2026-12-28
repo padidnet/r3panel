@@ -600,5 +600,24 @@
       "route_id"
     ],
     "body_params": []
+  },
+  {
+    "key": "checkUpdate",
+    "operationId": "checkUpdate",
+    "method": "POST",
+    "path": "/v1/update/check",
+    "path_params": [],
+    "body_params": []
+  },
+  {
+    "key": "requestUpdate",
+    "operationId": "requestUpdate",
+    "method": "POST",
+    "path": "/v1/update",
+    "path_params": [],
+    "body_params": [
+      "target_version",
+      "confirm"
+    ]
   }
 ]

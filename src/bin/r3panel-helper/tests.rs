@@ -1932,6 +1932,53 @@ fn update_job_is_claimed_from_queue_marker_and_recorded_once() {
 }
 
 #[test]
+fn update_check_is_claimed_from_queue_marker_and_recorded_once() {
+    let mut fixture = fixture("update-check");
+    let requested = fixture.store.begin_update_check(20).unwrap().unwrap();
+    assert_eq!(requested.status, "pending");
+    queue::request_update_check(&fixture.config.run_dir).unwrap();
+    assert!(queue::update_check_requested(&fixture.config.run_dir).unwrap());
+    let claimed = claim_update_check(&fixture.config, &mut fixture.store)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.status, "running");
+    assert!(claimed.started_at.is_some());
+    assert!(!queue::update_check_requested(&fixture.config.run_dir).unwrap());
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "update.check.start"));
+    control::complete_update_check(&mut fixture.store, &fixture.config, "0.12.0", 21).unwrap();
+    let stored = fixture.store.update_check().unwrap();
+    assert_eq!(stored.status, "completed");
+    assert_eq!(stored.latest_version, "0.12.0");
+    assert_eq!(stored.checked_at, Some(21));
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "update.check.complete"));
+
+    queue::request_update_check(&fixture.config.run_dir).unwrap();
+    assert!(claim_update_check(&fixture.config, &mut fixture.store)
+        .unwrap()
+        .is_none());
+    assert!(!queue::update_check_requested(&fixture.config.run_dir).unwrap());
+
+    fixture.store.begin_update_check(30).unwrap();
+    assert!(fixture
+        .store
+        .claim_update_check(31)
+        .unwrap()
+        .is_some());
+    control::recover_stale_update_check(&mut fixture.store, 32).unwrap();
+    let recovered = fixture.store.update_check().unwrap();
+    assert_eq!(recovered.status, "failed");
+    assert_eq!(recovered.latest_version, "0.12.0");
+    assert!(recovered.error.contains("interrupted"));
+    assert!(audit_actions(&fixture)
+        .iter()
+        .any(|(action, _)| action == "update.check.failed"));
+}
+
+#[test]
 fn orphaned_update_failure_records_only_active_jobs() {
     let mut fixture = fixture("update-orphan");
     let job = fixture.store.add_update_job("0.9.2", 50).unwrap();

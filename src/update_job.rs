@@ -29,6 +29,26 @@ pub fn validate_version(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
+/// Parse a validated numeric release version.
+pub fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = value.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Whether `candidate` is a strictly newer numeric version than `current`.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    match (parse_version(candidate.trim()), parse_version(current.trim())) {
+        (Some(candidate), Some(current)) => candidate > current,
+        _ => false,
+    }
+}
+
 /// Bound a single-line value by replacing control characters and truncating.
 pub fn single_line(value: &str, max: usize) -> String {
     let mut bounded = String::new();
@@ -84,6 +104,16 @@ mod tests {
         ] {
             assert!(validate_version(value).is_err(), "{value:?}");
         }
+    }
+
+    #[test]
+    fn compares_numeric_versions() {
+        assert!(is_newer("0.12.0", "0.11.0"));
+        assert!(is_newer("0.11.10", "0.11.2"));
+        assert!(is_newer("1.0.0", "0.99.99"));
+        assert!(!is_newer("0.11.0", "0.11.0"));
+        assert!(!is_newer("0.10.10", "0.11.0"));
+        assert!(!is_newer("bad", "0.11.0"));
     }
 
     #[test]

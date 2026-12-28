@@ -37,7 +37,8 @@ const SCHEMA_V17: &str = include_str!("../migrations/0017.sql");
 const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
 const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
 const SCHEMA_V20: &str = include_str!("../migrations/0020.sql");
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_V21: &str = include_str!("../migrations/0021.sql");
+const SCHEMA_VERSION: i64 = 21;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +305,25 @@ pub struct UpdateJob {
     pub finished_at: Option<i64>,
 }
 
+/// Helper-backed latest-version check state for the root dashboard.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateCheck {
+    /// `idle`, `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Last successfully resolved published release version (`X.Y.Z`).
+    pub latest_version: String,
+    /// Failure detail from the most recent failed check.
+    pub error: String,
+    /// When the panel requested the latest check.
+    pub requested_at: Option<i64>,
+    /// When the helper claimed the check.
+    pub started_at: Option<i64>,
+    /// When the check attempt finished or failed.
+    pub finished_at: Option<i64>,
+    /// When the latest version was last successfully confirmed.
+    pub checked_at: Option<i64>,
+}
+
 /// Incremental cursor for the nginx bandwidth access log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BandwidthCursor {
@@ -454,6 +474,8 @@ pub enum StoreError {
     RenameConflict,
     /// An update job is already pending or running.
     UpdateJobActive,
+    /// An update check is already pending or running.
+    UpdateCheckActive,
     /// The package name is already taken.
     DuplicatePackageName(String),
     /// The package is assigned to users and cannot be deleted.
@@ -492,6 +514,7 @@ impl fmt::Display for StoreError {
             }
             Self::RenameConflict => write!(f, "store: rename state conflicts with current state"),
             Self::UpdateJobActive => write!(f, "store: an update job is already active"),
+            Self::UpdateCheckActive => write!(f, "store: an update check is already active"),
             Self::DuplicatePackageName(name) => {
                 write!(f, "store: package `{name}` already exists")
             }
@@ -552,6 +575,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V18)?;
             self.conn.execute_batch(SCHEMA_V19)?;
             self.conn.execute_batch(SCHEMA_V20)?;
+            self.conn.execute_batch(SCHEMA_V21)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -628,6 +652,9 @@ impl Store {
         }
         if version == 19 {
             self.conn.execute_batch(SCHEMA_V20)?;
+        }
+        if version == 20 {
+            self.conn.execute_batch(SCHEMA_V21)?;
         }
         self.schema_version()
     }
@@ -1868,13 +1895,25 @@ impl Store {
         Ok(())
     }
 
-    /// Queue one update job; only one pending/running job is allowed.
+    /// Queue one update job; only one pending/running update or check is allowed.
     pub fn add_update_job(
         &mut self,
         target_version: &str,
         now: i64,
     ) -> Result<UpdateJob, StoreError> {
-        let inserted = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let active_check: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM update_check
+                  WHERE id = 1 AND status IN ('pending', 'running')",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if active_check.is_some() {
+            return Err(StoreError::UpdateCheckActive);
+        }
+        let inserted = tx.execute(
             "INSERT INTO update_jobs (target_version, requested_at) VALUES (?1, ?2)",
             params![target_version, now],
         );
@@ -1887,7 +1926,8 @@ impl Store {
             }
             Err(error) => return Err(error.into()),
         }
-        let id = self.conn.last_insert_rowid();
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
         Ok(UpdateJob {
             id,
             target_version: target_version.to_string(),
@@ -1969,6 +2009,150 @@ impl Store {
                         requested_at, started_at, finished_at",
                 params![status, stage, backup_dir, error, now, id],
                 row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Update the progress stage of an active update job.
+    pub fn set_update_job_stage(
+        &mut self,
+        id: i64,
+        stage: &str,
+    ) -> Result<Option<UpdateJob>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_jobs
+                    SET stage = ?1
+                  WHERE id = ?2 AND status IN ('pending', 'running')
+              RETURNING id, target_version, status, stage, backup_dir, error,
+                        requested_at, started_at, finished_at",
+                params![stage, id],
+                row_to_update_job,
+            )
+            .optional()?)
+    }
+
+    /// Current latest-version check state (singleton row).
+    pub fn update_check(&self) -> Result<UpdateCheck, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT status, latest_version, error, requested_at, started_at,
+                    finished_at, checked_at
+               FROM update_check WHERE id = 1",
+            [],
+            row_to_update_check,
+        )?)
+    }
+
+    /// Pending or running update check, if any.
+    pub fn active_update_check(&self) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at
+                   FROM update_check
+                  WHERE id = 1 AND status IN ('pending', 'running')",
+                [],
+                row_to_update_check,
+            )
+            .optional()?)
+    }
+
+    /// Queue a latest-version check when no update job or check is active.
+    pub fn begin_update_check(&mut self, now: i64) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_check
+                    SET status = 'pending', error = '', requested_at = ?1,
+                        started_at = NULL, finished_at = NULL
+                  WHERE id = 1
+                    AND status NOT IN ('pending', 'running')
+                    AND NOT EXISTS (
+                        SELECT 1 FROM update_jobs WHERE status IN ('pending', 'running')
+                    )
+              RETURNING status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at",
+                params![now],
+                row_to_update_check,
+            )
+            .optional()?)
+    }
+
+    /// Atomically claim a pending latest-version check.
+    pub fn claim_update_check(&mut self, now: i64) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_check
+                    SET status = 'running', started_at = ?1
+                  WHERE id = 1 AND status = 'pending'
+              RETURNING status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at",
+                params![now],
+                row_to_update_check,
+            )
+            .optional()?)
+    }
+
+    /// Complete an active latest-version check with a validated version.
+    pub fn complete_update_check(
+        &mut self,
+        latest_version: &str,
+        now: i64,
+    ) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_check
+                    SET status = 'completed', latest_version = ?1, error = '',
+                        checked_at = ?2, finished_at = ?2
+                  WHERE id = 1 AND status = 'running'
+              RETURNING status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at",
+                params![latest_version, now],
+                row_to_update_check,
+            )
+            .optional()?)
+    }
+
+    /// Mark an active latest-version check failed.
+    pub fn fail_update_check(
+        &mut self,
+        error: &str,
+        now: i64,
+    ) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_check
+                    SET status = 'failed', error = ?1, finished_at = ?2
+                  WHERE id = 1 AND status IN ('pending', 'running')
+              RETURNING status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at",
+                params![error, now],
+                row_to_update_check,
+            )
+            .optional()?)
+    }
+
+    /// Mark a check left running by an interrupted helper as failed.
+    pub fn fail_stale_update_check(
+        &mut self,
+        error: &str,
+        now: i64,
+    ) -> Result<Option<UpdateCheck>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE update_check
+                    SET status = 'failed', error = ?1, finished_at = ?2
+                  WHERE id = 1 AND status = 'running'
+              RETURNING status, latest_version, error, requested_at, started_at,
+                        finished_at, checked_at",
+                params![error, now],
+                row_to_update_check,
             )
             .optional()?)
     }
@@ -2934,6 +3118,18 @@ fn row_to_update_job(row: &Row<'_>) -> rusqlite::Result<UpdateJob> {
         requested_at: row.get(6)?,
         started_at: row.get(7)?,
         finished_at: row.get(8)?,
+    })
+}
+
+fn row_to_update_check(row: &Row<'_>) -> rusqlite::Result<UpdateCheck> {
+    Ok(UpdateCheck {
+        status: row.get(0)?,
+        latest_version: row.get(1)?,
+        error: row.get(2)?,
+        requested_at: row.get(3)?,
+        started_at: row.get(4)?,
+        finished_at: row.get(5)?,
+        checked_at: row.get(6)?,
     })
 }
 

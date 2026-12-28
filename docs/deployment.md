@@ -919,7 +919,8 @@ hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
 metadata. Schema v17 adds package/override resource-isolation columns
 (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes`,
 `bandwidth_rate_kbps`) and the persistent `helper_state` observability row.
-Schema v18 adds local `update_jobs` consumed by the root helper; schema v19
+Schema v18 adds local `update_jobs` consumed by the root helper; schema v21 adds
+the singleton `update_check` row for dashboard latest-version checks; schema v19
 adds the optional normalized user `email` field.
 Upgrading older RC data requires recreating/migrating accounts.
 
@@ -1622,35 +1623,54 @@ manifest.
 
 ## 18. Safe updates
 
-Routine updates are requested through the local CLI and executed by the
-privileged helper:
+Routine updates and latest-version checks are requested through the local CLI
+or the root dashboard (root-only API) and executed by the privileged helper:
 
 ```sh
 sudo r3panel update 0.9.1       # queue an unprivileged update job and return
 r3panel update status           # latest job: status, stage, backup, error
-r3panel update status --json
+r3panel update check            # queue a helper-backed latest-version check
+r3panel update info             # current/latest version, check and latest job
+r3panel update info --json
 ```
+
+The root dashboard card (`GET /v1/update`, `POST /v1/update/check` and
+`POST /v1/update` with `target_version` + `confirm:true`) uses the same
+root-only control/service layer and polls while a check or update job is
+active. The panel never reaches the network itself: checks and updates are
+unprivileged intent rows plus empty queue markers for the root helper.
 
 `r3panel update` runs as the unprivileged `r3panel` state owner (root CLI
 invocations drop privileges like other local commands). It validates `X.Y.Z`,
 inserts one pending `update_jobs` row (schema v18; partial unique index allows
 one pending/running job), writes an empty `/run/r3panel/queue/update.req`
-trigger marker, audits `update.request` and returns. The existing `r3panel-queue.path`
-starts `r3panel-helper.service`, which drains pending tenant/rename work,
-reads the pending job from SQLite, validates its version, claims it
-(`running`/`claimed`/`started_at`), audits `update.helper.start`, removes the
-marker, drops its database handle and runs the fixed-argv worker:
+trigger marker, audits `update.request` and returns. `update check` sets the
+singleton `update_check` row (schema v21) to `pending`, audits
+`update.check.request`, writes an empty
+`/run/r3panel/queue/update-check.req` marker and returns. Only one update job
+or check may be active at a time. The existing `r3panel-queue.path` starts
+`r3panel-helper.service`, which drains pending tenant/rename work, reads the
+pending check/job from SQLite, validates its state/version, claims it
+(`running`/`started_at`), audits `update.check.start` or
+`update.helper.start`, removes the marker and invokes the fixed worker:
 
 ```text
+/usr/local/sbin/r3panel-update --check-latest
 /usr/local/sbin/r3panel-update --helper-job <job-id> --version <X.Y.Z>
 ```
 
-The worker verifies the signed release, takes a root-only backup, preflights
-migrations, activates, health-checks and automatically rolls back on failure,
-then records the terminal job result via `r3panel update record` (stage,
-backup directory, error) and audits. The marker contains no command, URL or
-path; only the validated target version is read from SQLite, and the worker
-verifies artifacts against the pinned release key.
+`--check-latest` is a read-only HTTPS GitHub releases query that prints the
+highest published numeric version; the helper validates it as `X.Y.Z` and
+records it (plus `checked_at` or bounded error text) with
+`update.check.complete`/`update.check.failed`. For updates the helper drops
+its database handle before spawning the worker. The worker verifies the signed
+release, records progress stages through `r3panel update progress` (download,
+verify, extract, quiesce, backup, preflight, activate, migrate, restart),
+takes a root-only backup, preflights migrations, activates, health-checks and
+automatically rolls back on failure, then records the terminal job result via
+`r3panel update record` (stage, backup directory, error) and audits. Markers
+contain no command, URL or path; only validated state is read from SQLite, and
+the worker verifies artifacts against the pinned release key.
 
 The worker replaces only the control-plane artifacts:
 

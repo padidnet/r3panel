@@ -2788,7 +2788,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(20));
+    assert_eq!(status_value["schema_version"], json!(21));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2871,11 +2871,194 @@ fn system_status_audit_and_jobs_are_root_only() {
 }
 
 #[test]
+#[allow(clippy::cognitive_complexity)]
+fn root_update_endpoints_queue_check_and_update_job() {
+    let mut fixture = fixture("update-api");
+    let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+
+    assert_eq!(app.handle(request("GET", "/v1/update", None)).status, 401);
+    assert_eq!(
+        app.handle(authed("GET", "/v1/update", &alice_cookie, "", None))
+            .status,
+        403
+    );
+    let initial = app.handle(authed("GET", "/v1/update", &root_cookie, "", None));
+    assert_eq!(initial.status, 200, "{}", initial.body);
+    let initial_value = value(&initial);
+    assert_eq!(
+        initial_value["current_version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(initial_value["latest_version"], Value::Null);
+    assert_eq!(initial_value["update_available"], json!(false));
+    assert_eq!(initial_value["check"]["status"], json!("idle"));
+    assert_eq!(initial_value["check"]["latest_version"], Value::Null);
+    assert_eq!(initial_value["latest_job"], Value::Null);
+
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            "/v1/update/check",
+            &alice_cookie,
+            &alice_csrf,
+            None
+        ))
+        .status,
+        403
+    );
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            "/v1/update/check",
+            &root_cookie,
+            "",
+            None
+        ))
+        .status,
+        403
+    );
+    let check = app.handle(authed(
+        "POST",
+        "/v1/update/check",
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(check.status, 202, "{}", check.body);
+    assert_eq!(value(&check)["status"], json!("pending"));
+    assert!(app.config.run_dir.join("queue/update-check.req").exists());
+    assert!(app
+        .store
+        .audit_entries(100)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.action == "update.check.request" && entry.user_id == Some(admin.id)));
+    let duplicate_check = app.handle(authed(
+        "POST",
+        "/v1/update/check",
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(duplicate_check.status, 409, "{}", duplicate_check.body);
+    let update_during_check = app.handle(authed(
+        "POST",
+        "/v1/update",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"target_version":"99.0.0","confirm":true}"#),
+    ));
+    assert_eq!(
+        update_during_check.status, 409,
+        "{}",
+        update_during_check.body
+    );
+
+    let now = now();
+    let claimed = app.store.claim_update_check(now).unwrap().unwrap();
+    assert_eq!(claimed.status, "running");
+    let completed = crate::control::complete_update_check(
+        &mut app.store,
+        &app.config,
+        "99.0.0",
+        now + 1,
+    )
+    .unwrap();
+    assert_eq!(completed.status, "completed");
+    assert_eq!(completed.latest_version, "99.0.0");
+    assert!(!app.config.run_dir.join("queue/update-check.req").exists());
+    let after_check = app.handle(authed("GET", "/v1/update", &root_cookie, "", None));
+    let after_check_value = value(&after_check);
+    assert_eq!(after_check_value["latest_version"], json!("99.0.0"));
+    assert_eq!(after_check_value["update_available"], json!(true));
+    assert_eq!(after_check_value["check"]["status"], json!("completed"));
+
+    for invalid in [
+        r#"{"target_version":"99.0.0"}"#,
+        r#"{"target_version":"99.0.0","confirm":false}"#,
+        r#"{"target_version":"bad","confirm":true}"#,
+        r#"{"target_version":"99.0.0","confirm":true,"extra":1}"#,
+    ] {
+        let response = app.handle(authed(
+            "POST",
+            "/v1/update",
+            &root_cookie,
+            &root_csrf,
+            Some(invalid),
+        ));
+        assert_eq!(response.status, 400, "{invalid}: {}", response.body);
+        assert_eq!(value(&response)["code"], json!("invalid_request"));
+    }
+    assert_eq!(
+        app.handle(authed(
+            "POST",
+            "/v1/update",
+            &alice_cookie,
+            &alice_csrf,
+            Some(r#"{"target_version":"99.0.0","confirm":true}"#)
+        ))
+        .status,
+        403
+    );
+    let queued = app.handle(authed(
+        "POST",
+        "/v1/update",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"target_version":"99.0.0","confirm":true}"#),
+    ));
+    assert_eq!(queued.status, 202, "{}", queued.body);
+    let queued_job = value(&queued);
+    assert_eq!(queued_job["target_version"], json!("99.0.0"));
+    assert_eq!(queued_job["status"], json!("pending"));
+    let job_id = queued_job["id"].as_i64().unwrap();
+    assert!(app.config.run_dir.join("queue/update.req").exists());
+    assert!(app
+        .store
+        .audit_entries(100)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.action == "update.request" && entry.user_id == Some(admin.id)));
+
+    let duplicate_update = app.handle(authed(
+        "POST",
+        "/v1/update",
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"target_version":"99.0.0","confirm":true}"#),
+    ));
+    assert_eq!(duplicate_update.status, 409, "{}", duplicate_update.body);
+    let check_during_update = app.handle(authed(
+        "POST",
+        "/v1/update/check",
+        &root_cookie,
+        &root_csrf,
+        None,
+    ));
+    assert_eq!(
+        check_during_update.status, 409,
+        "{}",
+        check_during_update.body
+    );
+
+    crate::control::set_update_job_stage(&mut app.store, job_id, "verifying").unwrap();
+    let progress = app.handle(authed("GET", "/v1/update", &root_cookie, "", None));
+    let progress_value = value(&progress);
+    assert_eq!(progress_value["latest_job"]["id"], json!(job_id));
+    assert_eq!(progress_value["latest_job"]["stage"], json!("verifying"));
+    assert_eq!(progress_value["latest_job"]["status"], json!("pending"));
+}
+
+#[test]
 fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(20));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(21));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -2893,6 +3076,8 @@ fn openapi_is_valid_and_covers_every_route() {
         "/v1/audit",
         "/v1/audit/{limit}",
         "/v1/jobs",
+        "/v1/update",
+        "/v1/update/check",
         "/v1/packages",
         "/v1/packages/{package_id}",
         "/v1/users",
@@ -3145,7 +3330,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 24, "unexpected mutation request-body count");
+    assert_eq!(probed, 25, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]

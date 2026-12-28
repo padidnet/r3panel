@@ -43,7 +43,7 @@ SFTP client → sshd → user uid (chroot root, start directory /id)
 WebDAV/browser/automation → nginx auth_request (cookie/Basic/scoped token) → files.sock → user Dufs
 browser → nginx :8443 static UI (/usr/share/r3panel/web) and same-origin /v1/ → unix socket → r3panel (cookie + CSRF or scoped token)
 automation → nginx /v1/ → unix socket → r3panel (Bearer/Basic scoped API token)
-CLI/panel state → update_jobs + empty trigger marker → r3panel-queue.path → r3panel-helper (root) claims job → fixed worker r3panel-update
+CLI/root dashboard API → update_jobs/update_check + empty trigger markers → r3panel-queue.path → r3panel-helper (root) claims check/job → fixed worker r3panel-update (--check-latest / --helper-job)
 release assets → r3panel-update (root worker) → pinned Ed25519 key verifies SHA256SUMS → staged binaries/web → state backup/preflight → r3panel/helper/web activation → update_jobs result
 ```
 
@@ -294,24 +294,32 @@ that user's database. That is the isolation boundary.
     with `timeout(1)`/`ulimit -v`/log redirection; disabled jobs are skipped,
     legacy per-user crontabs are cleared, and stop/delete/rename update or
     remove generated schedule state. Uninstall removes the include.
-23. Update jobs are local unprivileged intent only: `r3panel update <X.Y.Z>`
-    runs as the panel state owner, validates the version, inserts one
+23. Update jobs and latest-version checks are unprivileged intent only, even
+    from the root dashboard: `r3panel update <X.Y.Z>` (or root-only
+    `POST /v1/update` with explicit `target_version` and `confirm:true`) runs
+    as the panel state owner, validates the version, inserts one
     `update_jobs` row (schema v18), audits and writes an empty
-    `/run/r3panel/queue/update.req` trigger marker; no HTTP/WebUI update endpoint
-    exists. The root helper validates the stored version, atomically claims
-    one pending job, removes the marker, drops its database handle and runs
-    the fixed worker path/argv under an exclusive `flock`; it never parses
-    commands, URLs or paths from the marker. Release artifacts are accepted
-    only after an Ed25519 signature over `SHA256SUMS` verifies against the
-    pinned root-owned key and the target tarball matches its SHA-256, with
-    unsafe archive paths/symlinks and downgrades rejected. The worker replaces
-    only panel/helper/updater binaries and static WebUI, takes a root-only
-    backup, preflights migrations against a state copy, health-checks the new
-    panel, records the job result and automatically restores state/binaries on
-    failure. It never edits operator config/nginx/units and never restarts
-    nginx, php-fpm, MariaDB, cron, sshd, Dufs/files or hosted-site units; the
-    helper sandbox permits writes only to fixed control-plane, backup, lock
-    and staging paths.
+    `/run/r3panel/queue/update.req` trigger marker; `update check` (or
+    root-only `POST /v1/update/check`) sets the singleton `update_check` row
+    (schema v21) pending and writes an empty `update-check.req` marker. Only
+    one job/check may be active; the root panel API remains root/CSRF/token
+    scoped and has no network. The root helper validates stored state,
+    atomically claims one pending check/job, removes the marker, drops its
+    database handle before update execution and runs the fixed worker
+    path/argv under an exclusive `flock` (`--check-latest` or
+    `--helper-job ID --version V`); it never parses commands, URLs or paths
+    from markers. The check queries published GitHub releases over HTTPS and
+    the validated version is stored; update progress stages/result are bounded
+    and audited. Release artifacts are accepted only after an Ed25519
+    signature over `SHA256SUMS` verifies against the pinned root-owned key and
+    the target tarball matches its SHA-256, with unsafe archive paths/symlinks
+    and downgrades rejected. The worker replaces only panel/helper/updater
+    binaries and static WebUI, takes a root-only backup, preflights migrations
+    against a state copy, health-checks the new panel, records the job result
+    and automatically restores state/binaries on failure. It never edits
+    operator config/nginx/units and never restarts nginx, php-fpm, MariaDB,
+    cron, sshd, Dufs/files or hosted-site units; the helper sandbox permits
+    writes only to fixed control-plane, backup, lock and staging paths.
 
 ## Risk register
 
@@ -336,7 +344,7 @@ that user's database. That is the isolation boundary.
 | Malicious or unsigned release artifact | critical | HTTPS plus pinned Ed25519 signature over `SHA256SUMS`; SHA-256 package check; archive path/symlink rejection; staged version check; downgrade refusal |
 | Failed update or migration breaks panel/state | high | control-plane-only stop, root-only offline backup of state/binaries/config, migration preflight on state copy, health check, automatic atomic rollback and explicit `--rollback` |
 | Update disrupts hosted sites | high | updater has no commands for nginx/php-fpm/MariaDB/cron/sshd/Dufs/hosted units; queue drained before snapshot; integration asserts hosted service PIDs and site response are unchanged across update/rollback |
-| Compromised panel requests updates | high (bounded) | local CLI only (no network/API endpoint); job stores only validated version; helper/worker verify pinned Ed25519 signature and SHA-256, reject downgrades/unsafe archives, enforce one active job and flock; cannot get arbitrary code/path/URL execution |
+| Compromised panel requests updates | high (bounded) | root-only CLI/API/WebUI endpoints require root role and CSRF/token scopes; job/check stores only validated version/state; panel has no network; helper/worker verify pinned Ed25519 signature and SHA-256, reject downgrades/unsafe archives, enforce one active job/check and flock; cannot get arbitrary code/path/URL execution |
 | Marker/queue spoofing | medium | marker carries no commands; helper reads version/state from validated SQLite row, removes marker, treats directory/symlink safely, and the signed worker revalidates target version/package |
 | Update job race/crash | medium | one active job via unique partial index; atomic claim; flock; helper drops DB before worker; worker state snapshot/backup/rollback; stale `running` job can be explicitly recorded failed; parent helper exits after worker |
 | `unix_socket` account name mismatch | medium | names derived from the id in `names.rs`; provisioning verifies the connection |

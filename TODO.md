@@ -3,6 +3,15 @@
 Focused resource-isolation and operational follow-ups. Keep this list short:
 each item is a concrete change, not a framework.
 
+## Done — root dashboard version checks and background updates
+
+- [x] Root dashboard shows current/latest r3panel version, check state,
+  update availability and live update job progress/stage/status. Root-only
+  API/CLI/TUI parity actions queue helper-backed `update check` and signed
+  `update` jobs via empty markers; helper executes fixed
+  `r3panel-update --check-latest`/`--helper-job` paths; schema v21 stores the
+  singleton `update_check` row; updater records in-progress stages.
+
 ## Done in v0.6.0 — standard systemd user-slice drop-ins
 
 - [x] Replace custom `r3panel-user-<username>.slice` units with systemd's

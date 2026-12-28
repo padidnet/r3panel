@@ -218,6 +218,8 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "appAction" => AppAction,
         "addDomainRoute" => AddDomainRoute,
         "deleteDomainRoute" => DeleteDomainRoute,
+        "checkUpdate" => CheckUpdate,
+        "requestUpdate" => RequestUpdate,
         _ => return None,
     };
     Some(operation.params())
@@ -254,6 +256,8 @@ enum Operation {
     AppAction,
     AddDomainRoute,
     DeleteDomainRoute,
+    CheckUpdate,
+    RequestUpdate,
 }
 
 impl Operation {
@@ -455,6 +459,8 @@ impl Operation {
                 "web_path",
             ],
             DeleteDomainRoute => &["user_id", "host", "route_id"],
+            CheckUpdate => &[],
+            RequestUpdate => &["target_version", "confirm"],
         }
     }
 }
@@ -524,7 +530,10 @@ fn cli_and_tui_cover_local_api_mutation_parameters() {
         }
         let cli = cli.unwrap_or_default();
         let tui = tui_parameters(&operation.id);
-        if tui.is_empty() {
+        let has_tui_action = ALL_ACTION_KINDS
+            .iter()
+            .any(|kind| actions::spec(*kind).operation_id == operation.id);
+        if !has_tui_action {
             missing_tui_operations.push(operation.id.clone());
         } else {
             tui_operations += 1;
@@ -784,7 +793,7 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
         StartUser | StopUser | DeleteUser | SetUserPassword | SetUserDisabled | SetUserRole
         | RenameUser | SetDisplayName | SetEmail | SetUserPackage | SetUserOverrides => user,
-        SetAuditLimit => ActionContext::default(),
+        SetAuditLimit | CheckUpdate | RequestUpdate => ActionContext::default(),
     }
 }
 
@@ -830,6 +839,7 @@ fn fill_valid_form(form: &mut FormState) {
                 ActionKind::UpdateApp | ActionKind::DeleteApp | ActionKind::AppAction => "1",
                 _ => continue,
             },
+            "target_version" => "0.12.0",
             "route_id" => match form.kind {
                 ActionKind::DeleteDomainRoute => "1",
                 _ => continue,
@@ -991,6 +1001,7 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "audit" => ("audit", "Audit screen"),
         "auditLimit" => ("audit <limit>", "Audit action Set the audit limit"),
         "jobs" => ("jobs", "Jobs screen queue/active jobs"),
+        "updateStatus" => ("update info", "Dashboard updates"),
         "listPackages" => ("package list", "Packages screen"),
         "getPackage" => ("package list", "Packages detail"),
         "listUsers" => ("user list", "Users screen"),
@@ -1057,7 +1068,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 25);
+    assert_eq!(mapped_reads, 26);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -1121,6 +1132,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         include_str!("api/package_handlers.rs"),
         include_str!("api/app_handlers.rs"),
         include_str!("api/token_handlers.rs"),
+        include_str!("api/update_handlers.rs"),
     ] {
         actual.extend(extract_only_sets(source));
     }
@@ -1141,7 +1153,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 24);
+    assert_eq!(expected.len(), 25);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {
@@ -1571,6 +1583,9 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "update record",
         "\"$HELPER_PATH\" --config \"$CONFIG_PATH\" drain",
         "pending helper queue could not be drained",
+        "--check-latest",
+        "update progress",
+        "record_stage",
     ] {
         assert!(
             update.contains(needle),
@@ -1584,6 +1599,10 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "/usr/local/sbin/r3panel-update",
         "\"drain\" => reconcile",
         "record_orphaned_update_failure",
+        "claim_update_check",
+        "run_update_check",
+        "--check-latest",
+        "update.check.start",
     ] {
         assert!(
             helper.contains(needle),
@@ -1595,6 +1614,10 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "control::record_update_result",
         "present::update_job",
         "update status",
+        "update check",
+        "update info",
+        "update progress",
+        "present::update_status",
     ] {
         assert!(
             cli_update.contains(needle),

@@ -70,6 +70,31 @@ fn execute(
 ) -> Result<String, String> {
     match effect {
         Effect::Refresh | Effect::SetAuditLimit { .. } => unreachable!(),
+        Effect::CheckUpdate => {
+            let check = ctrl(control::request_update_check(store, config, None, now()))?;
+            Ok(format!(
+                "latest-version check {} (latest {})",
+                check.status,
+                if check.latest_version.is_empty() {
+                    "unknown"
+                } else {
+                    check.latest_version.as_str()
+                }
+            ))
+        }
+        Effect::RequestUpdate { target_version } => {
+            let job = ctrl(control::request_update(
+                store,
+                config,
+                target_version,
+                None,
+                now(),
+            ))?;
+            Ok(format!(
+                "update job {} queued for {}",
+                job.id, job.target_version
+            ))
+        }
         Effect::StartUser { id, username } => {
             ctrl(control::user_action(
                 store,

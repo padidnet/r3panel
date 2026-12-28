@@ -42,6 +42,7 @@ HEALTH_TIMEOUT=${R3PANEL_UPDATE_HEALTH_TIMEOUT:-30}
 KEEP_BACKUPS=5
 
 MODE_ROLLBACK=0
+MODE_CHECK_LATEST=0
 TARGET_VERSION=
 PACKAGE_PATH=
 CHECKSUMS_PATH=
@@ -194,6 +195,28 @@ download_file() {
 
 release_tag() {
     tr -d '[:space:]' < "$1" | sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p'
+}
+
+# Extract published release tags from the GitHub releases-list JSON while
+# skipping draft release objects. Used by --check-latest.
+latest_release_tags() {
+    awk '
+        /^  \{$/ { tag = ""; draft = "" }
+        /^    "tag_name":/ {
+            line = $0
+            sub(/^[^:]*:[[:space:]]*"/, "", line)
+            sub(/".*$/, "", line)
+            tag = line
+        }
+        /^    "draft":/ {
+            draft = ($0 ~ /:[[:space:]]*true/) ? "true" : "false"
+        }
+        /^  \},?$/ {
+            if (tag != "" && draft != "true") print tag
+            tag = ""
+            draft = ""
+        }
+    ' "$1"
 }
 
 release_asset_digest() {
@@ -390,6 +413,13 @@ record_job_result() {
     return 1
 }
 
+record_stage() {
+    [ -n "$HELPER_JOB_ID" ] || return 0
+    JOB_STAGE=$1
+    "$BIN_PATH" --config "$CONFIG_PATH" update progress "$HELPER_JOB_ID" "$1" \
+        >/dev/null 2>&1 || true
+}
+
 load_environment() {
     [ "$(id -u)" -eq 0 ] || fail "run as root"
     for tool in awk curl flock grep install mktemp openssl sed sha256sum stat \
@@ -451,6 +481,7 @@ select_release_target() {
 }
 
 stage_release_inputs() {
+    record_stage downloading
     STAGE=$(mktemp -d /var/tmp/r3panel-update.XXXXXX) || fail "cannot create staging directory"
     chmod 0755 "$STAGE" || fail "cannot set staging directory mode"
     fetch_dir="$STAGE/fetch"
@@ -487,6 +518,7 @@ stage_release_inputs() {
 }
 
 verify_release_artifacts() {
+    record_stage verifying
     [ -n "$TRUSTED_KEY_PATH" ] || TRUSTED_KEY_PATH=$TRUSTED_KEY
     root_owned_regular "$TRUSTED_KEY_PATH" \
         || fail "trusted release key $TRUSTED_KEY_PATH must be root-owned, non-symlink and not group/world writable"
@@ -510,6 +542,7 @@ verify_release_artifacts() {
 }
 
 extract_release_package() {
+    record_stage extracting
     entries="$STAGE/archive.entries"
     tar -tzf "$PKG_FILE" > "$entries" || fail "package is not a valid tar.gz archive"
     [ -s "$entries" ] || fail "package archive is empty"
@@ -548,6 +581,7 @@ extract_release_package() {
 }
 
 prepare_adminer_theme() {
+    record_stage preparing_assets
     stage "downloading latest Adminer theme from main"
     ADMINER_THEME_DIR="$STAGE/adminer-theme"
     install -d -m 0755 -o root -g root "$ADMINER_THEME_DIR" \
@@ -564,6 +598,7 @@ prepare_adminer_theme() {
 }
 
 prepare_upstream_assets() {
+    record_stage preparing_assets
     stage "downloading latest Adminer and Dufs releases"
     UPSTREAM_DIR="$STAGE/upstream"
     install -d -m 0700 -o root -g root "$UPSTREAM_DIR" \
@@ -611,6 +646,7 @@ prepare_upstream_assets() {
 }
 
 validate_staged_release() {
+    record_stage validating
     new_line=$("$NEW_ROOT/r3panel" version 2>/dev/null) || fail "staged r3panel binary cannot run on this host"
     NEW_VERSION=${new_line#r3panel }
     [ "$new_line" = "r3panel $NEW_VERSION" ] && is_version "$NEW_VERSION" \
@@ -638,6 +674,7 @@ prepare_release() {
 
 stop_control_plane() {
     drain=$1
+    record_stage quiescing
     stage "quiescing only the r3panel control-plane units"
     UNIT_STOPPED=1
     systemctl stop r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
@@ -734,6 +771,7 @@ copy_backup_state_files() {
 }
 
 create_backup() {
+    record_stage backing_up
     stage "creating a root-only update backup"
     prepare_backup_directory
     copy_backup_control_files
@@ -802,6 +840,7 @@ preflight_init() {
 }
 
 preflight_migration() {
+    record_stage preflighting
     stage "preflighting database migration against a copy of panel state"
     prepare_preflight_tree
     render_preflight_config
@@ -938,6 +977,7 @@ verify_panel_health() {
 
 perform_rollback() {
     ROLLBACK_OK=0
+    record_stage rolling_back
     stage "activation failed; rolling back to r3panel $OLD_VERSION"
     systemctl stop r3panel-queue.path r3panel-helper.timer r3panel.service \
         >/dev/null 2>&1 || true
@@ -1062,6 +1102,7 @@ select_backup() {
 }
 
 activate_release_files() {
+    record_stage activating
     stage "activating r3panel $NEW_VERSION"
     SWITCHED=1
     install -d -m 0755 -o root -g root /usr/local/sbin || fail "cannot prepare /usr/local/sbin"
@@ -1084,6 +1125,7 @@ activate_release_files() {
 }
 
 apply_live_migration() {
+    record_stage migrating
     if ! "$BIN_PATH" --config "$CONFIG_PATH" init --json \
         > "$STAGE/init.json" 2> "$STAGE/init.err"; then
         cat "$STAGE/init.err" >&2 || true
@@ -1095,6 +1137,7 @@ apply_live_migration() {
 }
 
 start_updated_services() {
+    record_stage starting_services
     systemctl reset-failed r3panel.service r3panel-helper.service \
         r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
     systemctl start r3panel.service || fail "could not start r3panel.service"
@@ -1127,9 +1170,33 @@ finish_update_commit() {
     echo "  health: ok (/v1/health); hosted services were not restarted"
 }
 
+main_check_latest() {
+    [ "$(id -u)" -eq 0 ] || fail "run as root"
+    for tool in awk curl mktemp sed; do
+        command -v "$tool" >/dev/null 2>&1 || fail "required command $tool is missing"
+    done
+    STAGE=$(mktemp -d /var/tmp/r3panel-check.XXXXXX) || fail "cannot create check directory"
+    chmod 0755 "$STAGE" || fail "cannot set check directory mode"
+    json="$STAGE/releases.json"
+    download_file "https://api.github.com/repos/padidnet/r3panel/releases?per_page=100" "$json"
+    tags=$(latest_release_tags "$json") || tags=
+    [ -n "$tags" ] || fail "could not resolve the latest r3panel release"
+    best=
+    for tag in $tags; do
+        version=${tag#v}
+        is_version "$version" || continue
+        if [ -z "$best" ] || version_ge "$version" "$best"; then
+            best=$version
+        fi
+    done
+    [ -n "$best" ] || fail "latest r3panel release tag is not a numeric X.Y.Z version"
+    printf '%s\n' "$best"
+}
+
 main_update() {
     load_environment
     load_current_release
+    record_stage preparing
     prepare_release
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "r3panel-update dry run"
@@ -1184,6 +1251,7 @@ Usage:
   r3panel-update --package FILE [--checksums FILE --signature FILE]
                  [--dry-run] [--allow-downgrade] [--trusted-key FILE]
   r3panel-update --rollback [--backup DIR]
+  r3panel-update --check-latest
   r3panel-update --help
 
 Sources:
@@ -1199,6 +1267,7 @@ Options:
   --backup DIR        select a specific backup directory for --rollback
   --trusted-key FILE  override the pinned release public key (root/staging)
   --base-url URL      override the GitHub release mirror base URL (https only)
+  --check-latest      print the latest published X.Y.Z release and exit
   --helper-job ID     internal: run a queued update job claimed by the root helper
   --checksums FILE    SHA256SUMS file for a local --package
   --signature FILE    detached Ed25519 signature for the checksums file
@@ -1260,6 +1329,7 @@ while [ "$#" -gt 0 ]; do
         --dry-run) DRY_RUN=1 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
         --rollback) MODE_ROLLBACK=1 ;;
+        --check-latest) MODE_CHECK_LATEST=1 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; fail "unknown option $1" ;;
     esac
@@ -1277,7 +1347,16 @@ if [ -n "$HELPER_JOB_ID" ]; then
         *[!0-9]*|0|'') fail "--helper-job id must be a positive integer" ;;
     esac
 fi
-if [ "$MODE_ROLLBACK" -eq 1 ]; then
+if [ "$MODE_CHECK_LATEST" -eq 1 ]; then
+    [ "$MODE_ROLLBACK" -eq 0 ] || fail "--check-latest cannot be combined with --rollback"
+    [ -z "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ] && [ -z "$HELPER_JOB_ID" ] \
+        && [ -z "$BACKUP_INPUT" ] && [ -z "$CHECKSUMS_PATH" ] \
+        && [ -z "$SIGNATURE_PATH" ] && [ -z "$TRUSTED_KEY_PATH" ] \
+        && [ -z "$BASE_URL" ] \
+        || fail "--check-latest cannot be combined with update/rollback options"
+    [ "$DRY_RUN" -eq 0 ] && [ "$ALLOW_DOWNGRADE" -eq 0 ] \
+        || fail "--check-latest cannot be combined with --dry-run or --allow-downgrade"
+elif [ "$MODE_ROLLBACK" -eq 1 ]; then
     [ -z "$TARGET_VERSION" ] && [ -z "$PACKAGE_PATH" ] && [ -z "$HELPER_JOB_ID" ] \
         || fail "--rollback cannot be combined with --version/--package/--helper-job"
     [ "$DRY_RUN" -eq 0 ] || fail "--dry-run is only supported for updates"
@@ -1323,6 +1402,8 @@ trap 'exit 129' HUP
 
 if [ "$MODE_ROLLBACK" -eq 1 ]; then
     main_rollback
+elif [ "$MODE_CHECK_LATEST" -eq 1 ]; then
+    main_check_latest
 else
     main_update
 fi

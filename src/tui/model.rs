@@ -193,6 +193,8 @@ pub struct Data {
     pub throttle: system::ThrottleSnapshot,
     /// Latest rename job per user (includes completed/failed history).
     pub latest_rename_jobs: Vec<store::RenameJob>,
+    /// Installed/latest version, check state and latest update job.
+    pub update: system::UpdateStatus,
 }
 
 impl Data {
@@ -254,6 +256,7 @@ pub fn load_with_limit(
 ) -> Result<Data, system::SystemError> {
     let now = system::now();
     let status = system::status(store, config)?;
+    let update = system::update_status(store)?;
     let users = store.users()?;
     let packages = store.packages()?;
     let domains = store.domains()?;
@@ -333,6 +336,7 @@ pub fn load_with_limit(
         limits,
         throttle,
         latest_rename_jobs,
+        update,
     })
 }
 
@@ -410,6 +414,13 @@ pub enum Effect {
     SetAuditLimit {
         /// Record limit (1-1000).
         limit: u32,
+    },
+    /// Queue a helper-backed latest-version check.
+    CheckUpdate,
+    /// Queue a signed control-plane update job.
+    RequestUpdate {
+        /// Target release version (`X.Y.Z`).
+        target_version: String,
     },
     /// Create a user.
     AddUser {

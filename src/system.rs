@@ -5,7 +5,7 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::accounts::ThrottleCounters;
-use crate::{bandwidth, config, packages, queue, secrets, store};
+use crate::{bandwidth, config, packages, queue, secrets, store, update_job};
 
 /// Login throttle window in seconds.
 pub const LOGIN_WINDOW: i64 = 15 * 60;
@@ -138,6 +138,38 @@ pub struct UserBandwidthView {
     pub warned: bool,
 }
 
+/// Installed/latest version state and latest control-plane update job.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateStatus {
+    /// Running r3panel binary version.
+    pub current_version: String,
+    /// Last helper-backed latest-version check state.
+    pub check: store::UpdateCheck,
+    /// Most recent update job, if any.
+    pub latest_job: Option<store::UpdateJob>,
+}
+
+impl UpdateStatus {
+    /// Last successfully resolved published release version, if known.
+    pub fn latest_version(&self) -> Option<&str> {
+        (!self.check.latest_version.is_empty()).then_some(self.check.latest_version.as_str())
+    }
+
+    /// Whether the latest known release is newer than the running binary.
+    pub fn update_available(&self) -> bool {
+        self.latest_version()
+            .is_some_and(|latest| update_job::is_newer(latest, &self.current_version))
+    }
+
+    /// Whether a check request or update job is currently active.
+    pub fn active(&self) -> bool {
+        matches!(self.check.status.as_str(), "pending" | "running")
+            || self.latest_job.as_ref().is_some_and(|job| {
+                matches!(job.status.as_str(), "pending" | "running")
+            })
+    }
+}
+
 /// Queue and active maintenance jobs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Jobs {
@@ -245,6 +277,15 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
         bandwidth_period,
         bandwidth_used_bytes,
         bandwidth_limited_users,
+    })
+}
+
+/// Read installed/latest version state and the latest update job/check.
+pub fn update_status(store: &store::Store) -> Result<UpdateStatus, SystemError> {
+    Ok(UpdateStatus {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        check: store.update_check()?,
+        latest_job: store.latest_update_job()?,
     })
 }
 

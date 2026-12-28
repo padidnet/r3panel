@@ -1378,18 +1378,32 @@ nginx/php-fpm/MariaDB/cron/sshd during panel updates.
 
 ## ADR-062 — Unprivileged update jobs claimed by the privileged helper
 
-The local CLI is the routine update entry point. `r3panel update <X.Y.Z>` runs
-as the unprivileged panel state owner (the root CLI reexec drops to it like
-other local commands), validates the numeric version, inserts one `pending`
-row into schema-v18 `update_jobs`, audits `update.request`, writes an empty
-`/run/r3panel/queue/update.req` marker and returns immediately. A partial
-unique index permits at most one pending/running job. `r3panel update status`
-shows the latest row; there is no HTTP API or WebUI update trigger, so update
-requests remain a local operator action.
+The local CLI and root-only dashboard API are the update entry points.
+`r3panel update <X.Y.Z>` (or root-only `POST /v1/update` with
+`target_version` and `confirm:true`) runs through the shared control layer as
+the unprivileged panel state owner (root CLI reexec drops privileges like other
+local commands), validates the numeric version, inserts one `pending` row into
+schema-v18 `update_jobs`, audits `update.request` (with actor when called from
+the API), writes an empty `/run/r3panel/queue/update.req` marker and returns
+immediately. `r3panel update check` (or root-only `POST /v1/update/check`)
+sets the schema-v21 singleton `update_check` row pending, audits
+`update.check.request`, writes an empty `update-check.req` marker and returns.
+Only one update job or check may be active; the panel remains network-isolated
+and never performs GitHub lookups itself. `GET /v1/update` and the WebUI root
+Dashboard card show current version, latest version/last check, and the latest
+job stage/status (polling while active); CLI `update status`/`update info` and
+the TUI Dashboard expose the same shared read model and mutation actions.
+`update progress <id> <stage>` records bounded worker progress stages without
+changing terminal state.
 
 The existing `r3panel-queue.path` unit triggers the root helper. `reconcile`
-first drains normal tenant/rename work, then—if a non-directory marker exists—
-reads the pending job from SQLite, validates its version, atomically claims it
+first drains normal tenant/rename work, recovers interrupted `running` checks,
+then—if a non-directory check marker exists—atomically claims the pending
+check, audits `update.check.start`, removes the marker and runs the fixed
+`/usr/local/sbin/r3panel-update --check-latest`, validating the returned
+`X.Y.Z` and recording it (or a bounded error) with
+`update.check.complete`/`update.check.failed`. For an update marker it reads
+the pending job from SQLite, validates its version, atomically claims it
 (`running`, `claimed`, `started_at`), audits `update.helper.start`, removes the
 marker, drops its SQLite connection and runner, and spawns the fixed root path
 `/usr/local/sbin/r3panel-update --helper-job <id> --version <version>`. The marker is
@@ -1400,7 +1414,8 @@ helper service stays alive while the child worker runs. Worker mode does not
 stop/start the helper service itself: it stops only panel/queue-path/timer
 units, drains any late tenant requests through the helper's fixed `drain`
 subcommand, performs the signed backup/preflight/activation/health transaction
-from ADR-061, and records the terminal `completed`/`failed` job status,
+from ADR-061, records progress stages through the installed CLI
+`update progress`, and records the terminal `completed`/`failed` job status,
 stage, error and backup directory through the installed CLI `update record`
 (which removes the marker and audits `update.complete`/`update.failed`). If
 the worker fails to record its terminal state or cannot be launched, the
@@ -1419,11 +1434,34 @@ while the helper retains syscall/address/namespace filters and
 backup locations (`/usr/local/bin`, `/usr/local/libexec`, `/usr/local/sbin`,
 `/usr/share/r3panel`, `/var/backups/r3panel`, `/run/lock`, `/var/tmp`) and the
 installer records `/var/backups/r3panel` (`0700 root:root`) in tmpfiles. Direct root `r3panel-update` remains for offline
-packages, dry runs and explicit rollback. Rejected: letting the root CLI
-execute the updater directly as the primary path, exposing an update endpoint
-to the network/WebUI, parsing update commands/URLs/paths from the queue
-marker, having the helper stop its own service, and keeping an old SQLite
-handle open across state replacement/rollback.
+packages, dry runs, `--check-latest` and explicit rollback. Rejected: letting
+the root CLI execute the updater directly as the primary path, exposing an
+update endpoint to non-root users or executing network/root work in the panel,
+parsing update commands/URLs/paths from queue markers, having the helper stop
+its own service, and keeping an old SQLite handle open across state
+replacement/rollback.
+
+
+## ADR-064 — Root dashboard latest-version checks and visible update progress
+
+The root dashboard (`web/src/pages/DashboardPage.tsx`) shows the running
+version, last known latest published release, check state, update availability
+and the latest update job with a stage progress bar. Mutations use root-only
+API/CLI/TUI parity operations: `POST /v1/update/check` (`checkUpdate`) queues a
+helper check and `POST /v1/update` (`requestUpdate`, explicit
+`target_version` + `confirm:true`) queues a signed update job; `GET /v1/update`
+(`updateStatus`) is the shared read model also exposed by `r3panel update
+info` and the TUI Dashboard. The background job remains the same privileged
+helper/worker flow; the UI polls the read model while pending/running and
+shows terminal errors/backups/stages. Schema v21 stores the singleton
+`update_check` row (`status`, validated `latest_version`, bounded `error`,
+timestamps) so the panel stays offline and no network client is added. The
+check worker lists published GitHub releases, skips drafts/unparseable tags,
+and selects the highest numeric `X.Y.Z` release (the project publishes
+releases marked prerelease, so `/releases/latest` is not used). Rejected:
+performing HTTPS calls in the network-isolated panel, adding a generic shell
+or URL argument to helper markers, adding a progress daemon, or making the
+dashboard-only state separate from the shared control/CLI/TUI layer.
 
 
 ## ADR-063 — Schema v20 feature gates, apps, PHP modes and sub-path routes

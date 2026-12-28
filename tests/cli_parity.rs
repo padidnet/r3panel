@@ -587,7 +587,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(20));
+    assert_eq!(status["schema_version"], json!(21));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture
@@ -631,6 +631,12 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     assert!(!fixture.root.join("run/queue/update.req").exists());
     let next_update = fixture.json(&["update", "0.9.1", "--json"], None);
     let next_id = next_update["id"].as_i64().unwrap().to_string();
+    let progress = fixture.json(
+        &["update", "progress", &next_id, "verifying", "--json"],
+        None,
+    );
+    assert_eq!(progress["stage"], json!("verifying"));
+    assert_eq!(progress["status"], json!("pending"));
     let completed = fixture.json(
         &[
             "update",
@@ -647,6 +653,22 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     );
     assert_eq!(completed["status"], json!("completed"));
     fixture.json(&["update", "status", "--json"], None);
+
+    // Latest-version check is queued for the helper and visible via update info.
+    let info = fixture.json(&["update", "info", "--json"], None);
+    assert_eq!(
+        info["current_version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(info["latest_version"], Value::Null);
+    assert_eq!(info["check"]["status"], json!("idle"));
+    assert_eq!(info["latest_job"]["status"], json!("completed"));
+    let check = fixture.json(&["update", "check", "--json"], None);
+    assert_eq!(check["status"], json!("pending"));
+    assert!(fixture.root.join("run/queue/update-check.req").exists());
+    fixture.rejects(&["update", "0.9.2", "--json"], None);
+    let pending_info = fixture.json(&["update", "info", "--json"], None);
+    assert_eq!(pending_info["check"]["status"], json!("pending"));
 
     // Unknown options must be rejected by option-parsing surfaces.
     for args in [
@@ -691,6 +713,14 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         vec!["update", "0.9.1", "--unknown-option"],
         vec!["update", "status", "extra"],
         vec!["update", "status", "--unknown-option"],
+        vec!["update", "check", "extra"],
+        vec!["update", "check", "--unknown-option"],
+        vec!["update", "info", "extra"],
+        vec!["update", "info", "--unknown-option"],
+        vec!["update", "progress", "abc", "verifying"],
+        vec!["update", "progress", "1"],
+        vec!["update", "progress", "1", ""],
+        vec!["update", "progress", "1", "verifying", "extra"],
         vec!["update", "record", "abc", "completed"],
         vec!["update", "record", "1", "pending"],
         vec![

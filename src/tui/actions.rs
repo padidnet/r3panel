@@ -92,6 +92,10 @@ pub enum ActionKind {
     DeleteDomainRoute,
     /// Set the Audit screen record limit.
     SetAuditLimit,
+    /// Queue a helper-backed latest-version check.
+    CheckUpdate,
+    /// Queue a signed control-plane update job.
+    RequestUpdate,
 }
 
 /// Target row/context supplied by the screen selection or by form fields.
@@ -629,11 +633,23 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: P_NONE,
             form_fields: &["limit"],
         },
+        CheckUpdate => ActionSpec {
+            operation_id: "checkUpdate",
+            path_params: P_NONE,
+            body_params: P_NONE,
+            form_fields: P_NONE,
+        },
+        RequestUpdate => ActionSpec {
+            operation_id: "requestUpdate",
+            path_params: P_NONE,
+            body_params: &["target_version", "confirm"],
+            form_fields: &["target_version"],
+        },
     }
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 39] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 41] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -673,6 +689,8 @@ pub const ALL_ACTION_KINDS: [ActionKind; 39] = [
     ActionKind::AddDomainRoute,
     ActionKind::DeleteDomainRoute,
     ActionKind::SetAuditLimit,
+    ActionKind::CheckUpdate,
+    ActionKind::RequestUpdate,
 ];
 
 impl ActionKind {
@@ -719,6 +737,8 @@ impl ActionKind {
             AddDomainRoute => "Add domain path route",
             DeleteDomainRoute => "Delete domain path route",
             SetAuditLimit => "Set audit limit",
+            CheckUpdate => "Check for latest version",
+            RequestUpdate => "Queue update job",
         }
     }
 
@@ -741,6 +761,7 @@ impl ActionKind {
                 | DeleteApp
                 | AppAction
                 | DeleteDomainRoute
+                | RequestUpdate
         )
     }
 }
@@ -881,7 +902,15 @@ pub fn palette_for(
         Screen::Audit => {
             add(SetAuditLimit, "Set audit limit", ActionContext::default());
         }
-        Screen::Dashboard | Screen::Jobs => {}
+        Screen::Dashboard => {
+            add(
+                CheckUpdate,
+                "Check for latest version",
+                ActionContext::default(),
+            );
+            add(RequestUpdate, "Queue update job", ActionContext::default());
+        }
+        Screen::Jobs => {}
     }
     choices
 }
@@ -1275,6 +1304,11 @@ fn field_default(
             "backup row id from details",
         ),
         (SetAuditLimit, "limit") => text("Limit", "200".to_string(), "1-1000 records"),
+        (RequestUpdate, "target_version") => text(
+            "Target version",
+            data.update.latest_version().unwrap_or_default().to_string(),
+            "X.Y.Z release version",
+        ),
         (AddCronJob, "user_id") => text("User", user_default, "username or numeric id"),
         (AddCronJob, "schedule") => text("Schedule", String::new(), "five cron fields"),
         (AddCronJob, "command") => text("Command", String::new(), "command line"),
@@ -2201,6 +2235,13 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 .filter(|limit| (1..=1000).contains(limit))
                 .ok_or_else(|| "`limit` must be between 1 and 1000".to_string())?;
             Ok(Effect::SetAuditLimit { limit })
+        }
+        CheckUpdate => Ok(Effect::CheckUpdate),
+        RequestUpdate => {
+            let target_version = required(v("target_version"), "target_version")?;
+            let target_version = crate::update_job::validate_version(&target_version)
+                .map_err(|error| format!("`target_version`: {error}"))?;
+            Ok(Effect::RequestUpdate { target_version })
         }
     }
 }

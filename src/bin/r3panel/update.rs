@@ -1,15 +1,17 @@
-//! Local update job CLI: queue an unprivileged job for the root helper and
-//! inspect/record job state.
+//! Local update CLI: queue helper-backed latest-version checks and signed
+//! update jobs, inspect status and record worker progress/results.
 
 use std::error::Error;
 use std::path::Path;
 
-use r3panel::{config, control, present, store};
+use r3panel::{config, control, present, store, system};
 
 use super::{json_flag, now, print_json};
 
 const USAGE: &str = "usage: update <version> [--json] | update status [--json] | \\
-update record <job-id> <completed|failed> [--stage STAGE] [--backup-dir DIR] [--error TEXT] [--json]";
+update check [--json] | update info [--json] | \\
+update record <job-id> <completed|failed> [--stage STAGE] [--backup-dir DIR] [--error TEXT] [--json] | \\
+update progress <job-id> <stage> [--json]";
 
 fn required<'a>(args: &'a [String], index: usize, what: &str) -> Result<&'a str, Box<dyn Error>> {
     args.get(index)
@@ -25,9 +27,16 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
     let mut store = store::Store::open(&database)?;
+    // Progress updates run while the updater holds the state database; avoid
+    // running a migration from beneath the worker's backup/preflight sequence.
+    if args[0] == "progress" {
+        return progress(&mut store, args);
+    }
     store.migrate()?;
     match args[0].as_str() {
         "status" => status(&store, args),
+        "check" => check(&config, &mut store, args),
+        "info" => info(&store, args),
         "record" => record(&config, &mut store, args),
         _ => request(&config, &mut store, args),
     }
@@ -54,7 +63,7 @@ fn request(
         }
     }
     let target = target.ok_or_else(|| format!("update needs a version; {USAGE}"))?;
-    let job = control::request_update(store, config, &target, now()?)?;
+    let job = control::request_update(store, config, &target, None, now()?)?;
     if json_flag(args) {
         print_json(present::update_job(&job));
     } else {
@@ -94,6 +103,115 @@ fn status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
             } else {
                 &job.error
             }
+        );
+    }
+    Ok(())
+}
+
+fn check(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    for argument in args.iter().skip(1) {
+        if argument != "--json" {
+            return Err(format!("unexpected argument `{argument}`; {USAGE}").into());
+        }
+    }
+    let check = control::request_update_check(store, config, None, now()?)?;
+    if json_flag(args) {
+        print_json(present::update_check(&check));
+    } else {
+        let latest = if check.latest_version.is_empty() {
+            "-"
+        } else {
+            check.latest_version.as_str()
+        };
+        println!(
+            "update check queued status={} latest={}",
+            check.status, latest
+        );
+    }
+    Ok(())
+}
+
+fn info(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    for argument in args.iter().skip(1) {
+        if argument != "--json" {
+            return Err(format!("unexpected argument `{argument}`; {USAGE}").into());
+        }
+    }
+    let status = system::update_status(store)?;
+    if json_flag(args) {
+        print_json(present::update_status(&status));
+    } else {
+        println!("current        {}", status.current_version);
+        println!(
+            "latest         {}",
+            status.latest_version().unwrap_or("unknown")
+        );
+        println!(
+            "check          status={} checked_at={} error={}",
+            status.check.status,
+            status
+                .check
+                .checked_at
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            if status.check.error.is_empty() {
+                "-"
+            } else {
+                status.check.error.as_str()
+            }
+        );
+        match &status.latest_job {
+            Some(job) => println!(
+                "update job     id={} target={} status={} stage={} backup={} error={}",
+                job.id,
+                job.target_version,
+                job.status,
+                job.stage,
+                if job.backup_dir.is_empty() {
+                    "-"
+                } else {
+                    job.backup_dir.as_str()
+                },
+                if job.error.is_empty() {
+                    "-"
+                } else {
+                    job.error.as_str()
+                }
+            ),
+            None => println!("update job     none"),
+        }
+    }
+    Ok(())
+}
+
+fn progress(
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let id: i64 = args
+        .get(1)
+        .ok_or_else(|| format!("update progress needs a job id; {USAGE}"))?
+        .parse()
+        .map_err(|_| "update job id must be a positive number")?;
+    let stage = required(args, 2, "update stage")?;
+    let mut json = false;
+    for argument in args.iter().skip(3) {
+        match argument.as_str() {
+            "--json" => json = true,
+            other => return Err(format!("unexpected argument `{other}`; {USAGE}").into()),
+        }
+    }
+    let job = control::set_update_job_stage(store, id, stage)?;
+    if json {
+        print_json(present::update_job(&job));
+    } else {
+        println!(
+            "update job {} version={} status={} stage={}",
+            job.id, job.target_version, job.status, job.stage
         );
     }
     Ok(())

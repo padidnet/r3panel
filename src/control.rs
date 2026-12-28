@@ -2372,10 +2372,16 @@ pub fn request_update(
     store: &mut store::Store,
     config: &config::Config,
     target_version: &str,
+    actor: Option<i64>,
     now: i64,
 ) -> Result<store::UpdateJob, ControlError> {
     let version =
         update_job::validate_version(target_version).map_err(ControlError::UpdateInvalid)?;
+    if store.active_update_check()?.is_some() {
+        return Err(ControlError::UpdateConflict(
+            "a latest-version check is in progress; wait for it to finish".to_string(),
+        ));
+    }
     let job = match store.add_update_job(&version, now) {
         Ok(job) => job,
         Err(store::StoreError::UpdateJobActive) => {
@@ -2383,11 +2389,16 @@ pub fn request_update(
                 "an update job is already active; wait for it to finish".to_string(),
             ));
         }
+        Err(store::StoreError::UpdateCheckActive) => {
+            return Err(ControlError::UpdateConflict(
+                "a latest-version check is in progress; wait for it to finish".to_string(),
+            ));
+        }
         Err(error) => return Err(error.into()),
     };
     if let Err(error) = audit_global(
         store,
-        None,
+        actor,
         "update.request",
         &format!("job {} version {version}", job.id),
         now,
@@ -2412,6 +2423,158 @@ pub fn request_update(
         ));
     }
     Ok(job)
+}
+
+/// Record an in-progress stage for an active update job without changing its
+/// status or audit trail. Used by the updater worker while it runs.
+pub fn set_update_job_stage(
+    store: &mut store::Store,
+    id: i64,
+    stage: &str,
+) -> Result<store::UpdateJob, ControlError> {
+    if id <= 0 {
+        return Err(ControlError::UpdateInvalid(
+            "update job id must be positive".to_string(),
+        ));
+    }
+    let stage = update_job::single_line(stage, update_job::MAX_STAGE_LEN);
+    if stage.is_empty() {
+        return Err(ControlError::UpdateInvalid(
+            "update stage is required".to_string(),
+        ));
+    }
+    store
+        .set_update_job_stage(id, &stage)?
+        .ok_or_else(|| {
+            ControlError::UpdateInvalid(format!(
+                "update job {id} does not exist or is not active"
+            ))
+        })
+}
+
+fn abort_update_check_request(
+    store: &mut store::Store,
+    config: &config::Config,
+    cause: ControlError,
+    now: i64,
+) -> ControlError {
+    match fail_update_check(store, config, &cause.to_string(), now) {
+        Ok(_) => cause,
+        Err(cleanup) => ControlError::UpdateInvalid(format!("{cause}; cleanup: {cleanup}")),
+    }
+}
+
+/// Queue a helper-backed latest-version check for the root dashboard.
+pub fn request_update_check(
+    store: &mut store::Store,
+    config: &config::Config,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::UpdateCheck, ControlError> {
+    if store.active_update_job()?.is_some() {
+        return Err(ControlError::UpdateConflict(
+            "an update job is active; wait for it to finish".to_string(),
+        ));
+    }
+    let Some(check) = store.begin_update_check(now)? else {
+        return Err(ControlError::UpdateConflict(
+            "a latest-version check is already in progress; wait for it to finish".to_string(),
+        ));
+    };
+    if let Err(error) = audit_global(
+        store,
+        actor,
+        "update.check.request",
+        "latest release check requested",
+        now,
+    ) {
+        return Err(abort_update_check_request(store, config, error, now));
+    }
+    if let Err(error) = queue::request_update_check(&config.run_dir) {
+        return Err(abort_update_check_request(
+            store,
+            config,
+            error.into(),
+            now,
+        ));
+    }
+    Ok(check)
+}
+
+/// Record the latest published version from a successful helper check.
+pub fn complete_update_check(
+    store: &mut store::Store,
+    config: &config::Config,
+    latest_version: &str,
+    now: i64,
+) -> Result<store::UpdateCheck, ControlError> {
+    let latest =
+        update_job::validate_version(latest_version).map_err(ControlError::UpdateInvalid)?;
+    let Some(check) = store.complete_update_check(&latest, now)? else {
+        return Err(ControlError::UpdateInvalid(
+            "no active update check to complete".to_string(),
+        ));
+    };
+    let mut detail = format!("latest version {latest}");
+    if let Err(error) = queue::remove_update_check_request(&config.run_dir) {
+        detail.push_str(&format!(
+            " marker_cleanup_error {}",
+            update_job::single_line(&error.to_string(), 128)
+        ));
+    }
+    let detail = update_job::single_line(&detail, update_job::MAX_ERROR_LEN);
+    audit_global(store, None, "update.check.complete", &detail, now)?;
+    Ok(check)
+}
+
+/// Record a failed latest-version check, preserving the last known version.
+pub fn fail_update_check(
+    store: &mut store::Store,
+    config: &config::Config,
+    error: &str,
+    now: i64,
+) -> Result<store::UpdateCheck, ControlError> {
+    let detail = update_job::single_line(error, update_job::MAX_ERROR_LEN);
+    let detail = if detail.is_empty() {
+        "latest-version check failed".to_string()
+    } else {
+        detail
+    };
+    let Some(check) = store.fail_update_check(&detail, now)? else {
+        return Err(ControlError::UpdateInvalid(
+            "no active update check to fail".to_string(),
+        ));
+    };
+    let mut audit_detail = format!("latest-version check failed: {detail}");
+    if let Err(error) = queue::remove_update_check_request(&config.run_dir) {
+        audit_detail.push_str(&format!(
+            " marker_cleanup_error {}",
+            update_job::single_line(&error.to_string(), 128)
+        ));
+    }
+    let audit_detail = update_job::single_line(&audit_detail, update_job::MAX_ERROR_LEN);
+    audit_global(store, None, "update.check.failed", &audit_detail, now)?;
+    Ok(check)
+}
+
+/// Mark a check left running by an interrupted helper as failed.
+pub fn recover_stale_update_check(
+    store: &mut store::Store,
+    now: i64,
+) -> Result<(), ControlError> {
+    let detail = "latest-version check was interrupted";
+    if let Some(check) = store.fail_stale_update_check(detail, now)? {
+        let total = format!(
+            "{detail} (started_at {})",
+            check
+                .started_at
+                .map(|time| time.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+        let total = update_job::single_line(&total, update_job::MAX_ERROR_LEN);
+        audit_global(store, None, "update.check.failed", &total, now)?;
+    }
+    Ok(())
 }
 
 /// Record the final status of an update job from the updater worker.

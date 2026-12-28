@@ -33,6 +33,7 @@ export function stateTone(state: string): "good" | "warn" | "danger" | "neutral"
     case "verified":
     case "active":
     case "succeeded":
+    case "completed":
       return "good";
     case "starting":
     case "stopping":

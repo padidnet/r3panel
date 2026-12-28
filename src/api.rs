@@ -29,6 +29,7 @@ mod package_handlers;
 mod routes;
 mod system_handlers;
 mod token_handlers;
+mod update_handlers;
 mod user_handlers;
 mod users;
 
@@ -215,6 +216,9 @@ impl App {
             routes::Handler::Audit => self.audit(request, None),
             routes::Handler::AuditLimit => self.audit(request, Some(params[0])),
             routes::Handler::Jobs => self.jobs(request),
+            routes::Handler::UpdateStatus => self.update_status(request),
+            routes::Handler::CheckUpdate => self.check_update(request),
+            routes::Handler::RequestUpdate => self.request_update(request),
             routes::Handler::ListPackages => self.list_packages(request),
             routes::Handler::AddPackage => self.add_package(request),
             routes::Handler::GetPackage => self.get_package(request, params[0]),
@@ -833,10 +837,12 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
                 RouteAccess::Scope(FilesWrite)
             }
         }
-        Metrics | Status | Audit | AuditLimit | Jobs | ListPackages | GetPackage | ListUsers
-        | GetUserRename => RouteAccess::Scope(AdminRead),
+        Metrics | Status | Audit | AuditLimit | Jobs | UpdateStatus | ListPackages | GetPackage
+        | ListUsers | GetUserRename => RouteAccess::Scope(AdminRead),
         CreateUser | UpdateUser | RequestUserRename | AddPackage | UpdatePackage
-        | RemovePackage | SetUserPackage | UpdateUserLimits => RouteAccess::Scope(AdminWrite),
+        | RemovePackage | SetUserPackage | UpdateUserLimits | CheckUpdate | RequestUpdate => {
+            RouteAccess::Scope(AdminWrite)
+        }
     }
 }
 

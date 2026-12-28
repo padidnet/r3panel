@@ -40,8 +40,8 @@ r3panel-helper <command>
 
 Commands:
   boot        recreate per-user runtime directories/readiness before nginx/fpm
-  reconcile   converge users named in the queue, run a pending update job,
-              then purge expired ones
+  reconcile   converge users named in the queue, run a pending update check
+              and update job, then purge expired ones
   drain       converge the user queue once without update handling
   purge       remove users whose retention period expired
   version     print the version
@@ -105,6 +105,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
     if command == "reconcile" {
         let reconcile_result = reconcile(&config, &mut store, &mut runner);
         if reconcile_result.is_ok() {
+            control::recover_stale_update_check(&mut store, now())
+                .map_err(|error| error.to_string())?;
+            if claim_update_check(&config, &mut store)?.is_some() {
+                run_update_check(&config, &mut store)?;
+            }
             if let Some(job) = claim_update_job(&config, &mut store)? {
                 drop(store);
                 drop(runner);
@@ -186,6 +191,102 @@ fn claim_update_job(
     queue::remove_update_request(&config.run_dir)
         .map_err(|error| format!("remove update marker: {error}"))?;
     Ok(Some(claimed))
+}
+
+/// Claim the pending latest-version check named by its empty marker.
+fn claim_update_check(
+    config: &config::Config,
+    store: &mut store::Store,
+) -> Result<Option<store::UpdateCheck>, String> {
+    if !queue::update_check_requested(&config.run_dir).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let started = now();
+    let Some(claimed) = store
+        .claim_update_check(started)
+        .map_err(|error| error.to_string())?
+    else {
+        queue::remove_update_check_request(&config.run_dir)
+            .map_err(|error| format!("remove stale update-check marker: {error}"))?;
+        return Ok(None);
+    };
+    if let Err(error) = store.audit(
+        None,
+        None,
+        "update.check.start",
+        "latest release check",
+        started,
+    ) {
+        let detail = update_job::single_line(&error.to_string(), update_job::MAX_ERROR_LEN);
+        return match control::fail_update_check(store, config, &detail, started) {
+            Ok(_) => Err(detail),
+            Err(cleanup) => Err(format!("{detail}; cleanup: {cleanup}")),
+        };
+    }
+    if let Err(error) = queue::remove_update_check_request(&config.run_dir) {
+        let detail = update_job::single_line(
+            &format!("remove update-check marker: {error}"),
+            update_job::MAX_ERROR_LEN,
+        );
+        let _ = control::fail_update_check(store, config, &detail, started);
+        return Err(detail);
+    }
+    Ok(Some(claimed))
+}
+
+fn update_check_failure_detail(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let raw = if !stderr.trim().is_empty() {
+        stderr.trim()
+    } else if !stdout.trim().is_empty() {
+        stdout.trim()
+    } else {
+        return format!("update worker exited with {}", output.status);
+    };
+    update_job::single_line(raw, update_job::MAX_ERROR_LEN)
+}
+
+/// Run the fixed latest-version check worker and record its result.
+fn run_update_check(
+    config: &config::Config,
+    store: &mut store::Store,
+) -> Result<(), String> {
+    match Command::new(UPDATE_BIN).arg("--check-latest").output() {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let candidate = stdout
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("");
+            match update_job::validate_version(candidate) {
+                Ok(version) => {
+                    control::complete_update_check(store, config, &version, now())
+                        .map_err(|error| error.to_string())?;
+                }
+                Err(_) => {
+                    let detail = format!(
+                        "update worker returned an invalid latest version: {}",
+                        update_job::single_line(&stdout, 128)
+                    );
+                    control::fail_update_check(store, config, &detail, now())
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+        }
+        Ok(output) => {
+            let detail = update_check_failure_detail(&output);
+            control::fail_update_check(store, config, &detail, now())
+                .map_err(|error| error.to_string())?;
+        }
+        Err(error) => {
+            let detail = format!("could not launch updater: {error}");
+            control::fail_update_check(store, config, &detail, now())
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn run_update_job(config: &config::Config, job: &store::UpdateJob) -> Result<(), String> {
