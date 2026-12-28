@@ -214,7 +214,7 @@ function UserMenu(props: {
               </For>
               <a
                 class="menu-item account-add-item"
-                href="/add-account"
+                href={`${import.meta.env.BASE_URL}add-account`}
                 target="_blank"
                 rel="noopener"
                 role="menuitem"

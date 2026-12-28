@@ -28,7 +28,6 @@ async function main() {
     cpus: 1,
     memoryMiB: 2048,
     memoryFallbackMiB: [1536, 1024],
-    net: { kind: "net", backend: { kind: "offline" } },
     log: (m) => log(`[unkernel] ${m}\n`),
     onProgress: (p) => log(`[progress] ${p.stage ?? ""} ${p.loaded ?? ""}/${p.total ?? ""}\n`),
     onOutput: (b) => {

@@ -20,8 +20,8 @@ const USER_LOGO_SVG =
 
 export const DEFAULT_BRAND_LOGO = `data:image/svg+xml,${encodeURIComponent(DEFAULT_LOGO_SVG)}`;
 export const USER_BRAND_LOGO = `data:image/svg+xml,${encodeURIComponent(USER_LOGO_SVG)}`;
-export const ROOT_FAVICON_PATH = "/favicon.svg";
-export const USER_FAVICON_PATH = "/user-favicon.svg";
+export const ROOT_FAVICON_PATH = `${import.meta.env.BASE_URL}favicon.svg`;
+export const USER_FAVICON_PATH = `${import.meta.env.BASE_URL}user-favicon.svg`;
 
 export const DEFAULT_BRANDING: Branding = {
   title: "r3panel",

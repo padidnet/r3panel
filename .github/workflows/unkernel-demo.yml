@@ -2,12 +2,30 @@ name: unkernel-demo
 
 on:
   workflow_dispatch:
+    inputs:
+      image_run_id:
+        description: Reuse the demo image artifact from this workflow run id (leave empty to build it fresh)
+        required: false
+        default: ""
+      deploy:
+        description: Deploy the built demo to GitHub Pages
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: unkernel-demo-pages
+  cancel-in-progress: false
 
 jobs:
   build-image:
+    if: ${{ github.event.inputs.image_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -38,7 +56,6 @@ jobs:
           tar -xzf "$root/download/r3panel-web-0.10.10.tar.gz" -C "$root/assets/web"
           cp -a scripts/. "$root/assets/scripts/"
           chmod +x "$root/assets/scripts/"*.sh
-          # Pre-fetch Dufs/Adminer/theme on the host.
           dufs_tag=$(gh api repos/sigoden/dufs/releases/latest --jq .tag_name)
           dufs_version=${dufs_tag#v}
           gh release download "$dufs_tag" --repo sigoden/dufs \
@@ -87,14 +104,112 @@ jobs:
           set -euo pipefail
           mkdir -p "$VERIFY_OUT_DIR"
           node /tmp/unkernel-demo/node/verify-image.mjs
-      - name: Upload demo build artifacts
-        if: always()
+      - name: Upload demo image artifact
         uses: actions/upload-artifact@v4
         with:
           name: unkernel-demo-image
           path: |
+            /tmp/unkernel-demo/out/r3panel-demo.erofs
             /tmp/unkernel-demo/out/build.log
             /tmp/unkernel-demo/out/build-report.json
             /tmp/unkernel-demo/out/verify
-            /tmp/unkernel-demo/out/r3panel-demo.erofs
+          if-no-files-found: error
+
+  deploy-pages:
+    needs: build-image
+    if: always() && (github.event.inputs.image_run_id != '' || needs.build-image.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Fetch demo image artifact from an earlier run
+        if: ${{ github.event.inputs.image_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_RUN_ID: ${{ github.event.inputs.image_run_id }}
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-demo
+          mkdir -p "$root/artifact" "$root/web"
+          gh run download "$IMAGE_RUN_ID" --repo "${{ github.repository }}" -n unkernel-demo-image -D "$root/artifact"
+      - name: Download demo image from current build job
+        if: ${{ github.event.inputs.image_run_id == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: unkernel-demo-image
+          path: /tmp/unkernel-demo/artifact
+      - name: Locate demo image artifact
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-demo
+          mkdir -p "$root/artifact" "$root/web"
+          if [ ! -f "$root/artifact/r3panel-demo.erofs" ]; then
+            found=$(find "$root/artifact" -name 'r3panel-demo.erofs' -type f | head -1)
+            test -n "$found"
+            cp "$found" "$root/artifact/r3panel-demo.erofs"
+          fi
+          ls -lh "$root/artifact/r3panel-demo.erofs"
+      - name: Build browser demo WebUI
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-demo
+          cd web
+          npm ci
+          npm install --no-save --no-package-lock unkernel@0.3.0-261211-8c60aa6
+          npx tsc -p tsconfig.demo.json --noEmit
+          R3PANEL_BASE=/r3panel/ R3PANEL_DEMO_OUT=../dist-demo npx vite build --config vite.demo.config.ts
+          cp node_modules/unkernel/dist/unkernel.wasm "$root/web/unkernel.wasm"
+      - name: Assemble Pages site
+        env:
+          DIST_DIR: dist-demo
+          IMAGE_FILE: /tmp/unkernel-demo/artifact/r3panel-demo.erofs
+          KERNEL_FILE: /tmp/unkernel-demo/web/unkernel.wasm
+        run: |
+          set -euo pipefail
+          node scripts/unkernel-demo/prepare-site.mjs
+          ls -lh dist-demo dist-demo/demo | head -30
+      - name: Install Playwright Chromium
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/unkernel-demo/browser
+          cd /tmp/unkernel-demo/browser
+          printf '{"name":"unkernel-demo-browser","private":true,"type":"module"}\n' > package.json
+          npm install --no-package-lock playwright
+          npx playwright install --with-deps chromium
+          cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/smoke-browser.mjs" ./smoke-browser.mjs
+      - name: Headless browser smoke test
+        env:
+          DIST_DIR: ${{ github.workspace }}/dist-demo
+          SMOKE_OUT_DIR: ${{ github.workspace }}/smoke-out
+          BASE_PATH: /r3panel/
+        run: |
+          set -euo pipefail
+          mkdir -p "$SMOKE_OUT_DIR"
+          node /tmp/unkernel-demo/browser/smoke-browser.mjs
+      - name: Upload browser smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unkernel-demo-smoke
+          path: smoke-out/
           if-no-files-found: warn
+      - name: Configure GitHub Pages
+        if: ${{ github.event.inputs.deploy != 'false' }}
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Upload Pages artifact
+        if: ${{ github.event.inputs.deploy != 'false' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-demo
+      - name: Deploy GitHub Pages
+        id: deployment
+        if: ${{ github.event.inputs.deploy != 'false' }}
+        uses: actions/deploy-pages@v4

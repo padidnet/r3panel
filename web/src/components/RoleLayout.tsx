@@ -28,7 +28,10 @@ export function RoleLayout(props: ParentProps & { role: PanelRole }) {
   });
 
   const suffix = () => {
-    const parts = location.pathname.split("/").filter(Boolean);
+    const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+    let pathname = location.pathname;
+    if (base && pathname.startsWith(base)) pathname = pathname.slice(base.length) || "/";
+    const parts = pathname.split("/").filter(Boolean);
     const rest = parts.slice(2);
     return rest.length ? `/${rest.join("/")}` : "";
   };

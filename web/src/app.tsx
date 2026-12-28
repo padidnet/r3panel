@@ -84,9 +84,11 @@ function LegacyRedirect(props: { role: PanelRole; suffix: string }) {
   return <Navigate href={href()} />;
 }
 
+const routerBase = import.meta.env.BASE_URL.replace(/\/$/, "");
+
 export function App() {
   return (
-    <Router root={Root}>
+    <Router base={routerBase || undefined} root={Root}>
       <Route path="/" component={HomeRedirect} />
       <Route path="/add-account" component={AddAccountRoute} />
       <Route path="/root/:username" component={RootRoleLayout}>

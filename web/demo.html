@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#2f6b8f" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>r3panel · browser demo</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="demo-loader" class="demo-loader">
+      <div class="demo-loader-card">
+        <div class="demo-loader-brand">
+          <span class="demo-loader-mark" aria-hidden="true">r3</span>
+          <div>
+            <strong>r3panel browser demo</strong>
+            <span>Debian 13 aarch64 · systemd · nginx · PHP 8.4 · MariaDB · unkernel</span>
+          </div>
+        </div>
+        <div class="demo-loader-status">
+          <span id="demo-status">Preparing browser demo…</span>
+          <span id="demo-percent" class="demo-loader-percent"></span>
+        </div>
+        <div id="demo-progress" class="demo-loader-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <span id="demo-progress-bar"></span>
+        </div>
+        <div id="demo-detail" class="demo-loader-detail">Checking browser WebAssembly JSPI support…</div>
+        <ul class="demo-loader-facts">
+          <li>Runs a real Debian 13 aarch64 Linux VM locally in this tab; no backend server is involved.</li>
+          <li>The prebuilt demo image is downloaded on demand and cached by your browser.</li>
+          <li>All changes are temporary and reset when the page reloads.</li>
+        </ul>
+        <div id="demo-error" class="demo-loader-error" role="alert" hidden></div>
+      </div>
+    </div>
+    <noscript><p class="demo-noscript">The r3panel browser demo needs JavaScript and WebAssembly JSPI.</p></noscript>
+    <script type="module" src="/demo-src/main.tsx"></script>
+  </body>
+</html>

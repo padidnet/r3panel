@@ -1,0 +1,212 @@
+// Browser smoke test for the GitHub Pages demo. Runs a tiny static server
+// with HTTP Range support for the erofs image and drives the page in
+// headless Chromium via Playwright. Runs in GitHub Actions only.
+import http from "node:http";
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, appendFileSync } from "node:fs";
+import { extname, join, normalize, resolve } from "node:path";
+import { chromium } from "playwright";
+
+const distDir = resolve(process.env.DIST_DIR ?? "");
+const outDir = resolve(process.env.SMOKE_OUT_DIR ?? "");
+const basePath = (process.env.BASE_PATH ?? "/r3panel/").replace(/\/?$/, "/");
+if (!distDir || !existsSync(join(distDir, "index.html"))) throw new Error("DIST_DIR must contain the built demo");
+if (!outDir) throw new Error("SMOKE_OUT_DIR is required");
+mkdirSync(outDir, { recursive: true });
+const logFile = join(outDir, "browser-smoke.log");
+const log = (s) => {
+  process.stdout.write(s);
+  appendFileSync(logFile, s);
+};
+
+const mime = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".erofs": "application/octet-stream",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+};
+
+let requests = 0;
+let imageBytes = 0;
+const server = http.createServer((req, res) => {
+  try {
+    requests += 1;
+    const method = req.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD") {
+      res.writeHead(405);
+      res.end("method not allowed");
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname === basePath.slice(0, -1)) {
+      res.writeHead(301, { Location: basePath + url.search });
+      res.end();
+      return;
+    }
+    if (!pathname.startsWith(basePath)) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("not found");
+      return;
+    }
+    let rel = pathname.slice(basePath.length);
+    if (!rel || rel.endsWith("/")) rel += "index.html";
+    let file = resolve(distDir, normalize(rel));
+    if (!file.startsWith(distDir)) {
+      res.writeHead(403);
+      res.end("forbidden");
+      return;
+    }
+    let status = 200;
+    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      const fallback = join(distDir, "404.html");
+      if (existsSync(fallback) && !extname(pathname)) {
+        file = fallback;
+        status = 404;
+      } else {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("not found");
+        return;
+      }
+    }
+    const stat = statSync(file);
+    const type = mime[extname(file).toLowerCase()] ?? "application/octet-stream";
+    const range = req.headers.range;
+    const headers = {
+      "Content-Type": type,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": file.endsWith(".erofs") || file.includes("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    };
+    let start = 0;
+    let end = stat.size - 1;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!match) {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        res.end();
+        return;
+      }
+      start = match[1] ? Number(match[1]) : Math.max(0, stat.size - Number(match[2]));
+      end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        res.end();
+        return;
+      }
+      status = 206;
+      headers["Content-Range"] = `bytes ${start}-${end}/${stat.size}`;
+    }
+    headers["Content-Length"] = String(end - start + 1);
+    res.writeHead(status, headers);
+    if (method === "HEAD") {
+      res.end();
+      return;
+    }
+    if (file.endsWith(".erofs")) imageBytes += end - start + 1;
+    createReadStream(file, { start, end }).pipe(res);
+  } catch (error) {
+    res.writeHead(500);
+    res.end(String(error));
+  }
+});
+
+await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+const addr = server.address();
+const port = typeof addr === "object" && addr ? addr.port : 0;
+const url = `http://127.0.0.1:${port}${basePath}`;
+log(`static server: ${url} (dist=${distDir})\n`);
+
+let browser;
+let ok = false;
+try {
+  browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1050 }, deviceScaleFactor: 1 });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const consoleLines = [];
+  page.on("pageerror", (error) => pageErrors.push(String(error?.stack ?? error)));
+  page.on("console", (message) => {
+    const line = `[${message.type()}] ${message.text()}`;
+    consoleLines.push(line);
+    if (message.type() === "error") consoleErrors.push(line);
+  });
+  page.on("requestfailed", (request) => consoleLines.push(`[requestfailed] ${request.url()} ${request.failure()?.errorText ?? ""}`));
+
+  const started = Date.now();
+  log(`navigating ${url}\n`);
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
+  const title = await page.locator("main.content .page-header h1").first().innerText();
+  log(`app loaded after ${Date.now() - started}ms: title=${JSON.stringify(title)}\n`);
+  const loaderHidden = await page.locator("#demo-loader").evaluate((el) => el.hasAttribute("hidden")).catch(() => false);
+  log(`loaderHidden=${loaderHidden}\n`);
+  await page.screenshot({ path: join(outDir, "smoke-dashboard.png") });
+
+  // Navigate to Packages through the real header nav and verify the toggles.
+  await page.locator("header .header-nav a", { hasText: "Packages" }).click();
+  await page.waitForSelector(".package-card", { timeout: 60_000 });
+  const packageTitle = await page.locator("main.content .page-header h1").first().innerText();
+  const toggleCount = await page.locator(".package-card button[role=switch]").count();
+  const bodyText = await page.locator("body").innerText();
+  log(`packages title=${JSON.stringify(packageTitle)} toggles=${toggleCount} hasPhp=${bodyText.includes("PHP")} hasDemoAdmin=${bodyText.includes("Demo Admin")}\n`);
+  await page.screenshot({ path: join(outDir, "smoke-packages.png") });
+
+  // Toggle PHP off on the first package card, verify direct PATCH via guest API.
+  const firstCard = page.locator(".package-card").first();
+  const phpSwitch = firstCard.locator("button[role=switch][aria-label='PHP']");
+  const before = await phpSwitch.getAttribute("aria-checked");
+  await phpSwitch.click();
+  await page.waitForSelector(".toast-success", { timeout: 60_000 });
+  await page.waitForTimeout(1000);
+  const after = await firstCard.locator("button[role=switch][aria-label='PHP']").getAttribute("aria-checked");
+  const toast = await page.locator(".toast-success").first().innerText();
+  log(`php toggle before=${before} after=${after} toast=${JSON.stringify(toast)}\n`);
+  await page.screenshot({ path: join(outDir, "smoke-packages-toggled.png") });
+
+  // Deep-link reload through 404.html fallback.
+  await page.goto(`${url}root/siteadmin/users`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
+  const usersTitle = await page.locator("main.content .page-header h1").first().innerText();
+  log(`deep-link users title=${JSON.stringify(usersTitle)}\n`);
+  await page.screenshot({ path: join(outDir, "smoke-users-deeplink.png") });
+
+  log(`image bytes requested: ${imageBytes}\n`);
+  log(`consoleLines=${consoleLines.length} consoleErrors=${consoleErrors.length} pageErrors=${pageErrors.length}\n`);
+  for (const line of consoleLines.filter((l) => l.startsWith("[error]") || l.startsWith("[requestfailed]") || l.startsWith("[warning]"))) {
+    log(`${line}\n`);
+  }
+  for (const line of pageErrors) log(`PAGEERROR ${line}\n`);
+  writeFileSync(join(outDir, "console.log"), `${consoleLines.join("\n")}\n`);
+  if (!loaderHidden) throw new Error("demo loader was not hidden after boot");
+  if (toggleCount < 6) throw new Error(`expected package switches, got ${toggleCount}`);
+  if (before !== "true" || after !== "false") throw new Error(`PHP toggle did not PATCH: before=${before} after=${after}`);
+  if (pageErrors.length > 0) throw new Error(`page errors: ${pageErrors.join("\n")}`);
+  if (usersTitle.trim().toLowerCase() !== "users") throw new Error(`deep-link reload failed: ${usersTitle}`);
+  ok = true;
+  log("\nBROWSER SMOKE OK\n");
+} catch (error) {
+  log(`\nBROWSER SMOKE FAILED: ${error?.stack ?? error}\n`);
+  if (browser) {
+    try {
+      const pages = browser.contexts().flatMap((c) => c.pages());
+      if (pages[0]) {
+        await pages[0].screenshot({ path: join(outDir, "smoke-failure.png") }).catch(() => undefined);
+        const text = await pages[0].locator("body").innerText().catch(() => "");
+        writeFileSync(join(outDir, "failure-page.txt"), text);
+      }
+    } catch {}
+  }
+} finally {
+  await browser?.close().catch(() => undefined);
+  await new Promise((r) => server.close(r));
+}
+process.exit(ok ? 0 : 1);
