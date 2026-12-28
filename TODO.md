@@ -843,12 +843,16 @@ each item is a concrete change, not a framework.
   `prepare-site.mjs` writes hashed `demo.json`/image/kernel assets plus
   `index.html`/`404.html` SPA fallback and `.nojekyll`.
 - [x] Added the shared non-dismissible fixed top demo banner (blue DEMO badge,
-  title, persistence message, green saved-state pill) on the loader and app for
+  title, persistence message, GitHub SVG + "Source Code" repository link) on a
+  flat solid background on the loader and app for
   r3panel, Adminer default demo and Adminer r3panel-theme demo. Template
   `php-wasm-static-template` gained the optional `demoBanner` config and
   `runtime/browser-demo-banner.js`; both Adminer demos enable it and their
   deployed `index.html`/`demo-shim.js` carry it. Remote theme layout offsets
   account for the 40px banner; theme visual tests hide the banner as chrome.
+  Simplified the demo loader/page styling to flat backgrounds with no
+  gradient/blurred chrome and smoothed boot progress (ease 52%→90% during
+  systemd boot; live smoke observed a peak of 83% before login/opening).
 - [x] Enabled GitHub Pages (`build_type=workflow`) and deployed the demo at
   <https://padidnet.github.io/r3panel/>. Full fresh-image build run
   `52258490948` baked `/usr/lib/kw-distro`=`r3panel` and a build-specific

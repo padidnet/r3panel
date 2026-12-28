@@ -26,10 +26,15 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 - Shared non-dismissible top demo banner (`browser-demo-banner.js`) used by the
   r3panel demo and, via the `demoBanner` option added to
   `php-wasm-static-template`, by the Adminer default and Adminer r3panel-theme
-  browser demos.
+  browser demos. The flat solid banner ends with a GitHub SVG icon and
+  "Source Code" link to each demo's repository; demo loader/page backgrounds
+  are flat (no gradients or blurred chrome).
 
 ### Changed
 
+- Demo boot progress now eases smoothly from 52% toward 90% while systemd
+  services start (instead of holding at 55% and jumping to 100%), followed by
+  the login/opening stages.
 - WebUI routing, API fetches, file/adminer/metrics/cron links, favicons, role
   suffix handling, account-switch links, add-account detection and the
   add-account link are base-path aware via new `lib/base.ts` helpers, so the
