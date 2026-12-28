@@ -1315,7 +1315,7 @@ export interface components {
         };
         RestoreUserBackup: {
             archive_path?: string;
-            backup_id?: number | null;
+            backup_id?: number;
             confirm: boolean;
         };
         Status: {

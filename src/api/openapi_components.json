@@ -2998,7 +2998,6 @@
         },
         "backup_id": {
           "minimum": 1,
-          "nullable": true,
           "type": "integer"
         },
         "confirm": {

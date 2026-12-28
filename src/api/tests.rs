@@ -3372,7 +3372,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 25, "unexpected mutation request-body count");
+    assert_eq!(probed, 27, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]

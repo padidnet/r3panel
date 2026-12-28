@@ -119,6 +119,9 @@ pub fn validate_archive_listing(listing: &str) -> Result<Vec<String>, BackupErro
     let mut has_manifest = false;
     let mut databases = Vec::new();
     for raw in listing.lines() {
+        if raw == "./" || raw == "." {
+            continue;
+        }
         let name = raw.trim_end_matches('/');
         if name.is_empty() || name.starts_with('/') || name.contains('\\') {
             return Err(BackupError::Listing);
@@ -266,7 +269,7 @@ mod tests {
         );
         assert!(validate_manifest(&value, "other").is_err());
         let listing =
-            "manifest.json\ndatabases/\ndatabases/shop_db.sql\nhome/\nhome/public_html/index.php\n";
+            "manifest.json\ndatabases/\ndatabases/shop_db.sql\nhome/\n./\nhome/public_html/index.php\n";
         assert_eq!(
             validate_archive_listing(listing).unwrap(),
             vec!["shop_db.sql".to_string()]
