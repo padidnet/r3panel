@@ -1405,12 +1405,20 @@ export interface components {
             error: string;
             finished_at: number | null;
             id: number;
+            percent: number;
             requested_at: number;
             stage: string;
             started_at: number | null;
             /** @enum {string} */
             status: "pending" | "running" | "completed" | "failed";
             target_version: string;
+        };
+        UpdateLog: {
+            id: number;
+            job_id: number;
+            message: string;
+            stage: string;
+            ts: number;
         };
         UpdatePackage: {
             bandwidth_mb?: number;
@@ -1450,6 +1458,7 @@ export interface components {
             current_version: string;
             latest_job: components["schemas"]["UpdateJob"] | null;
             latest_version: string | null;
+            logs: components["schemas"]["UpdateLog"][];
             update_available: boolean;
         };
         UpdateUser: {

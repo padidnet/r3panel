@@ -673,7 +673,10 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     assert_eq!(info["check"]["status"], json!("idle"));
     assert_eq!(info["latest_job"]["status"], json!("completed"));
     assert_eq!(info["latest_job"]["percent"], json!(100));
-    assert_eq!(info["logs"][0]["message"], json!("Verifying release signature"));
+    assert_eq!(
+        info["logs"][0]["message"],
+        json!("Verifying release signature")
+    );
     let check = fixture.json(&["update", "check", "--json"], None);
     assert_eq!(check["status"], json!("pending"));
     assert!(fixture.root.join("run/queue/update-check.req").exists());

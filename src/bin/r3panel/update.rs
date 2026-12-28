@@ -229,14 +229,8 @@ fn progress(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Err
             other => return Err(format!("unexpected argument `{other}`; {USAGE}").into()),
         }
     }
-    let job = control::set_update_job_progress(
-        store,
-        id,
-        stage,
-        percent,
-        message.as_deref(),
-        now()?,
-    )?;
+    let job =
+        control::set_update_job_progress(store, id, stage, percent, message.as_deref(), now()?)?;
     if json {
         print_json(present::update_job(&job));
     } else {

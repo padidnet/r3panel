@@ -2472,9 +2472,7 @@ pub fn set_update_job_progress(
     store
         .set_update_job_progress(id, &stage, percent, message.as_deref(), now)?
         .ok_or_else(|| {
-            ControlError::UpdateInvalid(format!(
-                "update job {id} does not exist or is not active"
-            ))
+            ControlError::UpdateInvalid(format!("update job {id} does not exist or is not active"))
         })
 }
 
