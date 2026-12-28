@@ -198,23 +198,68 @@ release_tag() {
 }
 
 # Extract published release tags from the GitHub releases-list JSON while
-# skipping draft release objects. Used by --check-latest.
+# skipping draft release objects. Handles both pretty and minified JSON without
+# requiring jq. Used by --check-latest.
 latest_release_tags() {
     awk '
-        $0 == "  {" { tag = ""; draft = "" }
-        /^    "tag_name":/ {
-            line = $0
-            sub(/^[^:]*:[[:space:]]*"/, "", line)
-            sub(/".*$/, "", line)
-            tag = line
-        }
-        /^    "draft":/ {
-            draft = ($0 ~ /:[[:space:]]*true/) ? "true" : "false"
-        }
-        $0 == "  }" || $0 == "  }," {
-            if (tag != "" && draft != "true") print tag
-            tag = ""
-            draft = ""
+        { gsub(/\r/, ""); json = json $0 }
+        END {
+            len = length(json)
+            i = 1; curly = 0; square = 0
+            tag = ""; draft = ""
+            while (i <= len) {
+                ch = substr(json, i, 1)
+                if (ch == "\"") {
+                    j = i + 1; key = ""
+                    while (j <= len) {
+                        c = substr(json, j, 1)
+                        if (c == "\\") { key = key substr(json, j + 1, 1); j += 2; continue }
+                        if (c == "\"") break
+                        key = key c; j++
+                    }
+                    k = j + 1
+                    while (k <= len && substr(json, k, 1) ~ /[ \t\r\n]/) k++
+                    if (substr(json, k, 1) == ":") {
+                        v = k + 1
+                        while (v <= len && substr(json, v, 1) ~ /[ \t\r\n]/) v++
+                        if (substr(json, v, 1) == "\"") {
+                            m = v + 1; val = ""
+                            while (m <= len) {
+                                vc = substr(json, m, 1)
+                                if (vc == "\\") { val = val substr(json, m + 1, 1); m += 2; continue }
+                                if (vc == "\"") break
+                                val = val vc; m++
+                            }
+                            i = m
+                        } else {
+                            m = v; val = ""
+                            while (m <= len) {
+                                vc = substr(json, m, 1)
+                                if (vc == "," || vc == "}" || vc == "]" || vc ~ /[ \t\r\n]/) break
+                                val = val vc; m++
+                            }
+                            i = m - 1
+                        }
+                        if (square == 1 && curly == 1) {
+                            if (key == "tag_name") tag = val
+                            else if (key == "draft") draft = val
+                        }
+                    }
+                    i++
+                    continue
+                }
+                if (ch == "[") square++
+                else if (ch == "]") square--
+                else if (ch == "{") curly++
+                else if (ch == "}") {
+                    if (square == 1 && curly == 1) {
+                        if (tag != "" && draft != "true") print tag
+                        tag = ""; draft = ""
+                    }
+                    curly--
+                }
+                i++
+            }
         }
     ' "$1"
 }
