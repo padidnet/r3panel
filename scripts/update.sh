@@ -222,7 +222,8 @@ latest_release_tags() {
                     if (substr(json, k, 1) == ":") {
                         v = k + 1
                         while (v <= len && substr(json, v, 1) ~ /[ \t\r\n]/) v++
-                        if (substr(json, v, 1) == "\"") {
+                        vfirst = substr(json, v, 1)
+                        if (vfirst == "\"") {
                             m = v + 1; val = ""
                             while (m <= len) {
                                 vc = substr(json, m, 1)
@@ -231,6 +232,11 @@ latest_release_tags() {
                                 val = val vc; m++
                             }
                             i = m
+                            if (square == 1 && curly == 1) {
+                                if (key == "tag_name") tag = val
+                            }
+                        } else if (vfirst == "{" || vfirst == "[") {
+                            i = j
                         } else {
                             m = v; val = ""
                             while (m <= len) {
@@ -239,10 +245,9 @@ latest_release_tags() {
                                 val = val vc; m++
                             }
                             i = m - 1
-                        }
-                        if (square == 1 && curly == 1) {
-                            if (key == "tag_name") tag = val
-                            else if (key == "draft") draft = val
+                            if (square == 1 && curly == 1) {
+                                if (key == "draft") draft = val
+                            }
                         }
                     }
                     i++
