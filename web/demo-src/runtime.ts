@@ -304,7 +304,7 @@ async function rawGuestRequest(
     if (colon <= 0) continue;
     parsedHeaders.push([line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()]);
   }
-  let bodyBytes = bytes.subarray(split + 4);
+  let bodyBytes: Uint8Array = bytes.subarray(split + 4);
   const transferEncoding = parsedHeaders.find(([name]) => name === "transfer-encoding")?.[1] ?? "";
   if (transferEncoding.toLowerCase().includes("chunked")) bodyBytes = decodeChunkedBytes(bodyBytes);
   return { status, statusText, headers: parsedHeaders, body: bodyBytes };
