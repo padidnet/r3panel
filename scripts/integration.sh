@@ -915,6 +915,7 @@ $MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.quota_probe"
 rm -f /home/store/logs/apps/rotate-probe.log /home/store/logs/apps/rotate-probe.log.1
 
 log "PHP worker app, Composer deploy and worker diagnostics"
+set -x
 r3panel --config "$CONFIG" user override store --max-apps 2 --json >/tmp/app-limit.json
 jq -e '.effective.max_apps == 2' /tmp/app-limit.json >/dev/null
 install -d -m 0755 -o store -g store /home/store/worker
@@ -981,6 +982,7 @@ test ! -e /etc/systemd/system/r3panel-app-store-worker.service
 r3panel --config "$CONFIG" app delete store worker --json >/tmp/app-delete.json
 rm -rf /home/store/worker /home/store/worker-heartbeat.txt /home/store/logs/apps/worker.log
 
+set +x
 log "safe signed updates: dry-run, verification failures, live update and rollback"
 UPDATE_TOOL=/usr/local/sbin/r3panel-update
 UPDATE_TEST=/tmp/r3panel-update-test

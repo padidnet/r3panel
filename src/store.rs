@@ -714,6 +714,7 @@ impl Store {
     }
 
     /// Apply the schema if needed and return the resulting version.
+    #[allow(clippy::cognitive_complexity)]
     pub fn migrate(&mut self) -> Result<i64, StoreError> {
         let mut version = self.schema_version()?;
         if version > SCHEMA_VERSION {
