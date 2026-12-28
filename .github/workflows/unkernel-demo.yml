@@ -1,0 +1,100 @@
+name: unkernel-demo
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install host erofs tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq erofs-utils
+          mkfs.erofs --version || true
+      - name: Prepare r3panel release assets and unkernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-demo
+          mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/assets/offline" "$root/node" "$root/out" "$root/state"
+          gh release download v0.10.10 --repo "${{ github.repository }}" \
+            --pattern 'r3panel-aarch64-unknown-linux-musl' \
+            --pattern 'r3panel-helper-aarch64-unknown-linux-musl' \
+            --pattern 'r3panel-web-0.10.10.tar.gz' \
+            --dir "$root/download"
+          install -m 0755 "$root/download/r3panel-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel"
+          install -m 0755 "$root/download/r3panel-helper-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel-helper"
+          tar -xzf "$root/download/r3panel-web-0.10.10.tar.gz" -C "$root/assets/web"
+          cp -a scripts/. "$root/assets/scripts/"
+          chmod +x "$root/assets/scripts/"*.sh
+          # Pre-fetch Dufs/Adminer/theme on the host.
+          dufs_tag=$(gh api repos/sigoden/dufs/releases/latest --jq .tag_name)
+          dufs_version=${dufs_tag#v}
+          gh release download "$dufs_tag" --repo sigoden/dufs \
+            --pattern "dufs-v${dufs_version}-aarch64-unknown-linux-musl.tar.gz" --dir "$root/download"
+          tar -xzf "$root/download/dufs-v${dufs_version}-aarch64-unknown-linux-musl.tar.gz" -C "$root/download" dufs
+          install -m 0755 "$root/download/dufs" "$root/assets/offline/dufs"
+          adminer_tag=$(gh api repos/vrana/adminer/releases/latest --jq .tag_name)
+          adminer_version=${adminer_tag#v}
+          gh release download "$adminer_tag" --repo vrana/adminer \
+            --pattern "adminer-${adminer_version}.php" --dir "$root/download"
+          cp "$root/download/adminer-${adminer_version}.php" "$root/assets/offline/adminer.php"
+          gh api -H 'Accept: application/vnd.github.raw' \
+            repos/padidnet/adminer-r3panel-theme/contents/adminer.js > "$root/assets/offline/adminer.js"
+          gh api -H 'Accept: application/vnd.github.raw' \
+            repos/padidnet/adminer-r3panel-theme/contents/adminer.css > "$root/assets/offline/adminer.css"
+          printf '{"name":"unkernel-demo-build","private":true,"type":"module"}\n' > "$root/node/package.json"
+          cd "$root/node"
+          npm install --no-package-lock unkernel@0.3.0-261211-8c60aa6
+          cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/build-image.mjs" "$root/node/build-image.mjs"
+          cp "$GITHUB_WORKSPACE/scripts/unkernel-demo/verify-image.mjs" "$root/node/verify-image.mjs"
+      - name: Build demo root filesystem tar
+        env:
+          ASSETS_DIR: /tmp/unkernel-demo/assets
+          DEMO_SCRIPTS_DIR: ${{ github.workspace }}/scripts/unkernel-demo
+          OUT_DIR: /tmp/unkernel-demo/out
+          STATE_DIR: /tmp/unkernel-demo/state
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR" "$STATE_DIR"
+          node /tmp/unkernel-demo/node/build-image.mjs
+      - name: Build erofs demo image
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-demo
+          sudo rm -rf "$root/rootfs"
+          mkdir -p "$root/rootfs"
+          sudo tar --numeric-owner --xattrs --xattrs-include='*' --acls -xpf "$root/out/rootfs.tar" -C "$root/rootfs"
+          sudo mkfs.erofs -zlz4hc -L kwroot "$root/out/r3panel-demo.erofs" "$root/rootfs"
+          ls -lh "$root/out/r3panel-demo.erofs"
+          sha256sum "$root/out/r3panel-demo.erofs"
+      - name: Verify demo image boots with systemd
+        env:
+          DEMO_IMAGE: /tmp/unkernel-demo/out/r3panel-demo.erofs
+          VERIFY_OUT_DIR: /tmp/unkernel-demo/out/verify
+        run: |
+          set -euo pipefail
+          mkdir -p "$VERIFY_OUT_DIR"
+          node /tmp/unkernel-demo/node/verify-image.mjs
+      - name: Upload demo build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unkernel-demo-image
+          path: |
+            /tmp/unkernel-demo/out/build.log
+            /tmp/unkernel-demo/out/build-report.json
+            /tmp/unkernel-demo/out/verify
+            /tmp/unkernel-demo/out/r3panel-demo.erofs
+          if-no-files-found: warn
