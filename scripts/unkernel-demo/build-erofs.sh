@@ -33,8 +33,8 @@ log "traced boot files: $(wc -l < "$OUT_DIR/boot-files")"
 log "writing reordered rootfs tar"
 python3 "$SCRIPT_DIR/boot-order.py" "$ROOTFS_DIR" "$OUT_DIR/boot-files" "$OUT_DIR/tar-list.nul" "$OUT_DIR/boot-count.txt"
 N=$(cat "$OUT_DIR/boot-count.txt")
-sudo tar --numeric-owner --xattrs --xattrs-include='*' --acls --no-recursion --null \
-  -T "$OUT_DIR/tar-list.nul" -C "$ROOTFS_DIR" -cf "$OUT_DIR/rootfs-ordered.tar"
+sudo tar -cf "$OUT_DIR/rootfs-ordered.tar" --numeric-owner --xattrs --xattrs-include='*' --acls \
+  --no-recursion --null -C "$ROOTFS_DIR" -T "$OUT_DIR/tar-list.nul"
 log "rootfs-ordered.tar: $(sudo stat -c %s "$OUT_DIR/rootfs-ordered.tar") bytes, $N boot files first"
 
 IMG="$OUT_DIR/r3panel-demo.erofs"
