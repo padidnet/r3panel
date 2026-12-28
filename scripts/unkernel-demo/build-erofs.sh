@@ -31,7 +31,9 @@ python3 "$UNKERNEL_TOOLS/guest/tools/erofs-trace.py" "$TRACE_IMG" "$OUT_DIR/trac
 log "traced boot files: $(wc -l < "$OUT_DIR/boot-files")"
 
 log "writing reordered rootfs tar"
-python3 "$SCRIPT_DIR/boot-order.py" "$ROOTFS_DIR" "$OUT_DIR/boot-files" "$OUT_DIR/tar-list.nul" "$OUT_DIR/boot-count.txt"
+# Run as root so root-only directories (MariaDB data, /root, ...) are included.
+sudo python3 "$SCRIPT_DIR/boot-order.py" "$ROOTFS_DIR" "$OUT_DIR/boot-files" "$OUT_DIR/tar-list.nul" "$OUT_DIR/boot-count.txt"
+sudo chown "$(id -u):$(id -g)" "$OUT_DIR/tar-list.nul" "$OUT_DIR/boot-count.txt"
 N=$(cat "$OUT_DIR/boot-count.txt")
 sudo tar -cf "$OUT_DIR/rootfs-ordered.tar" --numeric-owner --xattrs --xattrs-include='*' --acls \
   --no-recursion --null -C "$ROOTFS_DIR" -T "$OUT_DIR/tar-list.nul"
