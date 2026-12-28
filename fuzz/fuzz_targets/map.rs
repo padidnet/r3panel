@@ -21,6 +21,7 @@ fuzz_target!(|data: &[u8]| {
             spa: false,
             php_value: String::new(),
             rate: 0,
+            https_redirect: false,
         });
     }
     if let Ok(rendered) = map::render_checked(&rows, &[], &[], &config) {
