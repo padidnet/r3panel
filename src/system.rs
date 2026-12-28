@@ -54,6 +54,22 @@ pub struct OperationalMetrics {
     pub queue_pending: usize,
     /// Active rename maintenance jobs.
     pub active_rename_jobs: usize,
+    /// Aggregate usage snapshot capacity bytes.
+    pub disk_bytes: u64,
+    /// Aggregate usage snapshot database bytes.
+    pub database_bytes: u64,
+    /// Users currently restricted by database quota.
+    pub database_restricted_users: u64,
+    /// Stored usage snapshots.
+    pub usage_snapshots: u64,
+    /// Total configured app workers.
+    pub apps_total: u64,
+    /// Enabled app workers.
+    pub apps_enabled: u64,
+    /// Active Composer deployment jobs.
+    pub app_deployments_active: u64,
+    /// Active account backup/restore jobs.
+    pub account_backups_active: u64,
     /// Persistent helper-run state.
     pub helper: store::HelperState,
 }
@@ -363,6 +379,8 @@ pub fn operational_metrics(
     let (bandwidth_used_bytes, bandwidth_limited_users) = store.bandwidth_summary(&period)?;
     let queue_pending = queue::pending(&config.run_dir)?.len();
     let active_rename_jobs = store.active_rename_jobs()?.len();
+    let (disk_bytes, database_bytes, database_restricted_users) = store.usage_totals()?;
+    let capacity = store.capacity_counts()?;
     Ok(OperationalMetrics {
         users_total: users.len(),
         users_by_state,
@@ -375,6 +393,14 @@ pub fn operational_metrics(
         bandwidth_limited_users,
         queue_pending,
         active_rename_jobs,
+        disk_bytes,
+        database_bytes,
+        database_restricted_users: database_restricted_users.max(0) as u64,
+        usage_snapshots: capacity.usage_snapshots,
+        apps_total: capacity.apps_total,
+        apps_enabled: capacity.apps_enabled,
+        app_deployments_active: capacity.app_deployments_active,
+        account_backups_active: capacity.account_backups_active,
         helper: store.helper_state()?,
     })
 }
@@ -610,7 +636,14 @@ pub fn render_prometheus(
     out.push_str("# HELP r3panel_users Users by lifecycle state.\n");
     out.push_str("# TYPE r3panel_users gauge\n");
     for state in [
-        "starting", "running", "stopping", "stopped", "deleting", "deleted", "error",
+        "starting",
+        "running",
+        "stopping",
+        "stopped",
+        "suspended",
+        "deleting",
+        "deleted",
+        "error",
     ] {
         out.push_str(&format!(
             "r3panel_users{{state=\"{state}\"}} {}\n",
@@ -659,6 +692,53 @@ pub fn render_prometheus(
         "r3panel_bandwidth_limited_users {}\n",
         operational.bandwidth_limited_users
     ));
+    let gauges = [
+        (
+            "r3panel_usage_snapshots",
+            "Stored per-user usage snapshots.",
+            operational.usage_snapshots,
+        ),
+        (
+            "r3panel_usage_disk_bytes",
+            "Aggregate measured home disk bytes across stored usage snapshots.",
+            operational.disk_bytes,
+        ),
+        (
+            "r3panel_usage_database_bytes",
+            "Aggregate measured database bytes across stored usage snapshots.",
+            operational.database_bytes,
+        ),
+        (
+            "r3panel_usage_database_restricted_users",
+            "Users restricted to recovery-only database grants by combined quota.",
+            operational.database_restricted_users,
+        ),
+        (
+            "r3panel_apps_total",
+            "Total configured long-running app workers.",
+            operational.apps_total,
+        ),
+        (
+            "r3panel_apps_enabled",
+            "Enabled long-running app workers.",
+            operational.apps_enabled,
+        ),
+        (
+            "r3panel_app_deployments_active",
+            "Pending or running Composer deployment jobs.",
+            operational.app_deployments_active,
+        ),
+        (
+            "r3panel_account_backups_active",
+            "Pending or running account backup or restore jobs.",
+            operational.account_backups_active,
+        ),
+    ];
+    for (name, help, value) in gauges {
+        out.push_str(&format!("# HELP {name} {help}\n"));
+        out.push_str(&format!("# TYPE {name} gauge\n"));
+        out.push_str(&format!("{name} {value}\n"));
+    }
     out
 }
 

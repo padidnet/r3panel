@@ -1555,6 +1555,9 @@ fn reconcile(
     store: &mut store::Store,
     runner: &mut Runner,
 ) -> Result<(), String> {
+    let retain_after = now() - store::AUDIT_RETENTION_SECONDS;
+    let _ = store.prune_audit(retain_after);
+    let _ = store.prune_notifications_read(retain_after);
     let mut verified = verified::Verified::open(&config.verified_db)?;
     let mut routing_changed = process_renames(config, store, runner)?;
     sync_slices(config, store, runner)?;

@@ -2138,6 +2138,29 @@
       },
       "ThrottleMetrics": {
         "properties": {
+          "api": {
+            "additionalProperties": false,
+            "properties": {
+              "failures_total": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requests_total": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "series": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "requests_total",
+              "failures_total",
+              "series"
+            ],
+            "type": "object"
+          },
           "bandwidth": {
             "properties": {
               "limited_users": {
@@ -2155,6 +2178,54 @@
               "period",
               "used_bytes",
               "limited_users"
+            ],
+            "type": "object"
+          },
+          "capacity": {
+            "additionalProperties": false,
+            "properties": {
+              "account_backups_active": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "app_deployments_active": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "apps_enabled": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "apps_total": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "database_bytes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "database_restricted_users": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "disk_bytes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "usage_snapshots": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "usage_snapshots",
+              "disk_bytes",
+              "database_bytes",
+              "database_restricted_users",
+              "apps_total",
+              "apps_enabled",
+              "app_deployments_active",
+              "account_backups_active"
             ],
             "type": "object"
           },
@@ -2270,7 +2341,9 @@
           "users",
           "domains",
           "helper",
-          "bandwidth"
+          "bandwidth",
+          "api",
+          "capacity"
         ],
         "type": "object"
       },

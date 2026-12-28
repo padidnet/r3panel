@@ -45,6 +45,10 @@ const SCHEMA_V25: &str = include_str!("../migrations/0025.sql");
 const SCHEMA_V26: &str = include_str!("../migrations/0026.sql");
 const SCHEMA_V27: &str = include_str!("../migrations/0027.sql");
 const SCHEMA_VERSION: i64 = 27;
+/// Default retention for audit and read-notification rows in seconds.
+pub const AUDIT_RETENTION_SECONDS: i64 = 90 * 24 * 60 * 60;
+/// Maximum retained notifications per user inbox.
+pub const NOTIFICATION_LIMIT: i64 = 200;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,6 +578,21 @@ pub struct HelperState {
     pub total_runs: i64,
     /// Total failed invocations.
     pub total_failures: i64,
+}
+
+/// Bounded capacity counters derived from existing panel state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapacityCounts {
+    /// Stored per-user usage snapshots.
+    pub usage_snapshots: u64,
+    /// Total configured app workers.
+    pub apps_total: u64,
+    /// Enabled app workers.
+    pub apps_enabled: u64,
+    /// Pending or running Composer deployment jobs.
+    pub app_deployments_active: u64,
+    /// Pending or running account backup/restore jobs.
+    pub account_backups_active: u64,
 }
 
 /// One immutable audit record.
@@ -2089,6 +2108,30 @@ impl Store {
                     row.get::<_, i64>(1)? as u64,
                     row.get::<_, i64>(2)?,
                 ))
+            },
+        )?)
+    }
+
+    /// Count usage snapshots, apps, active deployments and active backup jobs.
+    pub fn capacity_counts(&self) -> Result<CapacityCounts, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT
+                 (SELECT COUNT(*) FROM user_usage),
+                 (SELECT COUNT(*) FROM apps),
+                 (SELECT COUNT(*) FROM apps WHERE enabled = 1),
+                 (SELECT COUNT(*) FROM app_deployments
+                   WHERE status IN ('pending', 'running')),
+                 (SELECT COUNT(*) FROM account_backups
+                   WHERE status IN ('pending', 'running'))",
+            [],
+            |row| {
+                Ok(CapacityCounts {
+                    usage_snapshots: row.get::<_, i64>(0)? as u64,
+                    apps_total: row.get::<_, i64>(1)? as u64,
+                    apps_enabled: row.get::<_, i64>(2)? as u64,
+                    app_deployments_active: row.get::<_, i64>(3)? as u64,
+                    account_backups_active: row.get::<_, i64>(4)? as u64,
+                })
             },
         )?)
     }
@@ -3864,6 +3907,16 @@ impl Store {
             params![user_id, category, severity, message, now],
         )?;
         let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM notifications
+              WHERE user_id = ?1
+                AND id NOT IN (
+                    SELECT id FROM notifications
+                     WHERE user_id = ?1
+                     ORDER BY id DESC LIMIT ?2
+                )",
+            params![user_id, NOTIFICATION_LIMIT],
+        )?;
         Ok(Notification {
             id,
             user_id,
@@ -3873,6 +3926,15 @@ impl Store {
             created_at: now,
             read_at: None,
         })
+    }
+
+    /// Delete read notifications older than `before`.
+    pub fn prune_notifications_read(&mut self, before: i64) -> Result<usize, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM notifications
+              WHERE read_at IS NOT NULL AND read_at < ?1",
+            params![before],
+        )?)
     }
 
     /// List a user's notifications newest first.
@@ -3934,7 +3996,6 @@ impl Store {
         )?)
     }
 
-    /// All sub-path routes, optionally filtered to one domain host.
     /// All sub-path routes, optionally filtered to one domain host.
     pub fn domain_path_routes(
         &self,

@@ -44,7 +44,11 @@ export function MetricsPage() {
               <StatCard label="Helper runs" value={data().helper.runs_total} hint={`${data().helper.failures_total} failures`} />
               <StatCard label="Queue pending" value={data().helper.queue_pending} hint={`${data().helper.active_rename_jobs} rename jobs`} />
               <StatCard label="Bandwidth" value={formatBytes(data().bandwidth.used_bytes)} hint={`${data().bandwidth.period} · ${data().bandwidth.limited_users} limited`} />
-              <StatCard label="Users" value={data().users.total} hint={`${data().users.disabled} disabled · ${data().users.root} root`} />
+              <StatCard label="Users" value={data().users.total} hint={`${data().users.disabled} disabled · ${data().users.root} root · ${data().users.by_state.suspended ?? 0} suspended`} />
+              <StatCard label="Tracked disk" value={formatBytes(data().capacity.disk_bytes)} hint={`${data().capacity.usage_snapshots} usage snapshots`} />
+              <StatCard label="Tracked databases" value={formatBytes(data().capacity.database_bytes)} hint={`${data().capacity.database_restricted_users} DB restricted`} />
+              <StatCard label="Apps & jobs" value={`${data().capacity.apps_enabled}/${data().capacity.apps_total}`} hint={`${data().capacity.app_deployments_active} deploys · ${data().capacity.account_backups_active} active backups`} />
+              <StatCard label="API requests" value={data().api.requests_total} hint={`${data().api.failures_total} failures · ${data().api.series} series`} />
             </div>
             <div class="grid-2">
               <Card title="Login throttling" subtitle={`${data().window_seconds}s window`}>

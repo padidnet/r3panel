@@ -1532,6 +1532,28 @@ suspension, helper/panel-side clear-text TOTP secrets, per-IP-only replay
 tables, trusting Basic auth while TOTP is enabled, and email/SMS delivery (no
 mail infrastructure is part of r3panel).
 
+## ADR-070 — Multi-tenant hardening, capacity metrics and load validation
+
+No schema change is needed: hardening derives from existing state and
+configuration. Nginx declares host-keyed `limit_conn_zone`/`limit_req_zone`
+zones once at `http` scope and hosted site servers inherit 32 connections per
+`$host`, 20 r/s with a 40-request burst, bounded client/server timeouts and
+503/429 limit statuses from `locations.conf`; the panel server uses the same
+timeouts while `/v1/` keeps its 64 KiB body cap. The panel bounds notifications
+to the newest 200 per user and prunes read notifications and audit rows older
+than 90 days on API open and helper reconcile. `/v1/metrics` and Prometheus add
+capacity gauges (usage snapshots, disk/database totals, database-restricted
+users, apps, active deployments/backups) plus API request/failure totals and
+the `suspended` user state; JSON metrics gain `api` and `capacity` objects.
+`scripts/load-test.sh` provides a dependency-free concurrent smoke with
+allowed-status validation, exercised by integration alongside a second tenant
+for filesystem/database/API isolation and per-host burst isolation (the
+exhausted tenant returns 429/503 while the panel and second tenant stay 200).
+Rejected: per-tenant nginx workers (host-keyed limits bound shared workers
+without a process per tenant), trusting app-level login throttles to protect
+hosted traffic, unbounded notification/audit growth, and external load-test
+dependencies or a metrics daemon.
+
 ## ADR-063 — Schema v20 feature gates, apps, PHP modes and sub-path routes
 
 Schema v20 adds package/override feature gates (`sftp_enabled`,

@@ -1299,3 +1299,87 @@ fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
     store.delete_totp(user.id).unwrap();
     assert!(store.totp(user.id).unwrap().is_none());
 }
+
+#[test]
+fn notifications_are_bounded_prunable_and_capacity_counts_aggregate() {
+    let mut store = open("capacity-notifications");
+    let user = add(&mut store, "shop", 30_000);
+    let mut last_id = 0;
+    for index in 0..(NOTIFICATION_LIMIT + 5) {
+        let item = store
+            .add_notification(
+                user.id,
+                "quota",
+                "info",
+                &format!("notice {index}"),
+                100 + index,
+            )
+            .unwrap();
+        last_id = item.id;
+    }
+    assert_eq!(
+        store.unread_notifications(user.id).unwrap(),
+        NOTIFICATION_LIMIT as u64
+    );
+    let items = store.notifications(user.id, 500).unwrap();
+    assert_eq!(items.len(), NOTIFICATION_LIMIT as usize);
+    assert_eq!(items[0].id, last_id);
+    assert_eq!(items[items.len() - 1].message, "notice 5");
+    assert_eq!(
+        store
+            .mark_notifications_read(user.id, Some(last_id), 500)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.unread_notifications(user.id).unwrap(),
+        (NOTIFICATION_LIMIT - 1) as u64
+    );
+    assert_eq!(store.prune_notifications_read(400).unwrap(), 0);
+    assert_eq!(store.prune_notifications_read(501).unwrap(), 1);
+    assert_eq!(
+        store.notifications(user.id, 500).unwrap().len(),
+        (NOTIFICATION_LIMIT - 1) as usize
+    );
+
+    let usage = UserUsage {
+        user_id: user.id,
+        disk_bytes: 1024,
+        database_bytes: 2048,
+        database_over_quota: true,
+        updated_at: 7,
+        ..UserUsage::default()
+    };
+    store.upsert_user_usage(&usage).unwrap();
+    let app = store
+        .add_app(
+            user.id,
+            &AppFields {
+                name: "worker".to_string(),
+                runtime: "php".to_string(),
+                working_dir: ".".to_string(),
+                command: "php worker.php".to_string(),
+                env_json: "{}".to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            8,
+        )
+        .unwrap();
+    store.create_app_deployment(app.id, user.id, 9).unwrap();
+    store
+        .create_account_backup(user.id, "backup", "backup.tar.gz", 10)
+        .unwrap();
+    assert_eq!(
+        store.capacity_counts().unwrap(),
+        CapacityCounts {
+            usage_snapshots: 1,
+            apps_total: 1,
+            apps_enabled: 1,
+            app_deployments_active: 1,
+            account_backups_active: 1,
+        }
+    );
+    assert_eq!(store.usage_totals().unwrap(), (1024, 2048, 1));
+}

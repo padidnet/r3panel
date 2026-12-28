@@ -19,6 +19,22 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- Multi-tenant hardening, capacity metrics and load validation:
+  - Hosted nginx servers now apply host-keyed `limit_conn` (32 connections),
+    `limit_req` (20 r/s, burst 40), 503/429 limit statuses and bounded
+    client/server timeouts; the panel server uses the same timeouts while
+    `/v1/` keeps its 64 KiB body cap.
+  - Per-user notifications are capped at the newest 200 rows; read
+    notifications and audit rows older than 90 days are pruned on API open and
+    helper reconcile.
+  - `GET /v1/metrics` JSON gains `api` and `capacity` objects (usage snapshots,
+    disk/database totals, database-restricted users, apps, active deployments
+    and account backups); Prometheus adds the corresponding gauges and the
+    `suspended` user-state series; WebUI Metrics shows the capacity cards.
+  - `scripts/load-test.sh` provides a concurrent load smoke with allowed-status
+    checks; integration validates second-tenant filesystem/database/API
+    isolation, burst isolation and recovery, and panel/authenticated API
+    responsiveness under concurrent requests.
 - Account suspension, TOTP two-factor auth and notification inbox (schema v27):
   `r3panel user suspend <user> [--reason TEXT]` / `user resume <user>` enter a
   distinct `suspended` state that revokes sessions, blocks logins and makes the

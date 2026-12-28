@@ -48,7 +48,7 @@ pub fn openapi_json() -> &'static str {
     openapi::document()
 }
 
-const AUDIT_RETENTION: i64 = 90 * 24 * 60 * 60;
+const AUDIT_RETENTION: i64 = crate::store::AUDIT_RETENTION_SECONDS;
 const IDEMPOTENCY_RETENTION: i64 = 24 * 60 * 60;
 use crate::system::{LOGIN_ATTEMPTS, LOGIN_IP_ATTEMPTS, LOGIN_WINDOW};
 const COOKIE_MAX_AGE: i64 = auth::ABSOLUTE_SECONDS;
@@ -162,6 +162,7 @@ impl App {
         let now = now();
         store.prune_sessions(now)?;
         store.prune_audit(now - AUDIT_RETENTION)?;
+        store.prune_notifications_read(now - AUDIT_RETENTION)?;
         store.prune_idempotency(now - IDEMPOTENCY_RETENTION)?;
         store.prune_login_throttle(now - LOGIN_WINDOW)?;
         let dummy = token::random_hex(32)?;

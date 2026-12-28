@@ -142,8 +142,13 @@ automation: `Authorization: Bearer` for the JSON API and Basic
 `files:*`, `account:*` and `admin:*` scopes, optional expiry and immediate
 revocation. Users manage only their own hosting account and can change their
 own password; `root` sees all, manages users and their resources, and can read
-aggregate throttle counters at `/v1/metrics`; the same identity-free counters
-are exported as Prometheus gauges at `/v1/metrics/prometheus`. Optional
+aggregate throttle counters and capacity gauges (usage snapshots,
+disk/database totals, apps, active deployments/backups, API requests) at
+`/v1/metrics`; the same identity-free counters are exported as Prometheus
+gauges at `/v1/metrics/prometheus`. Hosted sites are protected by per-host
+nginx connection/request-rate limits and bounded request timeouts so one tenant
+under load cannot exhaust the panel or neighbour tenants (`scripts/load-test.sh`
+provides the bounded load smoke used by integration). Optional
 per-user TOTP two-factor authentication (`/v1/auth/totp`, authenticator code at
 login, one-use recovery codes, password+code re-auth to disable; HTTP Basic is
 rejected while enabled) and a per-user notification inbox

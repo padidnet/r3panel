@@ -126,7 +126,11 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let snapshot = system::throttle_snapshot(&store, at)?;
             let operational = system::operational_metrics(&store, &config, at)?;
             if json {
-                print_json(present::metrics(&snapshot, &operational));
+                print_json(present::metrics(
+                    &snapshot,
+                    &operational,
+                    &r3panel::metrics::ApiMetrics::default(),
+                ));
             } else {
                 print!(
                     "{}",

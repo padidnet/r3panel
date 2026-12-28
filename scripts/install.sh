@@ -592,6 +592,17 @@ write_file /etc/nginx/r3panel/locations.conf 0644 root:root <<'__R3PANEL_EOF__'
 # sub-path routes are resolved from the generated maps before the main target
 # so a path route takes precedence over PHP/static/app dispatch.
 
+# Host-keyed connection/rate limits and bounded request timeouts isolate
+# tenants from each other under load.
+client_header_timeout 15s;
+client_body_timeout 20s;
+send_timeout 30s;
+keepalive_timeout 15s;
+limit_conn r3panel_tenant_conn 32;
+limit_req zone=r3panel_tenant_req burst=40 nodelay;
+limit_conn_status 503;
+limit_req_status 429;
+
 location / {
     if ($r3panel_https_redirect = 1) { return 301 https://$host$request_uri; }
     if ($r3panel_known = 0) { return 421; }
@@ -807,6 +818,11 @@ add_header Referrer-Policy "no-referrer" always;
 __R3PANEL_EOF__
 # Dedicated panel HTTPS endpoint on :8443 by default.
 write_file /etc/nginx/conf.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
+# Per-host hosted-site limits: a noisy tenant cannot exhaust shared nginx
+# worker connections or request slots for other tenants.
+limit_conn_zone $host zone=r3panel_tenant_conn:10m;
+limit_req_zone $host zone=r3panel_tenant_req:10m rate=20r/s;
+
 include /etc/nginx/r3panel/generated/*.map;
 include /etc/nginx/r3panel/site.conf;
 include /etc/nginx/r3panel/generated/tls.conf;
@@ -822,6 +838,10 @@ server {
     ssl_session_cache shared:r3panel_tls:10m;
     ssl_session_timeout 1d;
     client_max_body_size 64m;
+    client_header_timeout 15s;
+    client_body_timeout 20s;
+    send_timeout 30s;
+    keepalive_timeout 15s;
     location /v1/ {
         include /etc/nginx/r3panel/api.conf;
     }

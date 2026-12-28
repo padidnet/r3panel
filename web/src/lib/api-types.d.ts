@@ -1549,10 +1549,25 @@ export interface components {
             tracked: number;
         };
         ThrottleMetrics: {
+            api: {
+                failures_total: number;
+                requests_total: number;
+                series: number;
+            };
             bandwidth: {
                 limited_users: number;
                 period: string;
                 used_bytes: number;
+            };
+            capacity: {
+                account_backups_active: number;
+                app_deployments_active: number;
+                apps_enabled: number;
+                apps_total: number;
+                database_bytes: number;
+                database_restricted_users: number;
+                disk_bytes: number;
+                usage_snapshots: number;
             };
             domains: {
                 by_status: {

@@ -917,3 +917,19 @@ each item is a concrete change, not a framework.
   and VM disks). Follow-ups: worker/COI/SMP or snapshot boot to cut load time,
   richer image download progress, optional Files/Adminer proxying, and a
   demo-reset action.
+
+
+## Done — multi-tenant hardening, capacity metrics and load validation
+
+- [x] Host-keyed nginx connection/request-rate limits and bounded timeouts in
+      installer templates (`limit_conn` 32, `limit_req` 20 r/s burst 40,
+      503/429, panel timeouts, 64 KiB API body cap retained).
+- [x] Bounded notification growth (newest 200 per user) and 90-day prune of
+      read notifications/audit rows on API open and helper reconcile.
+- [x] Capacity/API metrics in JSON `/v1/metrics`, Prometheus and WebUI Metrics
+      (usage snapshots/disk/database totals, restricted DB users, apps, active
+      deployments/backups, API request/failure totals, suspended state).
+- [x] Dependency-free `scripts/load-test.sh` and integration validation with a
+      second tenant: filesystem/database/API isolation, panel and authenticated
+      API load, tenant burst protection (429/503), second-tenant and panel
+      responsiveness, and recovery.

@@ -1677,9 +1677,24 @@ fn password_change_keeps_current_session_and_revokes_others() {
 #[allow(clippy::cognitive_complexity)]
 fn metrics_are_root_only_and_count_active_throttles() {
     let mut fixture = fixture("metrics");
-    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
-    add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
     let app = &mut fixture.app;
+    for (user, disk, database, over) in [
+        (&admin, 1000_u64, 2000_u64, true),
+        (&alice, 500_u64, 1500_u64, false),
+    ] {
+        app.store
+            .upsert_user_usage(&store::UserUsage {
+                user_id: user.id,
+                disk_bytes: disk,
+                database_bytes: database,
+                database_over_quota: over,
+                updated_at: 10,
+                ..store::UserUsage::default()
+            })
+            .unwrap();
+    }
     let (root_cookie, _) = login(app, "admin", "correct horse battery");
     let now = now();
     for _ in 0..LOGIN_ATTEMPTS {
@@ -1715,6 +1730,17 @@ fn metrics_are_root_only_and_count_active_throttles() {
     assert_eq!(body["helper"]["last_error"], json!("probe failure"));
     assert_eq!(body["helper"]["queue_pending"], json!(0));
     assert_eq!(body["bandwidth"]["used_bytes"], json!(0));
+    assert_eq!(body["capacity"]["usage_snapshots"], json!(2));
+    assert_eq!(body["capacity"]["disk_bytes"], json!(1500));
+    assert_eq!(body["capacity"]["database_bytes"], json!(3500));
+    assert_eq!(body["capacity"]["database_restricted_users"], json!(1));
+    assert_eq!(body["capacity"]["apps_total"], json!(0));
+    assert_eq!(body["capacity"]["apps_enabled"], json!(0));
+    assert_eq!(body["capacity"]["app_deployments_active"], json!(0));
+    assert_eq!(body["capacity"]["account_backups_active"], json!(0));
+    assert!(body["api"]["requests_total"].as_u64().unwrap() >= 1);
+    assert_eq!(body["api"]["failures_total"], json!(0));
+    assert!(body["api"]["series"].as_u64().unwrap() >= 1);
     let (alice_cookie, _) = login(app, "alice", "correct horse battery");
     assert_eq!(
         app.handle(authed("GET", "/v1/metrics", &alice_cookie, "", None))
@@ -1735,11 +1761,20 @@ fn metrics_are_root_only_and_count_active_throttles() {
         "r3panel_helper_last_success_timestamp_seconds 0",
         "r3panel_users_total 2",
         "r3panel_users{state=\"stopped\"} 2",
+        "r3panel_users{state=\"suspended\"} 0",
         "r3panel_users_root 1",
         "r3panel_domains_total 0",
         "r3panel_domains{status=\"verified\"} 0",
         "r3panel_bandwidth_used_bytes{period=",
         "r3panel_bandwidth_limited_users 0",
+        "r3panel_usage_snapshots 2",
+        "r3panel_usage_disk_bytes 1500",
+        "r3panel_usage_database_bytes 3500",
+        "r3panel_usage_database_restricted_users 1",
+        "r3panel_apps_total 0",
+        "r3panel_apps_enabled 0",
+        "r3panel_app_deployments_active 0",
+        "r3panel_account_backups_active 0",
         "r3panel_api_requests_total{method=\"GET\",route=\"/v1/metrics\",status=\"200\"} 1",
         "r3panel_api_request_failures_total{method=\"GET\",route=\"/v1/metrics\",status=\"403\"} 1",
     ] {

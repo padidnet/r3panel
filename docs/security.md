@@ -365,6 +365,8 @@ that user's database. That is the isolation boundary.
 | TOTP secret or recovery code disclosure | high | 160-bit secrets sealed with the local `0600` state key (ChaCha20-Poly1305, AAD `totp:<user_id>`); recovery codes stored only as SHA-256 hashes, one-use, issued once; last-used step rejects replay; disabling requires current password plus TOTP/recovery code and revokes other sessions |
 | Suspension bypass | high | control revokes all sessions and rejects login while `suspended`; helper removes readiness, PHP pools, app units and keys, locks the OS account, stops files/Dufs units and netns, clears cron scheduling, omits web/TLS maps and revokes tenant + database-password grants; resume returns to `stopped`; last active root cannot be suspended |
 | Notification cross-account access | low | per-user inbox queries and mark-read updates are constrained by the authenticated user id; message/category/severity fields are bounded and control/helper-generated |
+| Cross-tenant resource exhaustion at nginx | medium | host-keyed `limit_conn` (32) and `limit_req` (20 r/s, burst 40) zones plus bounded timeouts isolate tenants and the panel; API bodies stay capped at 64 KiB; per-user slice cgroups/pool limits remain; integration burst asserts 429/503 and a second tenant/panel stay 200 |
+| Notification or audit table growth | low | per-user notifications capped at newest 200 and trimmed on insert; read notifications and audit rows older than 90 days pruned on API open and helper reconcile; all fields bounded |
 | Log leakage | medium | bounded fields, explicit redaction, no request bodies |
 | Supply chain | medium | ≤12 direct deps, `cargo-deny`, pinned lockfile |
 | Operator TLS misconfiguration | medium | outside the core; the panel never parses certificates |
@@ -393,6 +395,10 @@ that user's database. That is the isolation boundary.
   `r3panel*` names fail validation (ADR-028).
 - **No public panel file CRUD API.** File access is delegated to OpenSSH SFTP
   and Dufs/WebDAV; operator file operations go through the unix socket.
+- **No external rate-limit or monitoring service.** Nginx host-keyed limits
+  and in-process/SQLite capacity metrics are local to each host; dense fleets
+  shard tenants across hosts instead of coordinating distributed throttles or
+  shipping raw per-request logs to a metrics backend.
 - **No external notification delivery.** The inbox is in-panel only; there is
   no SMTP/SMS/webhook transport. TOTP is optional per user (RFC 6238 HMAC-SHA1
   only; no WebAuthn/passkey factor yet) and recovery codes must be stored by

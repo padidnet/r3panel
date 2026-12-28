@@ -182,8 +182,24 @@ pub fn api_token_created(created: &crate::control::CreatedApiToken) -> Value {
 pub fn metrics(
     throttle: &crate::system::ThrottleSnapshot,
     operational: &crate::system::OperationalMetrics,
+    api: &crate::metrics::ApiMetrics,
 ) -> Value {
     json!({
+        "api": {
+            "requests_total": api.requests_total(),
+            "failures_total": api.failures_total(),
+            "series": api.rows().len(),
+        },
+        "capacity": {
+            "usage_snapshots": operational.usage_snapshots,
+            "disk_bytes": operational.disk_bytes,
+            "database_bytes": operational.database_bytes,
+            "database_restricted_users": operational.database_restricted_users,
+            "apps_total": operational.apps_total,
+            "apps_enabled": operational.apps_enabled,
+            "app_deployments_active": operational.app_deployments_active,
+            "account_backups_active": operational.account_backups_active,
+        },
         "window_seconds": throttle.window,
         "username": throttle_counters(throttle.users, throttle.users_limit),
         "ip": throttle_counters(throttle.ips, throttle.ips_limit),

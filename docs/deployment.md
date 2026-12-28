@@ -211,10 +211,17 @@ mounted `noexec`.
 
 The installer writes:
 
-- `/etc/nginx/conf.d/r3panel.conf`: includes the generated map and static site
-  block, plus the dedicated panel HTTPS server on `:8443` with API, Adminer and
-  files routes. Both site and panel servers write the JSON
-  `/var/log/nginx/r3panel-bandwidth.log` using `log_format r3panel_bandwidth`.
+- `/etc/nginx/conf.d/r3panel.conf`: declares host-keyed zones
+  (`limit_conn_zone $host` 10 MiB and `limit_req_zone $host` 20 r/s) and
+  includes the generated map and static site block, plus the dedicated panel
+  HTTPS server on `:8443` with API, Adminer and files routes. Both site and
+  panel servers write the JSON `/var/log/nginx/r3panel-bandwidth.log` using
+  `log_format r3panel_bandwidth`. Hosted requests inherit from
+  `locations.conf`: 32 concurrent connections per host, 20 r/s with burst 40
+  (no delay), `client_header_timeout 15s`, `client_body_timeout 20s`,
+  `send_timeout 30s`, `keepalive_timeout 15s`, with excess connections
+  returning 503 and excess requests returning 429. The panel server uses the
+  same timeouts, and `/v1/` keeps the 64 KiB request-body cap.
 - `/etc/nginx/r3panel/site.conf`, `locations.conf`, `api.conf`, `adminer.conf`,
   `files.conf`, and the initial `generated/tenants.map`. The generated map is
   data-only (`map` directives) and carries the verified host table
@@ -863,19 +870,24 @@ Endpoints:
 | `GET` | `/v1/files/authorize` | internal nginx `auth_request`; cookie, Basic password, or scoped API token (method-aware `files:read`/`files:write`) |
 | `GET` | `/v1/adminer/authorize` | internal nginx `auth_request`; cookie, Basic password, or token with `account:write` |
 
-`GET /v1/metrics` returns throttle counters plus operational metrics (root-only):
+`GET /v1/metrics` returns throttle counters plus operational and capacity
+metrics (root-only):
 
 ```json
 {"window_seconds":900,
  "username":{"limit":10,"tracked":2,"blocked":1,"failures":11},
  "ip":{"limit":30,"tracked":4,"blocked":1,"failures":37},
- "users":{"total":4,"by_state":{"running":2,"stopped":2},"disabled":0,"root":1},
+ "users":{"total":4,"by_state":{"running":2,"stopped":1,"suspended":1},"disabled":0,"root":1},
  "domains":{"total":2,"by_status":{"verified":2,"pending":0,"failing":0}},
  "helper":{"queue_pending":0,"active_rename_jobs":0,"runs_total":12,
            "failures_total":0,"consecutive_failures":0,
            "last_started_at":1766000000,"last_finished_at":1766000000,
            "last_success_at":1766000000,"last_error":""},
- "bandwidth":{"period":"2026-12","used_bytes":1572864,"limited_users":0}}
+ "bandwidth":{"period":"2026-12","used_bytes":1572864,"limited_users":0},
+ "api":{"requests_total":48,"failures_total":2,"series":9},
+ "capacity":{"usage_snapshots":2,"disk_bytes":3145728,"database_bytes":1048576,
+             "database_restricted_users":0,"apps_total":1,"apps_enabled":1,
+             "app_deployments_active":0,"account_backups_active":0}}
 ```
 
 `GET /v1/metrics/prometheus` exports the same counters as Prometheus 0.0.4
@@ -898,7 +910,8 @@ r3panel_helper_last_success_timestamp_seconds 1766000000
 r3panel_helper_last_run_timestamp_seconds 1766000000
 r3panel_users_total 4
 r3panel_users{state="running"} 2
-r3panel_users{state="stopped"} 2
+r3panel_users{state="stopped"} 1
+r3panel_users{state="suspended"} 1
 r3panel_users_disabled 0
 r3panel_users_root 1
 r3panel_domains_total 2
@@ -907,15 +920,24 @@ r3panel_domains{status="pending"} 0
 r3panel_domains{status="failing"} 0
 r3panel_bandwidth_used_bytes{period="2026-12"} 1572864
 r3panel_bandwidth_limited_users 0
+r3panel_usage_snapshots 2
+r3panel_usage_disk_bytes 3145728
+r3panel_usage_database_bytes 1048576
+r3panel_usage_database_restricted_users 0
+r3panel_apps_total 1
+r3panel_apps_enabled 1
+r3panel_app_deployments_active 0
+r3panel_account_backups_active 0
 ```
 
 API counters are in-process (reset when `r3panel.service` restarts) and label
 only matched route pattern, method and status—never raw paths or usernames.
 Helper run/failure counters and timestamps are persisted in the `helper_state`
-SQLite row; queue/rename/user/domain/bandwidth gauges are read from live panel
-state. Prometheus is unauthenticated and exposes only aggregate counts plus
-route/status labels; restrict it at nginx with `allow`/`deny` or `auth_basic` if
-the panel host is not private.
+SQLite row; queue/rename/user/domain/bandwidth/capacity gauges are read from
+live panel state and the latest helper usage snapshots. Prometheus is
+unauthenticated and exposes only aggregate counts plus route/status labels;
+restrict it at nginx with `allow`/`deny` or `auth_basic` if the panel host is
+not private.
 Prometheus scrape example:
 
 ```yaml
@@ -926,6 +948,27 @@ scrape_configs:
     static_configs:
       - targets: ["panel.example.com"]
 ```
+
+### Multi-tenant hardening, capacity and load validation
+
+Hosted site limits are keyed by `$host` so a burst against one tenant only
+consumes that host's allowance; the panel server and other tenant hosts stay
+responsive. The panel additionally bounds notification growth (newest 200 per
+user, trimmed on insert) and prunes read notifications plus audit rows older
+than 90 days on API open and helper reconcile. Capacity gauges derive from
+existing SQLite state (usage snapshots, apps, active deployments and active
+account backups) without a new metrics daemon or database.
+
+`scripts/load-test.sh --host HOST --url URL --count N --concurrency C
+[--allow CODE[,CODE...]] [--header 'Name: value'] [--insecure]` is a bounded
+POSIX `curl` load smoke that prints per-status counts and requests/second and
+fails if any response is outside the allowed list. Integration runs it against
+the panel health endpoint, an authenticated root status read, a hosted static
+asset burst that must yield `429`/`503` protection while a second tenant host
+and the panel remain healthy, and asserts recovery afterwards. The same
+rehearsal creates a second hosted tenant and verifies cross-tenant filesystem,
+database grant and panel API isolation plus the new JSON/Prometheus capacity
+metrics.
 
 Errors are `{"code":"…","message":"…"}`. Login failures are throttled per
 username (ten failures) and per source address (thirty failures) in

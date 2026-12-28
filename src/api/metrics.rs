@@ -16,7 +16,7 @@ impl App {
             .map_err(super::map_system)?;
         Ok(super::Response::json(
             200,
-            present::metrics(&snapshot, &operational),
+            present::metrics(&snapshot, &operational, &self.api_metrics),
         ))
     }
 

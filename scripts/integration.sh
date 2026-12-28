@@ -1195,6 +1195,155 @@ test ! -e /etc/systemd/system/r3panel-app-store-worker.service
 r3panel --config "$CONFIG" app delete store worker --json >/tmp/app-delete.json
 rm -rf /home/store/worker /home/store/worker-heartbeat.txt /home/store/logs/apps/worker.log
 
+log "multi-tenant hardening, load and capacity validation"
+# Tenant-isolation limits and request timeouts are part of the installed nginx
+# config; the API body cap remains 64 KiB and oversized requests fail at nginx.
+grep -q 'limit_conn_zone \$host zone=r3panel_tenant_conn:10m;' /etc/nginx/conf.d/r3panel.conf
+grep -q 'limit_req_zone \$host zone=r3panel_tenant_req:10m rate=20r/s;' /etc/nginx/conf.d/r3panel.conf
+grep -q '^limit_conn r3panel_tenant_conn 32;' /etc/nginx/r3panel/locations.conf
+grep -q '^limit_req zone=r3panel_tenant_req burst=40 nodelay;' /etc/nginx/r3panel/locations.conf
+grep -q '^client_header_timeout 15s;' /etc/nginx/r3panel/locations.conf
+grep -q '^client_max_body_size 64k;' /etc/nginx/r3panel/api.conf
+dd if=/dev/zero of=/tmp/r3panel-oversized.json bs=1024 count=128 2>/dev/null
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' --data-binary @/tmp/r3panel-oversized.json \
+    https://127.0.0.1:8443/v1/auth/login)" = "413"
+rm -f /tmp/r3panel-oversized.json
+
+TENANT2_PASSWORD='tenant2 integration password 789'
+printf '%s\n' "$TENANT2_PASSWORD" | runuser -u r3panel -- \
+    r3panel --config "$CONFIG" user add tenant2 --php 8.2 --quota-mb 128 --json >/tmp/tenant2.json
+TENANT2_ID="$(jq -r .id /tmp/tenant2.json)"
+export TENANT2_ID
+run_helper
+wait_for "tenant2 running" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf user list --json |
+  jq -e '\''any(.[]; (.id|tostring) == env.TENANT2_ID and .state == "running")'\'' >/dev/null'
+r3panel --config "$CONFIG" database add tenant2 tenant2db --json >/tmp/tenant2-db.json
+TENANT2_DB_ID="$(jq -r .id /tmp/tenant2-db.json)"
+r3panel --config "$CONFIG" domain add tenant2 tenant2.test --web-path sites/site --json >/tmp/tenant2-domain.json
+r3panel --config "$CONFIG" domain verify tenant2.test --json >/tmp/tenant2-verify.json
+run_helper
+wait_for "tenant2 domain verified and routed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf domain list --json |
+  jq -e '\''any(.[]; .host == "tenant2.test" and .status == "verified")'\'' >/dev/null &&
+  grep -q "tenant2.test" /etc/nginx/r3panel/generated/tenants.map'
+wait_for "tenant2 database created" sh -c "$MYSQL_BIN --protocol=socket -uroot -e 'USE tenant2_tenant2db' >/dev/null 2>&1"
+$MYSQL_BIN --protocol=socket -uroot -e "USE tenant2_tenant2db; CREATE TABLE capacity_probe (v VARCHAR(64)); INSERT INTO capacity_probe VALUES ('capacity'); ANALYZE TABLE capacity_probe;"
+run_helper
+wait_for "tenant2 web directory created" test -d /home/tenant2/sites/site
+cat > /home/tenant2/sites/site/index.php <<'PHP'
+<?php
+echo 'tenant2-ok';
+PHP
+chown tenant2:tenant2 /home/tenant2/sites/site/index.php
+chmod 0644 /home/tenant2/sites/site/index.php
+wait_for "tenant2 site responds" sh -c '
+  test "$(curl -sS -H "Host: tenant2.test" http://127.0.0.1/)" = "tenant2-ok"'
+
+# Cross-tenant filesystem, database and panel API isolation.
+printf 'tenant2-private\n' > /home/tenant2/private.txt
+chown tenant2:tenant2 /home/tenant2/private.txt
+chmod 0600 /home/tenant2/private.txt
+if runuser -u store -- cat /home/tenant2/private.txt >/dev/null 2>&1; then
+    echo "store user read another tenant home file" >&2
+    exit 1
+fi
+if runuser -u store -- "$MYSQL_BIN" --protocol=socket tenant2_tenant2db -e "SELECT 1" >/dev/null 2>&1; then
+    echo "store user accessed another tenant database" >&2
+    exit 1
+fi
+curl -sS -D /tmp/tenant2-login.headers -o /tmp/tenant2-login.json -H "Host: $PANEL_HOST" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"tenant2","password":"'"$TENANT2_PASSWORD"'"}' \
+    https://127.0.0.1:8443/v1/auth/login
+TENANT2_COOKIE="$(grep -i '^set-cookie:' /tmp/tenant2-login.headers | head -1 | sed 's/^[Ss]et-[Cc]ookie: //' | cut -d';' -f1 | tr -d '\r')"
+TENANT2_CSRF="$(jq -r .csrf /tmp/tenant2-login.json)"
+test -n "$TENANT2_COOKIE"
+test -n "$TENANT2_CSRF"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H "Cookie: $TENANT2_COOKIE" "https://127.0.0.1:8443/v1/users/$TENANT2_ID")" = "200"
+for forbidden_path in "/v1/users/$SHOP_ID" "/v1/users/$SHOP_ID/usage" "/v1/users/$SHOP_ID/databases"; do
+    test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+        -H "Cookie: $TENANT2_COOKIE" "https://127.0.0.1:8443$forbidden_path")" = "403"
+done
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    -H "Cookie: $TENANT2_COOKIE" -H "X-CSRF-Token: $TENANT2_CSRF" \
+    -H 'Content-Type: application/json' -X POST -d '{"action":"suspend"}' \
+    "https://127.0.0.1:8443/v1/users/$SHOP_ID/actions")" = "403"
+
+# Capacity snapshots for both tenants appear in JSON and Prometheus metrics.
+wait_for "tenant2 usage snapshot" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf user usage tenant2 --json |
+  jq -e '\''.updated_at > 0 and .disk_bytes > 0 and .database_bytes > 0'\'' >/dev/null'
+root_api GET /v1/metrics >/tmp/metrics-capacity.json
+jq -e '
+  .capacity.usage_snapshots >= 2 and
+  .capacity.disk_bytes > 0 and
+  .capacity.database_bytes > 0 and
+  .capacity.database_restricted_users == 0 and
+  .capacity.apps_total == 0 and
+  .capacity.apps_enabled == 0 and
+  .capacity.app_deployments_active == 0 and
+  .capacity.account_backups_active == 0 and
+  .api.requests_total >= 1 and .api.failures_total >= 1 and .api.series >= 1
+' /tmp/metrics-capacity.json >/dev/null
+curl -sS -H "Host: $PANEL_HOST" https://127.0.0.1:8443/v1/metrics/prometheus >/tmp/prometheus-hardened.txt
+for metric in \
+    'r3panel_usage_snapshots ' \
+    'r3panel_usage_disk_bytes ' \
+    'r3panel_usage_database_bytes ' \
+    'r3panel_usage_database_restricted_users ' \
+    'r3panel_apps_total ' \
+    'r3panel_apps_enabled ' \
+    'r3panel_app_deployments_active ' \
+    'r3panel_account_backups_active ' \
+    'r3panel_users{state="suspended"} 0'; do
+    grep -q "$metric" /tmp/prometheus-hardened.txt
+done
+
+# Concurrent panel reads and authenticated SQLite reads stay responsive.
+"$REPO/scripts/load-test.sh" --host "$PANEL_HOST" \
+    --url "https://127.0.0.1:8443/v1/health" --insecure \
+    --count 60 --concurrency 12 --allow 200 >/tmp/load-panel.txt
+cat /tmp/load-panel.txt
+grep -q '^status_200=60$' /tmp/load-panel.txt
+"$REPO/scripts/load-test.sh" --host "$PANEL_HOST" \
+    --url "https://127.0.0.1:8443/v1/status" --insecure \
+    --header "Cookie: $ROOT_COOKIE" \
+    --count 30 --concurrency 6 --allow 200 >/tmp/load-root-api.txt
+cat /tmp/load-root-api.txt
+grep -q '^status_200=30$' /tmp/load-root-api.txt
+
+# Hosted tenant load: per-host rate/connection limits absorb a burst without
+# affecting the panel or a second tenant host; the site recovers afterwards.
+printf 'load-ok\n' > /home/store/sites/shop/load.txt
+chown store:store /home/store/sites/shop/load.txt
+chmod 0644 /home/store/sites/shop/load.txt
+LOAD_API_BEFORE="$(jq -r '.api.requests_total' /tmp/metrics-capacity.json)"
+"$REPO/scripts/load-test.sh" --host "$SITE_HOST" \
+    --url "http://127.0.0.1/load.txt" \
+    --count 160 --concurrency 40 --allow 200,429,503 >/tmp/load-tenant.txt
+cat /tmp/load-tenant.txt
+grep -q '^status_200=' /tmp/load-tenant.txt
+grep -q '^status_429=' /tmp/load-tenant.txt
+"$REPO/scripts/load-test.sh" --host tenant2.test \
+    --url "http://127.0.0.1/" \
+    --count 6 --concurrency 2 --allow 200 >/tmp/load-tenant2.txt
+cat /tmp/load-tenant2.txt
+grep -q '^status_200=6$' /tmp/load-tenant2.txt
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" \
+    https://127.0.0.1:8443/v1/health)" = "200"
+wait_for "store site recovers after tenant burst" sh -c '
+  test "$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)" = "db-ok"'
+rm -f /home/store/sites/shop/load.txt
+root_api GET /v1/metrics >/tmp/metrics-after-load.json
+LOAD_API_AFTER="$(jq -r '.api.requests_total' /tmp/metrics-after-load.json)"
+test "$LOAD_API_AFTER" -gt "$LOAD_API_BEFORE"
+test "$(jq -r '.api.requests_total' /tmp/metrics-after-load.json)" -ge 90
+jq -e '.capacity.usage_snapshots >= 2 and .api.failures_total >= 1' \
+    /tmp/metrics-after-load.json >/dev/null
+
 log "safe signed updates: dry-run, verification failures, live update and rollback"
 UPDATE_TOOL=/usr/local/sbin/r3panel-update
 UPDATE_TEST=/tmp/r3panel-update-test
@@ -1536,6 +1685,8 @@ test ! -e /home/store
 test ! -e /var/lib/r3panel/state.db
 ! id r3panel >/dev/null 2>&1
 ! id store >/dev/null 2>&1
+! id tenant2 >/dev/null 2>&1
+test ! -e /home/tenant2
 ! systemctl is-active --quiet r3panel.service
 test -L /etc/nginx/sites-enabled/default
 nginx -t
