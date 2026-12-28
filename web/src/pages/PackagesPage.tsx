@@ -1,108 +1,160 @@
-import { Show, createResource, createSignal } from "solid-js";
+import { For, Show, createMemo, createResource, createSignal } from "solid-js";
 import { Button } from "../components/ui/Button";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import { Card, ErrorBanner, PageHeader } from "../components/ui/Feedback";
-import { DataTable, type Column } from "../components/ui/DataTable";
-import { FormModal, type FieldSpec } from "../components/ui/FormModal";
+import { Badge, Card, EmptyState, ErrorBanner, PageHeader } from "../components/ui/Feedback";
+import { ToggleRow } from "../components/ui/Inputs";
 import { toast } from "../components/ui/Toast";
+import { PackageIcon, PlusIcon } from "../components/ui/Icons";
+import { PackageEditorModal } from "../components/packages/PackageEditorModal";
 import { api, apiErrorMessage } from "../lib/api";
 import { isRoot } from "../lib/session";
-import { PlusIcon } from "../components/ui/Icons";
-import type { Package } from "../lib/types";
+import type { Package, PhpVersion } from "../lib/types";
 
-const packageFields: FieldSpec[] = [
-  { name: "name", label: "Name", required: true, placeholder: "starter" },
-  { name: "default_php", label: "Default PHP", required: true, placeholder: "8.2" },
-  { name: "quota_mb", label: "Quota (MiB)", type: "number", min: 0, hint: "0 means unlimited" },
-  { name: "quota_inodes", label: "Inode quota", type: "number", min: 0 },
-  { name: "bandwidth_mb", label: "Monthly bandwidth (MiB)", type: "number", min: 0 },
-  { name: "cpu_quota_percent", label: "CPU quota (%)", type: "number", min: 0, max: 10000 },
-  { name: "memory_limit_mb", label: "Memory limit (MiB)", type: "number", min: 0 },
-  { name: "io_weight", label: "IO weight", type: "number", min: 0, max: 10000 },
-  { name: "max_processes", label: "Max processes", type: "number", min: 0 },
-  { name: "bandwidth_rate_kbps", label: "HTTP rate cap (KiB/s)", type: "number", min: 0, max: 1000000 },
-  { name: "max_domains", label: "Max domains", type: "number", min: 0 },
-  { name: "max_databases", label: "Max databases", type: "number", min: 0 },
-  { name: "max_ssh_keys", label: "Max SSH keys", type: "number", min: 0 },
-  { name: "max_cron_jobs", label: "Max cron jobs", type: "number", min: 0 },
-  { name: "max_apps", label: "Max apps", type: "number", min: 0, hint: "0 disables app hosting" },
-  { name: "sftp_enabled", label: "SFTP enabled", type: "checkbox", defaultValue: true },
-  { name: "webdav_enabled", label: "WebDAV enabled", type: "checkbox", defaultValue: true },
-  { name: "ssh_shell_enabled", label: "SSH shell enabled", type: "checkbox", hint: "Requires SFTP enabled" },
-  { name: "php_enabled", label: "PHP enabled", type: "checkbox", defaultValue: true },
-  { name: "php_mode", label: "PHP mode", type: "select", defaultValue: "shared", options: [
-    { label: "Shared FPM pools", value: "shared" },
-    { label: "Isolated per-user FPM", value: "isolated" },
-  ] },
-  { name: "cron_enabled", label: "Cron enabled", type: "checkbox", defaultValue: true },
-];
+type FeatureKey =
+  | "php_enabled"
+  | "sftp_enabled"
+  | "webdav_enabled"
+  | "ssh_shell_enabled"
+  | "cron_enabled"
+  | "apps";
+
+function packageFeatures(pkg: Package): {
+  key: FeatureKey;
+  label: string;
+  description: string;
+  checked: boolean;
+  disabled?: boolean;
+}[] {
+  return [
+    {
+      key: "php_enabled",
+      label: "PHP",
+      description: pkg.php_enabled
+        ? `${pkg.php_mode === "isolated" ? "Isolated" : "Shared"} FPM pools · default ${pkg.default_php}`
+        : "PHP-FPM hosting and Adminer are disabled.",
+      checked: pkg.php_enabled,
+    },
+    {
+      key: "sftp_enabled",
+      label: "SFTP",
+      description: "Chrooted file transfer with managed keys and password sync.",
+      checked: pkg.sftp_enabled,
+    },
+    {
+      key: "webdav_enabled",
+      label: "WebDAV & Files",
+      description: "Dufs file manager, HTTP file browser and WebDAV.",
+      checked: pkg.webdav_enabled,
+    },
+    {
+      key: "ssh_shell_enabled",
+      label: "SSH shell",
+      description: pkg.sftp_enabled
+        ? "Interactive shell in the user slice."
+        : "Requires SFTP to be enabled.",
+      checked: pkg.ssh_shell_enabled,
+      disabled: !pkg.sftp_enabled,
+    },
+    {
+      key: "cron_enabled",
+      label: "Cron",
+      description: "Scheduled jobs dispatched into transient systemd units.",
+      checked: pkg.cron_enabled,
+    },
+    {
+      key: "apps",
+      label: "Apps",
+      description:
+        pkg.max_apps > 0
+          ? `Up to ${pkg.max_apps} long-running process${pkg.max_apps === 1 ? "" : "es"} per account.`
+          : "Long-running app hosting is disabled.",
+      checked: pkg.max_apps > 0,
+    },
+  ];
+}
+
+function limitText(value: number, unit: string): string {
+  return value === 0 ? "Unlimited" : `${value} ${unit}`;
+}
 
 export function PackagesPage() {
   const [packages, packagesActions] = createResource(() => api.get<Package[]>("/v1/packages"));
-  const [addOpen, setAddOpen] = createSignal(false);
+  const [phpVersions] = createResource(() => api.get<PhpVersion[]>("/v1/php/versions"));
+  const [editorOpen, setEditorOpen] = createSignal(false);
   const [editing, setEditing] = createSignal<Package | null>(null);
   const [removing, setRemoving] = createSignal<Package | null>(null);
+  const [pendingKey, setPendingKey] = createSignal<string | null>(null);
 
-  const columns: Column<Package>[] = [
-    { header: "ID", render: (pkg) => <code class="mono">{pkg.id}</code> },
-    { header: "Name", render: (pkg) => <strong>{pkg.name}</strong> },
-    { header: "PHP", render: (pkg) => pkg.default_php },
-    {
-      header: "Storage",
-      render: (pkg) => `${pkg.quota_mb} MiB · ${pkg.quota_inodes} inodes`,
-    },
-    {
-      header: "Limits",
-      render: (pkg) => `CPU ${pkg.cpu_quota_percent}% · mem ${pkg.memory_limit_mb} MiB · IO ${pkg.io_weight} · tasks ${pkg.max_processes}`,
-    },
-    {
-      header: "Counts",
-      render: (pkg) => `domains ${pkg.max_domains} · db ${pkg.max_databases} · apps ${pkg.max_apps} · keys ${pkg.max_ssh_keys} · cron ${pkg.max_cron_jobs}`,
-    },
-    {
-      header: "Feature gates",
-      render: (pkg) => `${pkg.php_mode} PHP · SFTP ${pkg.sftp_enabled ? "on" : "off"} · WebDAV ${pkg.webdav_enabled ? "on" : "off"} · shell ${pkg.ssh_shell_enabled ? "on" : "off"} · cron ${pkg.cron_enabled ? "on" : "off"}`,
-    },
-    {
-      header: "Bandwidth",
-      render: (pkg) => `${pkg.bandwidth_mb} MiB/month · rate ${pkg.bandwidth_rate_kbps} KiB/s`,
-    },
-    {
-      header: "",
-      render: (pkg) => (
-        <span class="row-actions">
-          <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(pkg)}>
-            Edit
-          </Button>
-          <Button type="button" size="sm" variant="danger" onClick={() => setRemoving(pkg)}>
-            Remove
-          </Button>
-        </span>
-      ),
-    },
-  ];
+  const overview = createMemo(() => {
+    const rows = packages() ?? [];
+    return {
+      count: rows.length,
+      php: rows.filter((pkg) => pkg.php_enabled).length,
+      isolated: rows.filter((pkg) => pkg.php_enabled && pkg.php_mode === "isolated").length,
+      apps: rows.filter((pkg) => pkg.max_apps > 0).length,
+      webdav: rows.filter((pkg) => pkg.webdav_enabled).length,
+    };
+  });
 
-  async function savePackage(values: Record<string, unknown>): Promise<void> {
+  function openCreate(): void {
+    setEditing(null);
+    setEditorOpen(true);
+  }
+
+  function openEdit(pkg: Package): void {
+    setEditing(pkg);
+    setEditorOpen(true);
+  }
+
+  async function savePackage(payload: Record<string, unknown>): Promise<void> {
     const current = editing();
     if (current) {
-      await api.patch<Package>(`/v1/packages/${current.id}`, values);
-      toast.success(`Package ${values.name ?? current.name} updated`);
+      await api.patch<Package>(`/v1/packages/${current.id}`, payload);
+      toast.success(`Package ${payload.name ?? current.name} updated`);
     } else {
-      await api.post<Package>("/v1/packages", values);
-      toast.success(`Package ${values.name} created`);
+      await api.post<Package>("/v1/packages", payload);
+      toast.success(`Package ${payload.name} created`);
     }
-    setAddOpen(false);
-    setEditing(null);
     await packagesActions.refetch();
+  }
+
+  async function toggleFeature(pkg: Package, key: FeatureKey, next: boolean): Promise<void> {
+    const token = `${pkg.id}:${key}`;
+    if (pendingKey()) return;
+    setPendingKey(token);
+    try {
+      let patch: Record<string, unknown>;
+      if (key === "apps") {
+        patch = { max_apps: next ? Math.max(1, pkg.max_apps) : 0 };
+      } else if (key === "sftp_enabled") {
+        patch = next
+          ? { sftp_enabled: true }
+          : { sftp_enabled: false, ssh_shell_enabled: false };
+      } else {
+        patch = { [key]: next };
+      }
+      await api.patch<Package>(`/v1/packages/${pkg.id}`, patch);
+      const label = key === "apps" ? "Apps" : key === "webdav_enabled" ? "WebDAV & Files" : key === "php_enabled" ? "PHP" : key === "sftp_enabled" ? "SFTP" : key === "ssh_shell_enabled" ? "SSH shell" : "Cron";
+      toast.success(`${pkg.name}: ${label} ${next ? "enabled" : "disabled"}`);
+      await packagesActions.refetch();
+    } catch (failure) {
+      toast.error(apiErrorMessage(failure));
+    } finally {
+      setPendingKey(null);
+    }
   }
 
   async function removePackage(): Promise<void> {
     const target = removing();
     if (!target) return;
-    await api.delete(`/v1/packages/${target.id}`);
-    toast.success(`Package ${target.name} removed`);
-    setRemoving(null);
-    await packagesActions.refetch();
+    try {
+      await api.delete(`/v1/packages/${target.id}`);
+      toast.success(`Package ${target.name} removed`);
+      setRemoving(null);
+      await packagesActions.refetch();
+    } catch (failure) {
+      toast.error(apiErrorMessage(failure));
+    }
   }
 
   if (!isRoot()) {
@@ -114,36 +166,157 @@ export function PackagesPage() {
   }
 
   return (
-    <div class="stack">
+    <div class="stack packages-page">
       <PageHeader
-        title="Packages"
-        subtitle="Flat limit sets assigned to users, with optional per-user overrides."
+        title="Hosting packages"
+        subtitle="Feature switches, quotas and resource ceilings assigned to hosting accounts. Toggle a service directly on a card or open the full policy editor."
         actions={
-          <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={() => setAddOpen(true)}>
-            Add package
+          <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={openCreate}>
+            Create package
           </Button>
         }
       />
-      <Card>
-        <Show when={packages.error}>
-          <ErrorBanner message={apiErrorMessage(packages.error)} />
-        </Show>
-        <Show when={packages()} fallback={<div class="loading">Loading packages…</div>}>
-          <DataTable columns={columns} rows={packages() ?? []} empty="No packages defined." />
-        </Show>
-      </Card>
 
-      <FormModal
-        open={addOpen() || editing() !== null}
-        title={editing() ? `Edit package ${editing()!.name}` : "Add package"}
-        description="Zero means unlimited for count, quota and bandwidth limits. Resource limits apply through the standard systemd user slice where supported."
-        fields={packageFields}
-        initial={editing() ? { ...editing() } : { default_php: "8.2" }}
-        submitLabel={editing() ? "Save changes" : "Create package"}
-        submitIcon={editing() ? undefined : <PlusIcon class="btn-icon" />}
+      <Show when={(packages()?.length ?? 0) > 0}>
+        <div class="package-overview">
+          <div class="package-overview-item">
+            <span class="package-overview-icon"><PackageIcon /></span>
+            <div>
+              <span class="package-overview-label">Packages</span>
+              <strong>{overview().count}</strong>
+              <small>policy templates</small>
+            </div>
+          </div>
+          <div class="package-overview-item">
+            <span class="package-overview-dot is-blue" aria-hidden="true" />
+            <div>
+              <span class="package-overview-label">PHP enabled</span>
+              <strong>{overview().php}</strong>
+              <small>{overview().isolated} isolated · {overview().php - overview().isolated} shared</small>
+            </div>
+          </div>
+          <div class="package-overview-item">
+            <span class="package-overview-dot is-teal" aria-hidden="true" />
+            <div>
+              <span class="package-overview-label">WebDAV / Files</span>
+              <strong>{overview().webdav}</strong>
+              <small>packages with file access</small>
+            </div>
+          </div>
+          <div class="package-overview-item">
+            <span class="package-overview-dot is-amber" aria-hidden="true" />
+            <div>
+              <span class="package-overview-label">App hosting</span>
+              <strong>{overview().apps}</strong>
+              <small>packages with app slots</small>
+            </div>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={packages.error}>
+        <ErrorBanner message={apiErrorMessage(packages.error)} />
+      </Show>
+
+      <Show when={packages()} fallback={<Card><div class="loading">Loading packages…</div></Card>}>
+        <Show
+          when={(packages()?.length ?? 0) > 0}
+          fallback={
+            <Card>
+              <EmptyState title="No packages yet">
+                Create a package to define reusable feature switches, quotas and account limits.
+              </EmptyState>
+            </Card>
+          }
+        >
+          <div class="package-grid">
+            <For each={packages() ?? []}>
+              {(pkg) => (
+                <article class="package-card">
+                  <header class="package-card-head">
+                    <div class="package-card-heading">
+                      <span class="package-card-mark"><PackageIcon /></span>
+                      <div class="package-card-title">
+                        <div class="package-card-name-row">
+                          <h3>{pkg.name}</h3>
+                          <Badge tone={pkg.php_mode === "isolated" ? "info" : "neutral"}>
+                            {pkg.php_mode} PHP
+                          </Badge>
+                        </div>
+                        <p>
+                          Package #{pkg.id} · default PHP <code class="mono">{pkg.default_php}</code>
+                        </p>
+                      </div>
+                    </div>
+                    <div class="package-card-actions">
+                      <Button type="button" size="sm" variant="secondary" onClick={() => openEdit(pkg)}>
+                        Edit policy
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" class="btn-danger-ghost" onClick={() => setRemoving(pkg)}>
+                        Remove
+                      </Button>
+                    </div>
+                  </header>
+
+                  <div class="package-card-switches">
+                    <For each={packageFeatures(pkg)}>
+                      {(feature) => (
+                        <ToggleRow
+                          class="package-toggle"
+                          label={feature.label}
+                          description={feature.description}
+                          checked={feature.checked}
+                          disabled={feature.disabled || (pendingKey() !== null && pendingKey() !== `${pkg.id}:${feature.key}`)}
+                          busy={pendingKey() === `${pkg.id}:${feature.key}`}
+                          onChange={(checked) => void toggleFeature(pkg, feature.key, checked)}
+                        />
+                      )}
+                    </For>
+                  </div>
+
+                  <div class="package-card-metrics">
+                    <div class="package-metric">
+                      <span>Storage</span>
+                      <strong>{limitText(pkg.quota_mb, "MiB")}</strong>
+                      <small>{limitText(pkg.quota_inodes, "inodes")}</small>
+                    </div>
+                    <div class="package-metric">
+                      <span>Bandwidth</span>
+                      <strong>{limitText(pkg.bandwidth_mb, "MiB / mo")}</strong>
+                      <small>Rate {pkg.bandwidth_rate_kbps === 0 ? "unlimited" : `${pkg.bandwidth_rate_kbps} KiB/s`}</small>
+                    </div>
+                    <div class="package-metric">
+                      <span>Compute</span>
+                      <strong>{pkg.cpu_quota_percent === 0 ? "Unlimited CPU" : `${pkg.cpu_quota_percent}% CPU`}</strong>
+                      <small>{pkg.memory_limit_mb === 0 ? "Unlimited RAM" : `${pkg.memory_limit_mb} MiB RAM`} · {pkg.max_processes === 0 ? "unlimited tasks" : `${pkg.max_processes} tasks`}</small>
+                    </div>
+                    <div class="package-metric">
+                      <span>Counts</span>
+                      <strong>{pkg.max_domains === 0 ? "No domains" : `${pkg.max_domains} domain${pkg.max_domains === 1 ? "" : "s"}`}</strong>
+                      <small>{pkg.max_databases === 0 ? "no databases" : `${pkg.max_databases} db`} · {pkg.max_apps} apps · {pkg.max_ssh_keys === 0 ? "unlimited keys" : `${pkg.max_ssh_keys} keys`} · {pkg.max_cron_jobs === 0 ? "unlimited cron" : `${pkg.max_cron_jobs} cron`}</small>
+                    </div>
+                  </div>
+
+                  <footer class="package-card-foot">
+                    <span class="package-foot-note">
+                      Resource limits apply through the standard user slice; changes reconcile automatically.
+                    </span>
+                    <code class="package-foot-id">#{pkg.id}</code>
+                  </footer>
+                </article>
+              )}
+            </For>
+          </div>
+        </Show>
+      </Show>
+
+      <PackageEditorModal
+        open={editorOpen()}
+        pkg={editing()}
+        phpVersions={phpVersions() ?? []}
         onSubmit={savePackage}
         onClose={() => {
-          setAddOpen(false);
+          setEditorOpen(false);
           setEditing(null);
         }}
       />

@@ -778,3 +778,18 @@ each item is a concrete change, not a framework.
       feature gates, and boot convergence. Confirmed both existing users remain
       running with updated pools/sockets/adminer map, netns/veth up, nginx and
       sshd config tests passing, ACME timer and health endpoint green.
+
+## Done — v0.11.0 WebUI overhaul
+
+- [x] Added reusable `Toggle`/`ToggleRow` switches (label/description left,
+  state text and switch right), `SegmentedControl`, `FormSection`, modal sizes,
+  scroll locking and sticky editor action bars.
+- [x] Rebuilt the Packages page as a responsive overview/card grid with live
+  per-feature toggles that PATCH single fields directly (PHP, SFTP, WebDAV,
+  SSH shell, Cron, Apps) and a wide policy editor with live summary.
+- [x] Added a dedicated per-user overrides modal (inherited/override badges,
+  per-gate reset, PHP version/mode, blank-to-inherit numbers, reset-all) and
+  redesigned the Limits & bandwidth effective-gates, metrics and bandwidth UI.
+- [x] Converted generic `FormModal` checkboxes and the SPA fallback option to
+  toggle rows; refreshed tokens and global styles for light/dark root and user
+  themes, header/mobile nav, cards, forms, tables, tabs, modal and toasts.

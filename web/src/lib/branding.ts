@@ -52,7 +52,7 @@ export function applyRoleBranding(role: PanelRole | null): void {
     role === "user" && usesDefaultLogo ? USER_FAVICON_PATH : ROOT_FAVICON_PATH,
   );
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (themeColor) themeColor.content = role === "root" ? "#617270" : "#3f6b8a";
+  if (themeColor) themeColor.content = role === "root" ? "#4d716a" : "#2f6b8f";
 }
 
 export async function loadBranding(): Promise<void> {

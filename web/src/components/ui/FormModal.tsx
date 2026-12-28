@@ -1,8 +1,7 @@
 import { For, Show, createEffect, createSignal, on, type JSX } from "solid-js";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
-import { Field, Select, TextInput, Textarea } from "./Inputs";
-import { Checkbox } from "./Inputs";
+import { Field, Select, TextInput, Textarea, ToggleRow } from "./Inputs";
 import { ErrorBanner } from "./Feedback";
 import { apiErrorMessage } from "../../lib/api";
 
@@ -159,9 +158,9 @@ export function FormModal(props: {
                 when={field.type !== "checkbox"}
                 fallback={
                   <div class="form-span">
-                    <Checkbox
+                    <ToggleRow
                       label={field.label}
-                      hint={field.hint}
+                      description={field.hint}
                       checked={Boolean(values()[field.name])}
                       onChange={(checked) => setValue(field.name, checked)}
                     />

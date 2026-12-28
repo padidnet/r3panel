@@ -109,6 +109,37 @@ export function PageHeader(props: { title: string; subtitle?: string; actions?: 
   );
 }
 
+export function FormSection(props: {
+  title: string;
+  description?: string;
+  icon?: JSX.Element;
+  actions?: JSX.Element;
+  children: JSX.Element;
+  class?: string;
+}) {
+  return (
+    <section class={`form-section${props.class ? ` ${props.class}` : ""}`}>
+      <header class="form-section-header">
+        <div class="form-section-heading">
+          <Show when={props.icon}>
+            <span class="form-section-icon">{props.icon}</span>
+          </Show>
+          <div>
+            <h3>{props.title}</h3>
+            <Show when={props.description}>
+              <p>{props.description}</p>
+            </Show>
+          </div>
+        </div>
+        <Show when={props.actions}>
+          <div class="form-section-actions">{props.actions}</div>
+        </Show>
+      </header>
+      <div class="form-section-body">{props.children}</div>
+    </section>
+  );
+}
+
 export function TabBar<T extends string>(props: {
   tabs: { id: T; label: string; icon?: JSX.Element }[];
   active: T;

@@ -4,9 +4,8 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { CopyField } from "../ui/CopyField";
 import { Badge, Card, ErrorBanner } from "../ui/Feedback";
 import { DataTable, type Column } from "../ui/DataTable";
-import { Field, Select, TextInput } from "../ui/Inputs";
+import { Field, Select, TextInput, ToggleRow } from "../ui/Inputs";
 import { Modal } from "../ui/Modal";
-import { Checkbox } from "../ui/Inputs";
 import { PlusIcon } from "../ui/Icons";
 import { toast } from "../ui/Toast";
 import { api, apiErrorMessage } from "../../lib/api";
@@ -425,7 +424,12 @@ export function UserDomainsPanel(props: { user: User }) {
             </Show>
             <Show when={kind() === "static"}>
               <div class="form-span">
-                <Checkbox label="SPA Fallback" hint="Serve index.html when no file matches." checked={spa()} onChange={setSpa} />
+                <ToggleRow
+                  label="SPA Fallback"
+                  description="Serve index.html when no file matches."
+                  checked={spa()}
+                  onChange={setSpa}
+                />
               </div>
             </Show>
             <Show when={kind() === "app"}>

@@ -5,6 +5,35 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+## v0.11.0 — 2026-12-28
+
+### Added
+
+- Reusable WebUI form controls: right-aligned `Toggle`/`ToggleRow` switches with
+  live Enabled/Disabled state, `SegmentedControl`, `FormSection`, optional modal
+  kickers/sizes with body scroll locking, and sticky editor action bars.
+- Hosting packages are now managed through a responsive card grid and a wide
+  policy editor. Each package card exposes live PHP, SFTP, WebDAV & Files,
+  SSH shell, Cron and Apps toggles that PATCH single fields directly (turning
+  SFTP off also disables SSH shell, and Apps toggles `max_apps`), while the
+  editor groups identity, service switches, quotas, compute limits and resource
+  counts with a live package summary.
+- Per-user limit overrides use a dedicated modal with inherited/overridden
+  badges, per-gate "Use package" reset buttons, PHP version and mode overrides,
+  blank-to-inherit numeric fields and one-click Reset all overrides. The Limits
+  & bandwidth panel now shows effective feature gates, limit metric tiles,
+  detailed limits, override chips and a redesigned bandwidth meter.
+- Generic `FormModal` checkbox fields and the SPA fallback domain option now
+  render as right-aligned toggle rows.
+
+### Changed
+
+- Refreshed light/dark design tokens and styling for both the root (sage-slate)
+  and user (blue-slate) palettes: layered page backgrounds, translucent sticky
+  header and mobile navigation, modernized cards and stat cards, rounded inputs
+  and pill tabs, richer badges and override chips, larger responsive modals,
+  and updated tables, toasts and spacing for desktop and mobile.
+
 ## v0.10.10 — 2026-12-27
 
 ### Fixed
