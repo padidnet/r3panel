@@ -651,6 +651,43 @@ fn domains_follow_user_scope_and_web_path() {
         .status,
         400
     );
+    let tls_disabled = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"tls_mode":"on"}"#),
+    ));
+    assert_eq!(tls_disabled.status, 403, "{}", tls_disabled.body);
+    app.config.acme_enabled = true;
+    app.config.acme_email = "admin@example.com".to_string();
+    let tls_enabled = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"tls_mode":"redirect"}"#),
+    ));
+    assert_eq!(tls_enabled.status, 200, "{}", tls_enabled.body);
+    assert_eq!(value(&tls_enabled)["tls_mode"], json!("redirect"));
+    assert_eq!(value(&tls_enabled)["tls_status"], json!("pending"));
+    let tls_off = app.handle(authed(
+        "PATCH",
+        &format!("/v1/users/{}/domains/php85.example.com", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"tls_mode":"off"}"#),
+    ));
+    assert_eq!(tls_off.status, 200, "{}", tls_off.body);
+    assert_eq!(value(&tls_off)["tls_status"], json!("disabled"));
+    let wildcard = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/domains", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"host":"*.example.com","tls_mode":"on"}"#),
+    ));
+    assert_eq!(wildcard.status, 403, "{}", wildcard.body);
     assert_eq!(
         app.handle(authed(
             "DELETE",
