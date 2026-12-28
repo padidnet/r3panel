@@ -1010,6 +1010,13 @@ const API_ONLY_OPERATIONS: &[(&str, &str)] = &[
     ("listApiTokens", "session-auth token management endpoint"),
     ("createApiToken", "session-auth token management endpoint"),
     ("revokeApiToken", "session-auth token management endpoint"),
+    ("setupTotp", "session-auth two-factor enrollment endpoint"),
+    ("enableTotp", "session-auth two-factor enrollment endpoint"),
+    ("disableTotp", "session-auth two-factor enrollment endpoint"),
+    (
+        "markNotificationsRead",
+        "authenticated notification inbox endpoint",
+    ),
 ];
 
 /// Read operation -> (CLI command surface, TUI screen/detail surface).

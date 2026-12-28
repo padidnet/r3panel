@@ -2016,7 +2016,7 @@ mod tests {
         // Invalid override form stays open and records the error.
         state.screen = Screen::Users;
         apply_key(&mut state, Key::Char('a'));
-        for _ in 0..12 {
+        for _ in 0..13 {
             apply_key(&mut state, Key::Down);
         }
         apply_key(&mut state, Key::Enter);

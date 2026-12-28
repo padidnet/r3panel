@@ -1116,26 +1116,29 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
             connection.execute_batch(schema).unwrap();
         }
     }
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO users
+                     (id, username, display_name, email, password_hash, role, disabled, root,
+                      php, state, quota_mb, quota_inodes, created_at, updated_at)
+                 VALUES (30000, 'shop', '', '', 'hash', 'user', 0, '/home/shop',
+                         '8.2', 'stopped', 512, 0, 1, 1);
+                 UPDATE meta SET value = '30001' WHERE key = 'next_id';
+                 INSERT INTO apps
+                     (id, user_id, name, runtime, working_dir, command, env_json, port,
+                      autostart, enabled, created_at, updated_at)
+                 VALUES (1, 30000, 'bot', 'python', '.', 'python3 bot.py', '{}', NULL,
+                         1, 1, 2, 2);",
+            )
+            .unwrap();
+    }
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), 25);
-    let user = add(&mut store, "shop", 30_000);
-    let existing = store
-        .add_app(
-            user.id,
-            &AppFields {
-                name: "bot".to_string(),
-                runtime: "python".to_string(),
-                working_dir: ".".to_string(),
-                command: "python3 bot.py".to_string(),
-                env_json: "{}".to_string(),
-                port: None,
-                autostart: true,
-                enabled: true,
-            },
-            2,
-        )
-        .unwrap();
     assert_eq!(store.migrate().unwrap(), 27);
+    let user = store.user(30_000).unwrap().unwrap();
+    let existing = store.app_by_id(1).unwrap().unwrap();
     let preserved = store.app_by_id(existing.id).unwrap().unwrap();
     assert_eq!(preserved.name, "bot");
     let php = store
@@ -1222,10 +1225,23 @@ fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
             connection.execute_batch(schema).unwrap();
         }
     }
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO users
+                     (id, username, display_name, email, password_hash, role, disabled, root,
+                      php, state, quota_mb, quota_inodes, created_at, updated_at)
+                 VALUES (30000, 'shop', '', '', 'hash', 'user', 0, '/home/shop',
+                         '8.2', 'stopped', 512, 0, 1, 1);
+                 UPDATE meta SET value = '30001' WHERE key = 'next_id';",
+            )
+            .unwrap();
+    }
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), 26);
-    let user = add(&mut store, "shop", 30_000);
     assert_eq!(store.migrate().unwrap(), 27);
+    let user = store.user(30_000).unwrap().unwrap();
     let suspended = store
         .suspend_user(user.id, "abuse report", 10)
         .unwrap()

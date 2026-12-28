@@ -3767,7 +3767,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "minimum": 0,
                   "properties": {
                     "updated": {
                       "minimum": 0,

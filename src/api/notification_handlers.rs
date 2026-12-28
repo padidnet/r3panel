@@ -30,7 +30,11 @@ impl App {
             None | Some(Value::Null) => None,
             Some(value) => {
                 let raw = field_u64_value(value, "id")?;
-                Some(i64::try_from(raw).map_err(|_| ApiError::bad("`id` is too large"))?)
+                let id = i64::try_from(raw).map_err(|_| ApiError::bad("`id` is too large"))?;
+                if id <= 0 {
+                    return Err(ApiError::bad("`id` must be a positive integer"));
+                }
+                Some(id)
             }
         };
         let all = match body.get("all") {
@@ -39,6 +43,11 @@ impl App {
                 .as_bool()
                 .ok_or_else(|| ApiError::bad("`all` must be a boolean"))?,
         };
+        if id.is_none() && !all {
+            return Err(ApiError::bad(
+                "provide either a notification `id` or `all: true`",
+            ));
+        }
         let updated = control::mark_notifications_read(
             &mut self.store,
             auth.user.id,
