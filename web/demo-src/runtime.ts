@@ -210,25 +210,35 @@ interface RawHttpResponse {
   body: Uint8Array;
 }
 
-function decodeChunked(text: string): string {
-  let out = "";
+function decodeChunkedBytes(bytes: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [];
   let index = 0;
-  while (index < text.length) {
-    const lineEnd = text.indexOf("\r\n", index);
-    if (lineEnd < 0) break;
-    const size = Number.parseInt(text.slice(index, lineEnd).split(";", 1)[0] ?? "", 16);
+  while (index < bytes.length) {
+    let lineEnd = index;
+    while (lineEnd + 1 < bytes.length && !(bytes[lineEnd] === 13 && bytes[lineEnd + 1] === 10)) lineEnd += 1;
+    if (lineEnd + 1 >= bytes.length) break;
+    const line = new TextDecoder().decode(bytes.subarray(index, lineEnd));
+    const size = Number.parseInt(line.split(";", 1)[0]?.trim() ?? "", 16);
     if (!Number.isFinite(size) || size <= 0) break;
     const start = lineEnd + 2;
-    out += text.slice(start, start + size);
+    const stop = Math.min(bytes.length, start + size);
+    parts.push(bytes.subarray(start, stop));
     index = start + size + 2;
+  }
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
   }
   return out;
 }
 
 /**
- * Raw HTTP/1.1 request over vm.connect(8080). fetchOver() in the pinned
- * unkernel build drops Set-Cookie from Response headers in browsers, so
- * login uses a raw vsock stream and parses Set-Cookie itself.
+ * Raw HTTP/1.1 request over vm.connect(8080). The pinned unkernel build's
+ * fetchOver() drops Set-Cookie from browser Response headers and browser
+ * Headers can strip Cookie, so the demo sends API requests over the vsock
+ * byte stream itself and keeps its own cookie jar.
  */
 async function rawGuestRequest(
   vm: KernelHandle,
@@ -239,8 +249,15 @@ async function rawGuestRequest(
 ): Promise<RawHttpResponse> {
   const encoder = new TextEncoder();
   const lines = [`${method} ${path} HTTP/1.1`, "Host: panel.test"];
-  for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
-  if (body) lines.push(`Content-Length: ${body.length}`);
+  const lower = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  if (!lower.has("accept-encoding")) lines.push("Accept-Encoding: identity");
+  for (const [name, value] of Object.entries(headers)) {
+    const key = name.toLowerCase();
+    if (key === "host" || key === "content-length" || key === "connection" || key === "transfer-encoding") continue;
+    lines.push(`${name}: ${value}`);
+  }
+  if (body !== null) lines.push(`Content-Length: ${body.length}`);
+  else if (method === "POST" || method === "PUT" || method === "PATCH") lines.push("Content-Length: 0");
   lines.push("Connection: close", "", "");
   const head = encoder.encode(lines.join("\r\n"));
   const conn = await vm.connect(8080);
@@ -289,11 +306,33 @@ async function rawGuestRequest(
   }
   let bodyBytes = bytes.subarray(split + 4);
   const transferEncoding = parsedHeaders.find(([name]) => name === "transfer-encoding")?.[1] ?? "";
-  if (transferEncoding.toLowerCase().includes("chunked")) {
-    const decoded = decodeChunked(new TextDecoder().decode(bodyBytes));
-    bodyBytes = new TextEncoder().encode(decoded);
-  }
+  if (transferEncoding.toLowerCase().includes("chunked")) bodyBytes = decodeChunkedBytes(bodyBytes);
   return { status, statusText, headers: parsedHeaders, body: bodyBytes };
+}
+
+function rawToResponse(raw: RawHttpResponse, includeBody = true): Response {
+  const headers = new Headers();
+  for (const [name, value] of raw.headers) {
+    if (name === "set-cookie" || name === "content-length" || name === "connection" || name === "transfer-encoding") continue;
+    headers.append(name, value);
+  }
+  const empty = !includeBody || raw.status === 204 || raw.status === 205 || raw.status === 304;
+  return new Response(empty ? null : (raw.body as unknown as BodyInit), {
+    status: raw.status,
+    statusText: raw.statusText,
+    headers,
+  });
+}
+
+async function bodyToBytes(body: BodyInit | null | undefined): Promise<Uint8Array | null> {
+  if (body === null || body === undefined) return null;
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  if (body instanceof Uint8Array) return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  if (body instanceof Blob) return new Uint8Array(await body.arrayBuffer());
+  if (body instanceof URLSearchParams) return new TextEncoder().encode(body.toString());
+  return new TextEncoder().encode(String(body));
 }
 
 async function rawLogin(vm: KernelHandle, jar: CookieJar, username: string, password: string): Promise<RawHttpResponse> {
@@ -339,55 +378,33 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
     }
     if (!shouldProxy(url)) return originalFetch(input, init);
     return (async () => {
-      const headers = new Headers(request?.headers);
-      if (init?.headers) {
-        new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-      }
       const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
-      let body: BodyInit | undefined = init?.body ?? undefined;
+      let body: BodyInit | null | undefined = init?.body ?? undefined;
       if (body === undefined && request && method !== "GET" && method !== "HEAD") {
         body = await request.clone().arrayBuffer();
       }
+      const bodyBytes = method === "GET" || method === "HEAD" ? null : await bodyToBytes(body);
+      const headerRecord: Record<string, string> = {};
+      new Headers(request?.headers).forEach((value, key) => {
+        const name = key.toLowerCase();
+        if (name === "host" || name === "content-length" || name === "connection" || name === "accept-encoding") return;
+        headerRecord[key] = value;
+      });
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          const name = key.toLowerCase();
+          if (name === "host" || name === "content-length" || name === "connection" || name === "accept-encoding") return;
+          headerRecord[key] = value;
+        });
+      }
       const cookie = jar.header();
-      if (cookie) headers.set("Cookie", cookie);
+      if (cookie) headerRecord.Cookie = cookie;
       const trace = url.pathname === "/v1/auth/me" || url.pathname === "/v1/branding" || url.pathname.startsWith("/v1/packages");
       try {
-        if (method === "POST" && url.pathname === "/v1/auth/login") {
-          const rawBody =
-            typeof body === "string"
-              ? new TextEncoder().encode(body)
-              : body instanceof Uint8Array
-                ? body
-                : body instanceof ArrayBuffer
-                  ? new Uint8Array(body)
-                  : new TextEncoder().encode(String(body ?? ""));
-          const rawHeaders: Record<string, string> = {};
-          headers.forEach((value, key) => {
-            if (key.toLowerCase() !== "content-length" && key.toLowerCase() !== "cookie") rawHeaders[key] = value;
-          });
-          const raw = await rawGuestRequest(vm, method, `/v1/auth/login${url.search}`, rawHeaders, rawBody);
-          for (const [name, value] of raw.headers) if (name === "set-cookie") jar.addRaw(value);
-          const outHeaders = new Headers();
-          for (const [name, value] of raw.headers) {
-            if (name === "set-cookie" || name === "content-length" || name === "connection" || name === "transfer-encoding") continue;
-            outHeaders.append(name, value);
-          }
-          console.info(`[r3panel-demo] proxy login -> ${raw.status} jar=${jar.header() ? "set" : "empty"}`);
-          return new Response(new TextDecoder().decode(raw.body), {
-            status: raw.status,
-            statusText: raw.statusText,
-            headers: outHeaders,
-          });
-        }
-        const response = await vm.fetch(`http://panel.test:8080${url.pathname}${url.search}`, {
-          method,
-          headers,
-          body,
-          signal: init?.signal ?? request?.signal ?? undefined,
-        });
-        jar.addFrom(response.headers);
-        if (trace) console.info(`[r3panel-demo] proxy ${method} ${url.pathname} cookie=${cookie ? "yes" : "no"} -> ${response.status}`);
-        return response;
+        const raw = await rawGuestRequest(vm, method, `${url.pathname}${url.search}`, headerRecord, bodyBytes);
+        for (const [name, value] of raw.headers) if (name === "set-cookie") jar.addRaw(value);
+        if (trace) console.info(`[r3panel-demo] proxy ${method} ${url.pathname} cookie=${cookie ? "yes" : "no"} -> ${raw.status}`);
+        return rawToResponse(raw, method !== "HEAD");
       } catch (error) {
         console.info(`[r3panel-demo] proxy ${method} ${url.pathname} FAILED: ${error instanceof Error ? error.message : String(error)}`);
         throw error;
