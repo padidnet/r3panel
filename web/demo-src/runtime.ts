@@ -207,7 +207,11 @@ async function login(vm: KernelHandle, jar: CookieJar, username: string, passwor
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ username, password }),
   });
+  const setCookies = readSetCookies(response.headers);
   jar.addFrom(response.headers);
+  console.info(
+    `[r3panel-demo] login status=${response.status} setCookies=${setCookies.length} jar=${jar.header() ? "set" : "empty"} headers=${[...response.headers.keys()].join(",")}`,
+  );
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     throw new Error(`Demo auto-login failed (${response.status}): ${text.slice(0, 200)}`);
@@ -245,14 +249,21 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
       }
       const cookie = jar.header();
       if (cookie) headers.set("Cookie", cookie);
-      const response = await vm.fetch(`http://panel.test:8080${url.pathname}${url.search}`, {
-        method,
-        headers,
-        body,
-        signal: init?.signal ?? request?.signal ?? undefined,
-      });
-      jar.addFrom(response.headers);
-      return response;
+      const trace = url.pathname === "/v1/auth/me" || url.pathname === "/v1/branding" || url.pathname.startsWith("/v1/packages");
+      try {
+        const response = await vm.fetch(`http://panel.test:8080${url.pathname}${url.search}`, {
+          method,
+          headers,
+          body,
+          signal: init?.signal ?? request?.signal ?? undefined,
+        });
+        jar.addFrom(response.headers);
+        if (trace) console.info(`[r3panel-demo] proxy ${method} ${url.pathname} cookie=${cookie ? "yes" : "no"} -> ${response.status}`);
+        return response;
+      } catch (error) {
+        console.info(`[r3panel-demo] proxy ${method} ${url.pathname} FAILED: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
     })();
   };
 }
