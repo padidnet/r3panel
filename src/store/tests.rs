@@ -35,7 +35,7 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 fn schema_is_applied_once() {
     let mut store = open("schema");
     assert_eq!(store.schema_version().unwrap(), 23);
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -72,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -650,7 +650,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -691,7 +691,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -781,7 +781,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -862,7 +862,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -927,7 +927,7 @@ fn v17_database_migrates_to_current_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -1093,7 +1093,7 @@ fn v18_database_migrates_to_v19_with_email() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 22);
+    assert_eq!(store.migrate().unwrap(), 23);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.email, "");
     store.set_email("shop", "shop@example.com", 2).unwrap();

@@ -3640,6 +3640,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                         "spa_fallback" => json!(true),
                         "app_id" => json!(app_fixture.id),
                         "target_port" => json!(3001),
+                        "tls_mode" => json!("off"),
                         other => panic!("no optional probe value for createUserDomain.{other}"),
                     }
                 }
@@ -3652,6 +3653,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "spa_fallback" => json!(true),
                     "app_id" => json!(app_fixture.id),
                     "target_port" => json!(3002),
+                    "tls_mode" => json!("off"),
                     other => panic!("no optional probe value for updateUserDomain.{other}"),
                 },
                 ("addPackage", _) => {

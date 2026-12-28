@@ -1595,6 +1595,14 @@ fn domain_options_from_form(form: &FormState) -> Result<crate::control::DomainOp
         }
     }
     let spa_fallback = optional_bool(v("spa_fallback"), "spa_fallback")?;
+    let tls_mode = optional_string(v("tls_mode"));
+    if let Some(mode) = &tls_mode {
+        if !matches!(mode.as_str(), "off" | "on" | "redirect") {
+            return Err(format!(
+                "`tls_mode` must be off, on or redirect, got `{mode}`"
+            ));
+        }
+    }
     Ok(crate::control::DomainOptions {
         target_kind,
         web_path: optional_string(v("web_path")),
@@ -1604,7 +1612,7 @@ fn domain_options_from_form(form: &FormState) -> Result<crate::control::DomainOp
         spa_fallback,
         app_id: optional_i64(v("app_id"), "app_id")?,
         target_port: optional_u16(v("target_port"), "target_port")?,
-        tls_mode: optional_string(v("tls_mode")),
+        tls_mode,
     })
 }
 
