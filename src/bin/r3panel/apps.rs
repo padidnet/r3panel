@@ -295,7 +295,7 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             let user = store
                 .user(user_id)?
                 .ok_or_else(|| format!("user {user_id} does not exist"))?;
-            let (path, lines) = control::app_log_lines(&config, &user, &app, limit)?;
+            let (path, lines) = control::app_log_lines(&store, &config, &user, &app, limit)?;
             if json {
                 print_json(present::app_logs(&path, &lines));
             } else {

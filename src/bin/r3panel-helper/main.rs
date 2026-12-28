@@ -13,7 +13,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -2584,6 +2584,21 @@ fn write_app_env_file(
     Ok(env_path)
 }
 
+fn read_log_tail(path: &Path, max_chars: usize) -> String {
+    const MAX_READ_BYTES: u64 = 64 * 1024;
+    let Ok(mut file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if len > MAX_READ_BYTES {
+        let _ = file.seek(std::io::SeekFrom::Start(len - MAX_READ_BYTES));
+    }
+    let mut bytes = Vec::new();
+    let _ = file.take(MAX_READ_BYTES).read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
+    apps::tail_chars(&text, max_chars)
+}
+
 fn sample_app_status(
     config: &config::Config,
     runner: &mut Runner,
@@ -2611,6 +2626,7 @@ fn sample_app_status(
             memory_bytes: 0,
             tasks: 0,
             last_error: String::new(),
+            log_tail: String::new(),
             updated_at: now,
         }
     } else if unit_path.exists() {
@@ -2641,6 +2657,7 @@ fn sample_app_status(
                 memory_bytes: parsed.memory_bytes,
                 tasks: parsed.tasks,
                 last_error: String::new(),
+                log_tail: String::new(),
                 updated_at: now,
             }
         } else {
@@ -2650,6 +2667,7 @@ fn sample_app_status(
                 sub_state: String::new(),
                 result: String::new(),
                 last_error: "systemctl show failed".to_string(),
+                log_tail: String::new(),
                 updated_at: now,
                 ..store::AppStatus::default()
             }
@@ -2677,6 +2695,8 @@ fn sample_app_status(
             512,
         );
     }
+    let log_path = names::app_log(&config.user_root, &user.username, &app.name);
+    status.log_tail = read_log_tail(&log_path, apps::APP_LOG_TAIL_CHARS);
     Ok(status)
 }
 

@@ -21,6 +21,8 @@ pub const APP_RESTART_SECONDS: u32 = 3;
 pub const DEPLOY_TIMEOUT_SECONDS: u32 = 900;
 /// Maximum stored deployment output characters.
 pub const DEPLOY_OUTPUT_LIMIT: usize = 8000;
+/// Maximum stored app log tail characters for panel diagnostics/log reads.
+pub const APP_LOG_TAIL_CHARS: usize = 12000;
 
 /// App validation error.
 #[derive(Debug, Clone, PartialEq, Eq)]

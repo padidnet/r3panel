@@ -1362,9 +1362,10 @@ configured CLI basename, for example `php8.2`); the helper/validator resolves
 account, and emits that absolute CLI path in `ExecStart` — other runtimes keep
 direct executable resolution. Environment JSON is stored and written as a
 root-owned `0600` environment file in the run directory; app logs append to
-`<home>/logs/apps/<app>.log` and are tail-read by the panel through
-path-specific `setfacl` grants for the unprivileged `r3panel` service user
-(home/`logs` remain `0700`, log files `0600`). An optional port (1024–65535)
+`<home>/logs/apps/<app>.log` and the helper captures a bounded tail (12000
+characters) into `app_status.log_tail` during reconcile for the home-isolated
+`r3panel` service user (home/`logs` remain `0700`, log files `0600`; local
+CLI reads without a snapshot fall back to the log file). An optional port (1024–65535)
 allows a domain or route to reverse-proxy to the app through its veth address;
 with no port the app is a worker/bot. `autostart` controls whether enabling the
 user starts the app; `enabled`/start/stop/restart actions converge the unit.
@@ -1393,10 +1394,10 @@ next reconcile.
 /v1/users/{user_id}/apps/{app_id}/diagnostics`, `r3panel app diagnostics <user>
 <app>`, and the WebUI Diagnostics modal report health (`active`/`running`),
 PID, restart count, systemd result/exit, memory/tasks, the generated restart
-policy (`always`) and backoff (`3s`), failure summary, last log tail and the
-latest Composer deployment output. The app log endpoint remains available for
-longer tails. Diagnostics are snapshots updated on reconcile, not a live
-stream.
+policy (`always`) and backoff (`3s`), failure summary, the bounded helper-captured log tail and the
+latest Composer deployment output. The app log endpoint returns the same
+snapshot (up to the requested line limit). Diagnostics are snapshots updated on
+reconcile, not a live stream.
 
 The per-user network namespace is named `r3panel-<username>`, with veth pair
 `r3h<uid>`/`r3n<uid>` and a deterministic `/30` in `10.200.0.0/16` derived from

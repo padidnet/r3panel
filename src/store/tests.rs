@@ -1167,6 +1167,7 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
         memory_bytes: 1024,
         tasks: 3,
         last_error: String::new(),
+        log_tail: "worker tick\n".to_string(),
         updated_at: 4,
     };
     store.upsert_app_status(&status).unwrap();

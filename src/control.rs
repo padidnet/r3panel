@@ -2356,7 +2356,7 @@ pub fn app_diagnostics(
             ..store::AppStatus::default()
         });
     let healthy = status.state == "active" && status.sub_state == "running";
-    let (log_path, log_lines) = app_log_lines(config, user, app, 40)?;
+    let (log_path, log_lines) = app_log_lines(store, config, user, app, 40)?;
     let latest_deployment = store.latest_app_deployment(app.id)?;
     Ok(AppDiagnosticsView {
         app: app.clone(),
@@ -2371,7 +2371,12 @@ pub fn app_diagnostics(
 }
 
 /// Read the last `limit` lines (1-1000) of an app log as text.
+///
+/// Prefer the bounded helper snapshot stored in `app_status.log_tail` so the
+/// home-isolated panel service can serve logs; local root/CLI use without a
+/// helper snapshot falls back to reading the log file directly.
 pub fn app_log_lines(
+    store: &store::Store,
     config: &config::Config,
     user: &store::User,
     app: &store::App,
@@ -2379,10 +2384,13 @@ pub fn app_log_lines(
 ) -> Result<(String, Vec<String>), ControlError> {
     let path = names::app_log(&config.user_root, &user.username, &app.name);
     let path_text = path.display().to_string();
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => String::new(),
+    let content = match store.app_status(app.id)? {
+        Some(status) if !status.log_tail.is_empty() => status.log_tail,
+        _ => match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => String::new(),
+        },
     };
     let max = limit.clamp(1, 1000) as usize;
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();

@@ -287,8 +287,8 @@ impl App {
             .map_err(super::map_store)?
             .filter(|app| app.user_id == user.id)
             .ok_or_else(ApiError::not_found)?;
-        let (path, lines) =
-            control::app_log_lines(&self.config, &user, &app, 200).map_err(map_control)?;
+        let (path, lines) = control::app_log_lines(&self.store, &self.config, &user, &app, 200)
+            .map_err(map_control)?;
         Ok(super::Response::json(200, present::app_logs(&path, &lines)))
     }
 

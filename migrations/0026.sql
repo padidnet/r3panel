@@ -47,6 +47,7 @@ CREATE TABLE app_status (
     memory_bytes  INTEGER NOT NULL DEFAULT 0 CHECK (memory_bytes >= 0),
     tasks         INTEGER NOT NULL DEFAULT 0 CHECK (tasks >= 0),
     last_error    TEXT NOT NULL DEFAULT '' CHECK (length(last_error) <= 512),
+    log_tail      TEXT NOT NULL DEFAULT '' CHECK (length(log_tail) <= 16384),
     updated_at    INTEGER NOT NULL
 ) STRICT;
 

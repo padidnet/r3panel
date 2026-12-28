@@ -213,6 +213,8 @@ pub struct AppStatus {
     pub tasks: u64,
     /// Bounded failure summary when unhealthy.
     pub last_error: String,
+    /// Bounded tail of the app log captured by the helper.
+    pub log_tail: String,
     /// When the helper recorded this sample.
     pub updated_at: i64,
 }
@@ -3424,8 +3426,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO app_status
                  (app_id, state, sub_state, pid, restarts, result, exit_code,
-                  memory_bytes, tasks, last_error, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                  memory_bytes, tasks, last_error, log_tail, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(app_id) DO UPDATE SET
                  state = excluded.state,
                  sub_state = excluded.sub_state,
@@ -3436,6 +3438,7 @@ impl Store {
                  memory_bytes = excluded.memory_bytes,
                  tasks = excluded.tasks,
                  last_error = excluded.last_error,
+                 log_tail = excluded.log_tail,
                  updated_at = excluded.updated_at",
             params![
                 status.app_id,
@@ -3448,6 +3451,7 @@ impl Store {
                 status.memory_bytes as i64,
                 status.tasks as i64,
                 status.last_error,
+                status.log_tail,
                 status.updated_at,
             ],
         )?;
@@ -3460,7 +3464,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT app_id, state, sub_state, pid, restarts, result, exit_code,
-                        memory_bytes, tasks, last_error, updated_at
+                        memory_bytes, tasks, last_error, log_tail, updated_at
                    FROM app_status WHERE app_id = ?1",
                 params![app_id],
                 row_to_app_status,
@@ -3751,7 +3755,8 @@ fn row_to_app_status(row: &Row<'_>) -> rusqlite::Result<AppStatus> {
         memory_bytes: row.get::<_, i64>(7)? as u64,
         tasks: row.get::<_, i64>(8)? as u64,
         last_error: row.get(9)?,
-        updated_at: row.get(10)?,
+        log_tail: row.get(10)?,
+        updated_at: row.get(11)?,
     })
 }
 
