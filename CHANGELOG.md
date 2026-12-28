@@ -64,6 +64,17 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   `/r3panel/user/<name>/account` instead of `/user/<name>/account`) while
   keeping `/` behavior unchanged.
 
+## v0.16.0 — 2026-12-28
+
+### Fixed
+
+- Root dashboard update status now refreshes immediately when the browser tab
+  regains focus or visibility, and polling continues across the brief panel
+  restart during an update, so the open tab cannot stay stuck on an earlier
+  progress stage while a new tab shows the completed job.
+- Update files/cards show persisted terminal logs alongside the explicit
+  percentage progress bar.
+
 ## v0.15.0 — 2026-12-28
 
 ### Changed

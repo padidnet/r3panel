@@ -1,5 +1,5 @@
 import { A } from "@solidjs/router";
-import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Badge, Card, ErrorBanner, KeyValue, KeyValueGrid, Loading, PageHeader, StatCard } from "../components/ui/Feedback";
 import { Button } from "../components/ui/Button";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
@@ -123,10 +123,10 @@ export function DashboardPage() {
   async function refreshUpdate(): Promise<void> {
     try {
       await updateActions.refetch();
+      syncPolling();
     } catch {
-      return;
+      // The panel briefly restarts during an update; keep polling.
     }
-    syncPolling();
   }
 
   createEffect(() => {
@@ -139,6 +139,23 @@ export function DashboardPage() {
       void refreshUpdate();
     }, 1000);
     onCleanup(() => window.clearInterval(timer));
+  });
+
+  onMount(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refreshUpdate();
+    };
+    const refreshOnFocus = () => {
+      void refreshUpdate();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshOnFocus);
+    window.addEventListener("pageshow", refreshOnFocus);
+    onCleanup(() => {
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshOnFocus);
+      window.removeEventListener("pageshow", refreshOnFocus);
+    });
   });
 
   createEffect(() => {
