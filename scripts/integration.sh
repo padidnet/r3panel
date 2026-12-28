@@ -1087,7 +1087,7 @@ runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "SELECT 1" >/
 MYSQL_PWD="$DB_PASSWORD_2" "$MYSQL_BIN" --protocol=socket -u r3panel_db_store_shopdb \
     store_shopdb -e "SELECT 1" >/dev/null
 test -f /run/r3panel/store/ready
-test -d /run/netns/r3panel-store
+test -e /run/netns/r3panel-store
 systemctl is-active --quiet r3panel-app-store-worker.service
 grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel
 
