@@ -1,6 +1,6 @@
 import { Show, createResource } from "solid-js";
 import { Button } from "../components/ui/Button";
-import { Card, ErrorBanner, KeyValue, KeyValueGrid, PageHeader, StatCard } from "../components/ui/Feedback";
+import { Badge, Card, ErrorBanner, KeyValue, KeyValueGrid, PageHeader, StatCard } from "../components/ui/Feedback";
 import { api, apiErrorMessage } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
 import { isRoot } from "../lib/session";
@@ -68,6 +68,36 @@ export function MetricsPage() {
                   <KeyValue label="Last finished">{formatDate(data().helper.last_finished_at)}</KeyValue>
                   <KeyValue label="Last success">{formatDate(data().helper.last_success_at)}</KeyValue>
                   <KeyValue label="Last error">{data().helper.last_error || "—"}</KeyValue>
+                </KeyValueGrid>
+              </Card>
+            </div>
+            <div class="grid-2">
+              <Card title="Capacity & usage" subtitle="Latest helper usage snapshots and job activity.">
+                <KeyValueGrid>
+                  <KeyValue label="Usage snapshots">
+                    {data().capacity.usage_snapshots} stored · {data().capacity.database_restricted_users} DB restricted
+                  </KeyValue>
+                  <KeyValue label="Tracked disk">{formatBytes(data().capacity.disk_bytes)}</KeyValue>
+                  <KeyValue label="Tracked databases">{formatBytes(data().capacity.database_bytes)}</KeyValue>
+                  <KeyValue label="Apps">{data().capacity.apps_enabled} enabled / {data().capacity.apps_total} total</KeyValue>
+                  <KeyValue label="Active jobs">
+                    {data().capacity.app_deployments_active} deploys · {data().capacity.account_backups_active} account backups
+                  </KeyValue>
+                </KeyValueGrid>
+              </Card>
+              <Card title="API traffic" subtitle="In-process counters since r3panel.service started.">
+                <KeyValueGrid>
+                  <KeyValue label="Requests">{data().api.requests_total}</KeyValue>
+                  <KeyValue label="Failures (4xx/5xx)">{data().api.failures_total}</KeyValue>
+                  <KeyValue label="Route series">{data().api.series}</KeyValue>
+                  <KeyValue label="Users by state">
+                    <span class="inline-badges">
+                      <Badge tone="good">running {data().users.by_state.running ?? 0}</Badge>
+                      <Badge tone="warn">stopped {data().users.by_state.stopped ?? 0}</Badge>
+                      <Badge tone="danger">suspended {data().users.by_state.suspended ?? 0}</Badge>
+                      <Badge tone="neutral">error {data().users.by_state.error ?? 0}</Badge>
+                    </span>
+                  </KeyValue>
                 </KeyValueGrid>
               </Card>
             </div>

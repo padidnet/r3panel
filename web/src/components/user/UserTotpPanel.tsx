@@ -1,6 +1,7 @@
 import { For, Show, createResource, createSignal } from "solid-js";
 import { Button } from "../ui/Button";
 import { Badge, Card, ErrorBanner } from "../ui/Feedback";
+import { CopyField } from "../ui/CopyField";
 import { Field, TextInput } from "../ui/Inputs";
 import { Modal } from "../ui/Modal";
 import { toast } from "../ui/Toast";
@@ -111,10 +112,8 @@ export function UserTotpPanel() {
               <p class="hint">
                 Add this secret to your authenticator app, then enter the current 6-digit code to confirm.
               </p>
-              <div class="key-value-grid">
-                <div class="key-value"><dt>Secret</dt><dd><code class="mono">{pending().secret}</code></dd></div>
-                <div class="key-value"><dt>URI</dt><dd><code class="mono">{pending().otpauth_uri}</code></dd></div>
-              </div>
+              <CopyField label="Secret" value={pending().secret} />
+              <CopyField label="Authenticator URI" value={pending().otpauth_uri} />
               <Field label="6-digit code" required>
                 <TextInput
                   value={code()}
@@ -146,9 +145,10 @@ export function UserTotpPanel() {
       >
         <div class="stack">
           <ErrorBanner message="Store these one-time recovery codes somewhere safe. They are shown only once." />
-          <div class="stack">
+          <CopyField label="All recovery codes" value={(recoveryCodes() ?? []).join("  ")} />
+          <div class="chip-list">
             <For each={recoveryCodes() ?? []}>
-              {(value) => <code class="mono">{value}</code>}
+              {(value) => <code class="chip mono">{value}</code>}
             </For>
           </div>
           <div class="modal-actions">

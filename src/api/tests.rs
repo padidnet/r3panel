@@ -4259,6 +4259,17 @@ fn suspension_blocks_access_and_notifications_are_scoped_and_markable() {
     assert_eq!(suspended_value["state"], json!("suspended"));
     assert_eq!(suspended_value["suspended_reason"], json!("abuse report"));
     assert!(suspended_value["suspended_at"].as_i64().unwrap() > 0);
+    for action in ["start", "stop"] {
+        let bypass = app.handle(authed(
+            "POST",
+            &format!("/v1/users/{}/actions", alice.id),
+            &root_cookie,
+            &root_csrf,
+            Some(&json!({ "action": action }).to_string()),
+        ));
+        assert_eq!(bypass.status, 403, "{}", bypass.body);
+        assert_eq!(value(&bypass)["code"], json!("forbidden"));
+    }
 
     // Existing sessions and fresh logins fail closed while suspended.
     let me = app.handle(authed("GET", "/v1/auth/me", &alice_cookie, "", None));

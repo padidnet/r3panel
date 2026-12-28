@@ -944,8 +944,11 @@ pub fn user_action(
 ) -> Result<store::User, ControlError> {
     hosting::validate_id(id)?;
     reject_active_rename(store, id)?;
-    if store.user(id)?.is_none() {
-        return Err(ControlError::MissingUser(id));
+    let existing = store.user(id)?.ok_or(ControlError::MissingUser(id))?;
+    if existing.state == "suspended" && action != UserAction::Delete {
+        return Err(ControlError::Feature(
+            "resume the suspended account before starting or stopping it".to_string(),
+        ));
     }
     if action == UserAction::Delete {
         store.remove_domains_for(id)?;

@@ -1,4 +1,4 @@
-import { For, Show, createResource, createSignal } from "solid-js";
+import { For, Show, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { Modal } from "./ui/Modal";
 import { Badge, ErrorBanner } from "./ui/Feedback";
 import { Button } from "./ui/Button";
@@ -12,6 +12,18 @@ export function NotificationBell() {
   const [items, itemsActions] = createResource(() => api.get<AppNotification[]>("/v1/auth/notifications"));
   const [open, setOpen] = createSignal(false);
   const unread = () => (items() ?? []).filter((item) => item.read_at === null).length;
+
+  onMount(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void itemsActions.refetch();
+    };
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    onCleanup(() => {
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    });
+  });
 
   async function markRead(id?: number): Promise<void> {
     try {
@@ -40,12 +52,20 @@ export function NotificationBell() {
       </button>
       <Modal
         open={open()}
-        title="Notifications"
+        title={unread() > 0 ? `Notifications (${unread()} unread)` : "Notifications"}
         size="lg"
         onClose={() => setOpen(false)}
       >
         <div class="stack">
           <div class="modal-actions">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => void itemsActions.refetch()}
+            >
+              Refresh
+            </Button>
             <Button
               type="button"
               size="sm"

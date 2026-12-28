@@ -66,6 +66,8 @@ export function UserAccountPanel(props: {
   onDeleted?: () => void;
 }) {
   const admin = () => props.admin === true;
+  const suspended = () => props.user.state === "suspended";
+  const lifecycleVisible = () => !["suspended", "deleting", "deleted"].includes(props.user.state);
   const [renameJob, renameActions] = createResource(
     () => (admin() ? props.user.id : null),
     async (id) => {
@@ -176,22 +178,24 @@ export function UserAccountPanel(props: {
         subtitle="Panel identity, OS account and lifecycle state."
         actions={
           <div class="row-actions">
-            <Button type="button" size="sm" variant="secondary" onClick={() => void lifecycle("start")}>
-              Start
-            </Button>
-            <Button type="button" size="sm" variant="secondary" onClick={() => void lifecycle("stop")}>
-              Stop
-            </Button>
+            <Show when={lifecycleVisible()}>
+              <Button type="button" size="sm" variant="secondary" onClick={() => void lifecycle("start")}>
+                Start
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={() => void lifecycle("stop")}>
+                Stop
+              </Button>
+            </Show>
             <Show when={admin()}>
               <Show
-                when={props.user.state === "suspended"}
+                when={suspended()}
                 fallback={
                   <Button type="button" size="sm" variant="secondary" onClick={() => setShowSuspend(true)}>
                     Suspend
                   </Button>
                 }
               >
-                <Button type="button" size="sm" variant="secondary" onClick={() => void resumeUser()}>
+                <Button type="button" size="sm" variant="primary" onClick={() => void resumeUser()}>
                   Resume
                 </Button>
               </Show>
@@ -202,6 +206,14 @@ export function UserAccountPanel(props: {
           </div>
         }
       >
+        <Show when={suspended()}>
+          <div class="notice">
+            <strong>Suspended {props.user.suspended_at ? `since ${formatDate(props.user.suspended_at)}` : ""}</strong>
+            <span>
+              {props.user.suspended_reason || "No reason provided."} Resume the account to return it to the stopped state, then start it to restore service.
+            </span>
+          </div>
+        </Show>
         <KeyValueGrid>
           <KeyValue label="ID"><code class="mono">{props.user.id}</code></KeyValue>
           <KeyValue label="Username"><code class="mono">{props.user.username}</code></KeyValue>

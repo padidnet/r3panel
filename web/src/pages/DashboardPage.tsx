@@ -212,7 +212,7 @@ export function DashboardPage() {
         {(data) => (
           <>
             <div class="stat-grid">
-              <StatCard label="Hosting users" value={data().users_total} hint={`${data().users_running} running · ${data().users_stopped} stopped`} />
+              <StatCard label="Hosting users" value={data().users_total} hint={`${data().users_running} running · ${data().users_stopped} stopped · ${data().users_suspended} suspended`} />
               <StatCard label="Domains" value={data().domains_total} hint={`${data().domains_verified} verified · ${data().domains_pending} pending`} />
               <StatCard label="Databases" value={data().databases_active} hint={`${data().databases_deleting} deleting`} />
               <StatCard label="Queue pending" value={data().queue_pending.length} hint={`${data().active_rename_jobs} active rename jobs`} tone={data().queue_pending.length > 0 ? "warn" : "good"} />
@@ -223,7 +223,7 @@ export function DashboardPage() {
             <div class="grid-2">
               <Card title="Panel state" subtitle="Users, resources and runtime paths.">
                 <KeyValueGrid>
-                  <KeyValue label="Users">total {data().users_total}, running {data().users_running}, stopped {data().users_stopped}, error {data().users_error}</KeyValue>
+                  <KeyValue label="Users">total {data().users_total}, running {data().users_running}, stopped {data().users_stopped}, suspended {data().users_suspended}, error {data().users_error}</KeyValue>
                   <KeyValue label="Flags">disabled {data().users_disabled}, root {data().users_root}</KeyValue>
                   <KeyValue label="Packages">{data().packages}</KeyValue>
                   <KeyValue label="Domains">total {data().domains_total}, verified {data().domains_verified}, pending {data().domains_pending}, failing {data().domains_failing}</KeyValue>
