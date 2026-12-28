@@ -818,3 +818,39 @@ each item is a concrete change, not a framework.
   `systemd-modules-load.service` fails harmlessly; browser build still needs
   COI/SMP check, snapshot/rootfs size measurement and UI API proxy wiring.
 
+
+## Done — unkernel browser demo on GitHub Pages
+
+- [x] Added manual `unkernel-demo.yml` workflow that builds the custom Debian 13
+  aarch64 demo root filesystem in Actions (Boot 1 Debian package stack +
+  systemd PID1 setup, Boot 2 offline r3panel install, `quota_backend=none`,
+  `domain_verify_interval=0`, seeded package `starter` and accounts `siteadmin`
+  + `demo`, HTTP 8080→8443 nginx bridge), exports the root tar, builds
+  `r3panel-demo.erofs` with `mkfs.erofs -zlz4hc -L kwroot`, and verifies the
+  image in the Node unkernel SDK.
+- [x] Added browser demo frontend (`web/demo.html`, `web/demo-src/`,
+  `vite.demo.config.ts`, `tsconfig.demo.json`) with loader stages, unkernel
+  boot (inline single CPU, 2048 MiB with 1536/1024 fallbacks, offline net, no
+  persistent data disk), raw vsock HTTP/1.1 proxy + cookie jar, auto-login as
+  `siteadmin`, and guarded Files/Adminer/Prometheus/add-account links.
+- [x] Made WebUI Router, branding favicons, RoleLayout suffix and add-account
+  link base-path aware for `/r3panel/`; `prepare-site.mjs` writes hashed
+  `demo.json`/image/kernel assets plus `index.html`/`404.html` SPA fallback and
+  `.nojekyll`.
+- [x] Enabled GitHub Pages (`build_type=workflow`) and deployed the demo at
+  <https://padidnet.github.io/r3panel/>. Full fresh-image pipeline run
+  `52249416445` passed end-to-end: image build + Node verify 6m54s, Pages
+  deploy + static/live Playwright smoke 2m42s; live image
+  `r3panel-demo-5827212b238ccd58.erofs` (198,041,600 bytes, sha256
+  `5827212b238ccd58221e8004c1ff393baa1e4aa01485cc0a4e1c1e8681d6cdb9`), live
+  app loaded ~18.5s cold, panel healthy in 7.8s, login cookie captured, PHP
+  toggle PATCH succeeded, deep-link reload worked.
+- [x] Workflow inputs `image_run_id` (reuse image artifact, ~2–3m deploy) and
+  `deploy=false` (skip Pages publication) verified; static and live Playwright
+  smoke artifacts uploaded.
+- [x] Notes/limits: requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+,
+  Safari 27+ desktop); single CPU inline, all mutations reset on reload; no
+  guest network. GitHub Pages returns HTTP 404 with `404.html` for SPA deep
+  links (benign console error, handled by smoke). Follow-ups: worker/COI/SMP or
+  snapshot boot to cut load time, richer image download progress, optional
+  Files/Adminer proxying.

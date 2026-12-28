@@ -5,6 +5,29 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 
 ## Unreleased
 
+### Added
+
+- Public in-browser demo at <https://padidnet.github.io/r3panel/> running the
+  real Debian 13 aarch64 stack (systemd, nginx, PHP 8.4-FPM, MariaDB,
+  r3panel/helper) locally in an unkernel VM, with a content-hashed erofs image
+  streamed lazily over HTTP Range requests and resetting on reload.
+- Manual GitHub Actions workflow `unkernel-demo.yml` that builds and verifies
+  the demo image (Debian packages, offline r3panel install, seeded `starter`
+  package and `siteadmin`/`demo` accounts), builds the base-aware WebUI demo,
+  runs Playwright smoke tests against both the static build and live GitHub
+  Pages, deploys Pages, and supports reusing an existing image artifact via
+  `image_run_id` or skipping deployment via `deploy`.
+- Demo source in `web/demo.html`, `web/demo-src/`, `vite.demo.config.ts` and
+  `scripts/unkernel-demo/` (image build, Node SDK verify, Pages assembly,
+  browser smoke), with a raw vsock HTTP/1.1 proxy and cookie jar for the
+  browser API.
+
+### Changed
+
+- WebUI routing, favicons, role suffix handling and the add-account link are
+  base-path aware via `import.meta.env.BASE_URL`, so the panel runs under
+  `/r3panel/` on GitHub Pages while keeping `/` behavior unchanged.
+
 ## v0.11.0 — 2026-12-28
 
 ### Added
