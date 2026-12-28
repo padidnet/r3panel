@@ -1358,13 +1358,15 @@ fn api_cli_tui_golden_state_and_presenter_parity() {
         &cli_fixture,
         &[],
     );
+    // API request counters are in-process only (CLI has no served requests), so
+    // compare the shared operational/capacity metrics here.
     assert_read_parity(
         get(&mut api.app, &api.cookie, "/v1/metrics"),
         cli_json(&cli_fixture, &["metrics", "--json"], None),
         "metrics",
         &api.fixture,
         &cli_fixture,
-        &[],
+        &["api"],
     );
     let _ = &api.cron_json;
 }
