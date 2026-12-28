@@ -64,6 +64,14 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   `/r3panel/user/<name>/account` instead of `/user/<name>/account`) while
   keeping `/` behavior unchanged.
 
+## v0.14.1 — 2026-12-28
+
+### Fixed
+
+- Normalize completed update jobs recorded before schema v22 (`percent: 0`)
+  to 100% in API/CLI/WebUI presentation and backfill them during fresh v22
+  migrations, so the root dashboard never shows a completed update at 0%.
+
 ## v0.14.0 — 2026-12-28
 
 ### Changed

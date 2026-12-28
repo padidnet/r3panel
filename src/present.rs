@@ -336,12 +336,17 @@ pub fn rename_job(job: &store::RenameJob) -> Value {
 
 /// One control-plane update job.
 pub fn update_job(job: &store::UpdateJob) -> Value {
+    let percent = if job.status == "completed" && job.percent == 0 {
+        100
+    } else {
+        job.percent
+    };
     json!({
         "id": job.id,
         "target_version": job.target_version,
         "status": job.status,
         "stage": job.stage,
-        "percent": job.percent,
+        "percent": percent,
         "backup_dir": job.backup_dir,
         "error": job.error,
         "requested_at": job.requested_at,

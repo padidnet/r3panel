@@ -44,8 +44,9 @@ function updateStage(job: UpdateJob): { label: string; percent: number } {
 }
 
 function updatePercent(job: UpdateJob): number {
+  if (job.status === "completed") return 100;
   const recorded = Number.isFinite(job.percent) ? Math.min(100, Math.max(0, job.percent)) : 0;
-  if (recorded > 0 || job.status === "pending" || job.status === "completed") return recorded;
+  if (recorded > 0 || job.status === "pending") return recorded;
   return updateStage(job).percent;
 }
 
