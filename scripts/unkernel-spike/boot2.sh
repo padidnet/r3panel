@@ -25,7 +25,16 @@ done
 ip -4 addr show eth0 || true
 cat /etc/resolv.conf || true
 /usr/lib/kw/net wait || true
-getent hosts api.github.com || true
+echo "-- github resolution/connectivity --"
+for host in api.github.com github.com raw.githubusercontent.com; do
+    printf '%s -> ' "$host"
+    getent ahostsv4 "$host" | head -1 || true
+done
+for i in $(seq 1 15); do
+    if curl -sS --max-time 10 -o /dev/null https://api.github.com/ 2>/dev/null; then break; fi
+    echo "waiting for GitHub API connectivity ($i)"
+    sleep 2
+done
 
 # Ensure services are up if their enablement did not take.
 systemctl start kw-layer kw-net kwtty || true

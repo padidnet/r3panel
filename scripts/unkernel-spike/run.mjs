@@ -1,6 +1,7 @@
 // Minimal unkernel spike: boot Debian 13 aarch64, install systemd + the
 // r3panel stack, seed one package/user, run the real helper, and collect logs.
 // Runs in GitHub Actions only.
+import { promises as dnsPromises } from "node:dns";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -61,6 +62,22 @@ async function run(vm, label, file, args = [], opts = {}) {
   return result;
 }
 
+function netBackend() {
+  const direct = directBackend();
+  return {
+    ...direct,
+    async lookup(name) {
+      // Prefer the host resolver's real A records; directBackend() uses
+      // dns.lookup(), which can be influenced by runner hosts entries.
+      try {
+        const records = await dnsPromises.resolve4(name);
+        if (records.length > 0) return records;
+      } catch {}
+      return direct.lookup(name);
+    },
+  };
+}
+
 async function boot(label, { cmdline } = {}) {
   hostLog(`booting ${label}`);
   const vm = await createKernel({
@@ -68,7 +85,7 @@ async function boot(label, { cmdline } = {}) {
     distro,
     cpus: 2,
     memoryMiB: 4096,
-    net: directBackend(),
+    net: netBackend(),
     disks: [{ kind: "file", path: dataDisk }],
     mounts: {
       "/mnt/assets": { fs: nodeFs(assetsDir), readOnly: true },
