@@ -64,6 +64,14 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   `/r3panel/user/<name>/account` instead of `/user/<name>/account`) while
   keeping `/` behavior unchanged.
 
+## v0.14.0 — 2026-12-28
+
+### Changed
+
+- Bumped the r3panel release version to 0.14.0 so installations running
+  v0.13.0 can exercise the dashboard latest-version check and full
+  percentage/terminal-log update flow from the root dashboard.
+
 ## v0.13.0 — 2026-12-28
 
 ### Added
