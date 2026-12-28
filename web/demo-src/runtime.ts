@@ -16,17 +16,19 @@ export interface DemoManifest {
 class CookieJar {
   private readonly values = new Map<string, string>();
 
+  addRaw(raw: string): void {
+    const pair = raw.split(";", 1)[0] ?? "";
+    const equals = pair.indexOf("=");
+    if (equals <= 0) return;
+    const name = pair.slice(0, equals).trim();
+    const value = pair.slice(equals + 1).trim();
+    if (!name) return;
+    if (!value || /(?:^|;)\s*max-age=0(?:\s*;|$)/i.test(raw)) this.values.delete(name);
+    else this.values.set(name, value);
+  }
+
   addFrom(headers: Headers): void {
-    for (const raw of readSetCookies(headers)) {
-      const pair = raw.split(";", 1)[0] ?? "";
-      const equals = pair.indexOf("=");
-      if (equals <= 0) continue;
-      const name = pair.slice(0, equals).trim();
-      const value = pair.slice(equals + 1).trim();
-      if (!name) continue;
-      if (!value || /(?:^|;)\s*max-age=0(?:\s*;|$)/i.test(raw)) this.values.delete(name);
-      else this.values.set(name, value);
-    }
+    for (const raw of readSetCookies(headers)) this.addRaw(raw);
   }
 
   header(): string {
@@ -201,22 +203,121 @@ async function waitForPanel(vm: KernelHandle, ui: LoaderUi, timeoutMs: number): 
   );
 }
 
-async function login(vm: KernelHandle, jar: CookieJar, username: string, password: string): Promise<void> {
-  const response = await vm.fetch("http://panel.test:8080/v1/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ username, password }),
-  });
-  const setCookies = readSetCookies(response.headers);
-  jar.addFrom(response.headers);
-  console.info(
-    `[r3panel-demo] login status=${response.status} setCookies=${setCookies.length} jar=${jar.header() ? "set" : "empty"} headers=${[...response.headers.keys()].join(",")}`,
+interface RawHttpResponse {
+  status: number;
+  statusText: string;
+  headers: Array<[string, string]>;
+  body: Uint8Array;
+}
+
+function decodeChunked(text: string): string {
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const lineEnd = text.indexOf("\r\n", index);
+    if (lineEnd < 0) break;
+    const size = Number.parseInt(text.slice(index, lineEnd).split(";", 1)[0] ?? "", 16);
+    if (!Number.isFinite(size) || size <= 0) break;
+    const start = lineEnd + 2;
+    out += text.slice(start, start + size);
+    index = start + size + 2;
+  }
+  return out;
+}
+
+/**
+ * Raw HTTP/1.1 request over vm.connect(8080). fetchOver() in the pinned
+ * unkernel build drops Set-Cookie from Response headers in browsers, so
+ * login uses a raw vsock stream and parses Set-Cookie itself.
+ */
+async function rawGuestRequest(
+  vm: KernelHandle,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body: Uint8Array | null,
+): Promise<RawHttpResponse> {
+  const encoder = new TextEncoder();
+  const lines = [`${method} ${path} HTTP/1.1`, "Host: panel.test"];
+  for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
+  if (body) lines.push(`Content-Length: ${body.length}`);
+  lines.push("Connection: close", "", "");
+  const head = encoder.encode(lines.join("\r\n"));
+  const conn = await vm.connect(8080);
+  const writer = conn.writable.getWriter();
+  const payload = new Uint8Array(head.length + (body?.length ?? 0));
+  payload.set(head);
+  if (body) payload.set(body, head.length);
+  await writer.write(payload);
+  const reader = conn.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      total += value.length;
+    }
+  }
+  await writer.close().catch(() => undefined);
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  let split = -1;
+  for (let i = 0; i + 3 < bytes.length; i += 1) {
+    if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) {
+      split = i;
+      break;
+    }
+  }
+  if (split < 0) throw new Error("raw guest HTTP response has no header terminator");
+  const headText = new TextDecoder().decode(bytes.subarray(0, split));
+  const headerLines = headText.split("\r\n");
+  const statusLine = headerLines.shift() ?? "";
+  const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})\s*(.*)$/.exec(statusLine);
+  const status = statusMatch ? Number(statusMatch[1]) : 0;
+  const statusText = statusMatch?.[2] ?? "";
+  const parsedHeaders: Array<[string, string]> = [];
+  for (const line of headerLines) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    parsedHeaders.push([line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim()]);
+  }
+  let bodyBytes = bytes.subarray(split + 4);
+  const transferEncoding = parsedHeaders.find(([name]) => name === "transfer-encoding")?.[1] ?? "";
+  if (transferEncoding.toLowerCase().includes("chunked")) {
+    const decoded = decodeChunked(new TextDecoder().decode(bodyBytes));
+    bodyBytes = new TextEncoder().encode(decoded);
+  }
+  return { status, statusText, headers: parsedHeaders, body: bodyBytes };
+}
+
+async function rawLogin(vm: KernelHandle, jar: CookieJar, username: string, password: string): Promise<RawHttpResponse> {
+  const response = await rawGuestRequest(
+    vm,
+    "POST",
+    "/v1/auth/login",
+    { "Content-Type": "application/json", Accept: "application/json" },
+    new TextEncoder().encode(JSON.stringify({ username, password })),
   );
-  if (!response.ok) {
-    const text = await response.text().catch(() => "");
+  const cookies = response.headers.filter(([name]) => name === "set-cookie").map(([, value]) => value);
+  for (const cookie of cookies) jar.addRaw(cookie);
+  console.info(
+    `[r3panel-demo] login status=${response.status} setCookies=${cookies.length} jar=${jar.header() ? "set" : "empty"}`,
+  );
+  return response;
+}
+
+async function login(vm: KernelHandle, jar: CookieJar, username: string, password: string): Promise<void> {
+  const response = await rawLogin(vm, jar, username, password);
+  if (response.status < 200 || response.status >= 300) {
+    const text = new TextDecoder().decode(response.body);
     throw new Error(`Demo auto-login failed (${response.status}): ${text.slice(0, 200)}`);
   }
-  await response.body?.cancel().catch(() => undefined);
 }
 
 function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
@@ -251,6 +352,29 @@ function installProxyFetch(vm: KernelHandle, jar: CookieJar): void {
       if (cookie) headers.set("Cookie", cookie);
       const trace = url.pathname === "/v1/auth/me" || url.pathname === "/v1/branding" || url.pathname.startsWith("/v1/packages");
       try {
+        if (method === "POST" && url.pathname === "/v1/auth/login") {
+          const rawBody =
+            typeof body === "string"
+              ? new TextEncoder().encode(body)
+              : body instanceof Uint8Array
+                ? body
+                : body instanceof ArrayBuffer
+                  ? new Uint8Array(body)
+                  : new TextEncoder().encode(String(body ?? ""));
+          const rawHeaders: Record<string, string> = {};
+          headers.forEach((value, key) => {
+            if (key.toLowerCase() !== "content-length" && key.toLowerCase() !== "cookie") rawHeaders[key] = value;
+          });
+          const raw = await rawGuestRequest(vm, method, `/v1/auth/login${url.search}`, rawHeaders, rawBody);
+          for (const [name, value] of raw.headers) if (name === "set-cookie") jar.addRaw(value);
+          const outHeaders = new Headers();
+          for (const [name, value] of raw.headers) {
+            if (name === "set-cookie" || name === "content-length" || name === "connection" || name === "transfer-encoding") continue;
+            outHeaders.append(name, value);
+          }
+          console.info(`[r3panel-demo] proxy login -> ${raw.status} jar=${jar.header() ? "set" : "empty"}`);
+          return new Response(raw.body, { status: raw.status, statusText: raw.statusText, headers: outHeaders });
+        }
         const response = await vm.fetch(`http://panel.test:8080${url.pathname}${url.search}`, {
           method,
           headers,
