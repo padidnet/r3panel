@@ -4,10 +4,22 @@ All notable changes to r3panel are recorded here. Releases are published from
 tags; numeric tags without `.rc.` suffixes are stable releases and tags with a
 pre-release suffix are published as GitHub pre-releases.
 
-## Unreleased
+## v0.18.0 — 2026-12-28
+
+### Fixed
+
+- Suspended accounts now reject direct start/stop lifecycle changes in
+  control/API/CLI/TUI until they are resumed, and the WebUI hides the
+  Start/Stop controls while suspended and shows the suspension reason banner.
 
 ### Changed
 
+- Completed the operator WebUI for the schema v23–v27 workflows: suspended
+  lifecycle controls and warning banner, TOTP secret/URI/recovery-code copy
+  controls, notification-bell focus refresh and unread-aware modal refresh,
+  dashboard suspended counts, and structured capacity/API-traffic cards on the
+  Metrics page.
+- Bumped the r3panel release version to 0.18.0.
 - Release tags now publish stable GitHub releases for numeric `vX.Y.Z` tags and
   GitHub pre-releases only for tags containing a pre-release suffix. The browser
   demo is rebuilt and deployed to GitHub Pages after each stable release (and
