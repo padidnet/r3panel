@@ -19,6 +19,13 @@ pre-release suffix are published as GitHub pre-releases.
 
 ### Added
 
+- Per-domain automatic TLS and HTTPS redirects (schema v23): domains gain
+  `tls_mode` (`off`, `on`, `redirect`), bounded `tls_status`/`tls_error`,
+  expiry and checked timestamps; the root helper issues and renews certificates
+  through a configured external `lego` client over HTTP-01, validates and
+  installs them root-only, rejects unknown SNI by default, and applies
+  HTTP→HTTPS redirects only while a certificate is active. The panel remains
+  offline and wildcard DNS-01 stays unsupported.
 - Root dashboard update controls and status: shows the running r3panel
   version, last known latest published release, check state, update
   availability and latest job with live stage progress/status. The root-only

@@ -427,7 +427,30 @@ preserve the prefix so `/api/x` reaches the app as `/api/x`. API/CLI/TUI/WebUI
 manage the same rows, and the generated map is validated root-side by
 `map::render_checked` before nginx reload.
 
-## 7. TLS (optional, operator-managed)
+## 7. TLS
+
+### Per-domain automatic TLS
+
+Domains support `tls_mode=off|on|redirect` (`r3panel domain add/update <user> <host> --tls-mode on|redirect`, or API `tls_mode`). When enabled, the panel records `tls_status=pending` and queues the user; the root helper performs HTTP-01 issuance/renewal using an operator-installed `lego` binary and updates bounded status/expiry/error metadata. The panel remains network-isolated.
+
+Configuration keys (shown in the installed template):
+
+```ini
+acme_enabled    = false
+acme_email      = admin@example.com
+acme_lego_bin   = /usr/local/bin/lego
+acme_server     = https://acme-v02.api.letsencrypt.org/directory
+acme_state_dir  = /var/lib/r3panel-acme
+acme_www_dir    = /var/lib/r3panel-acme-www
+tls_domains_dir = /etc/r3panel/tls/domains
+nginx_tls_conf  = /etc/nginx/r3panel/generated/tls.conf
+acme_renew_days = 30
+openssl_bin     = openssl
+```
+
+Install `lego` root-owned at `/usr/local/bin/lego` (or update `acme_lego_bin`), set `acme_enabled = true` and a valid `acme_email`, then rerun `scripts/install.sh` or ensure the installed nginx config includes `generated/tls.conf`, `generated/tenants.map` carries `$r3panel_https_redirect`, and `locations.conf` has the redirect checks (the installer updates these files). Point the domain's DNS at this host and verify it before enabling TLS; HTTP-01 requires port 80 to reach nginx and wildcard/dns-01 is not supported yet. The helper issues a certificate when verified and either pending or within `acme_renew_days` of expiry, retries failed attempts hourly, installs `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, regenerates `/etc/nginx/r3panel/generated/tls.conf` (default server rejects unknown SNI), and reloads nginx. `tls_mode=redirect` adds HTTP→HTTPS 301 redirects only while a certificate is active; ACME challenges stay reachable over HTTP. Certificates are never placed in user homes or SQLite.
+
+### Panel and operator-managed TLS
 
 r3panel does not issue, store or renew certificates in its Rust core. nginx
 terminates TLS with files supplied by the operator or an operator-run ACME
@@ -922,7 +945,7 @@ metadata. Schema v17 adds package/override resource-isolation columns
 Schema v18 adds local `update_jobs` consumed by the root helper; schema v19
 adds the optional normalized user `email` field; schema v20 adds modular
 feature gates/apps/routes; schema v21 adds the singleton `update_check` row for
-dashboard latest-version checks; schema v22 adds `update_jobs.percent` and
+dashboard latest-version checks; schema v23 adds per-domain TLS mode/status/expiry/error metadata; schema v22 adds `update_jobs.percent` and
 bounded `update_job_logs` terminal output rows.
 Upgrading older RC data requires recreating/migrating accounts.
 

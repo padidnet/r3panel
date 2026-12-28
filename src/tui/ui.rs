@@ -1368,6 +1368,11 @@ mod tests {
                 verified_at: Some(20),
                 checked_at: Some(21),
                 failed_at: None,
+                tls_mode: "off".to_string(),
+                tls_status: "disabled".to_string(),
+                tls_expires_at: None,
+                tls_checked_at: None,
+                tls_error: String::new(),
             }],
             databases: vec![super::super::model::DatabaseRow {
                 username: "alice".to_string(),

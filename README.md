@@ -23,10 +23,11 @@ capabilities; the operator API is JSON over a unix socket, proxied by nginx.
 Privileged work is a separate `r3panel-helper` binary started by systemd, never
 called by the server. HTTP, host routing, static files and FastCGI are delegated to
 [nginx][nginx]; sandboxing and scheduling to systemd; isolation between users
-to the kernel (uid, permissions, sockets, database grants). TLS is optional and
-operator-managed, not part of the core; the installer includes a root-owned
-ACME HTTP-01 challenge path and deploy hook for an external client such as lego
-(see `docs/deployment.md` for the Let's Encrypt IP certificate recipe).
+to the kernel (uid, permissions, sockets, database grants). Per-domain HTTPS
+can be enabled (`--tls-mode on|redirect`) and is issued/renewed by the root
+helper through an operator-installed ACME client (`lego`, HTTP-01), while the
+panel API itself stays offline; the installer also keeps an ACME HTTP-01
+webroot and deploy hook for the panel certificate recipe.
 
 [nginx]: https://nginx.org
 
@@ -65,7 +66,7 @@ r3panel user stop shop
 r3panel user rename shop store --confirm    # admin maintenance, backup + rollback
 r3panel key add shop laptop 'ssh-ed25519 AAAA... user@host'
 r3panel key list shop
-r3panel domain add shop shop.example.com --web-path public_html
+r3panel domain add shop shop.example.com --web-path public_html --tls-mode redirect
 r3panel domain add shop static.example.com --static --web-path public_html/dist --spa
 r3panel domain add shop app.example.com --app bot
 # create the printed _r3panel TXT record for each domain, then:
@@ -267,14 +268,18 @@ skip the demo deployment until the release is promoted.
 No DNS or zone management, no certificate authority, no billing, no mail, FTP,
 resellers or package hierarchies, no plugin system, no multi-server
 orchestration, no Git-based deployment in v1, no unauthenticated public file
-CRUD API. Schema v16 adds scoped hashed API tokens for third-party automation
+CRUD API. Per-domain TLS delegates issuance to the configured external ACME
+client (`lego`) rather than implementing ACME in the panel; wildcard
+certificates require DNS-01 and are not managed yet. Schema v16 adds scoped hashed API tokens for third-party automation
 (including Dufs/WebDAV access gated by `files:read`/`files:write`); schema v17
 adds package/override resource limits under systemd's standard
 `user-<uid>.slice` (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`,
 `max_processes`), cron dispatch into transient slice units, nginx HTTP rate
 shaping (`bandwidth_rate_kbps`), and persistent helper-run observability state;
 schema v18 adds local unprivileged `update_jobs` consumed by the root helper;
-schema v19 adds the optional normalized user `email`;
+schema v19 adds the optional normalized user `email`; schema v23 adds
+per-domain TLS mode/status/expiry/error metadata for ACME issuance and HTTPS
+redirects;
 schema v15
 adds monthly nginx-attributed bandwidth accounting, retention pruning, the
 helper log cursor and an optional HTTP-only over-limit marker; schema v14 adds flat hosting

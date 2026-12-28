@@ -34,7 +34,7 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 22);
+    assert_eq!(store.schema_version().unwrap(), 23);
     assert_eq!(store.migrate().unwrap(), 22);
 }
 
@@ -1058,7 +1058,7 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 22);
+    assert_eq!(copy.schema_version().unwrap(), 23);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());

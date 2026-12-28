@@ -36,6 +36,8 @@ pub enum DomainError {
     Wildcard,
     /// Web path is not a safe relative path under the user's home.
     WebPath,
+    /// TLS mode must be `off`, `on` or `redirect`.
+    TlsMode,
 }
 
 impl fmt::Display for DomainError {
@@ -56,6 +58,7 @@ impl fmt::Display for DomainError {
                 f,
                 "web_path must be a relative path under the user home using letters, digits, `.`, `_`, `-` and `/` without `.` or `..` components"
             ),
+            Self::TlsMode => write!(f, "tls_mode must be off, on or redirect"),
         }
     }
 }
@@ -150,6 +153,11 @@ pub fn normalize_web_path(input: &str) -> Result<String, DomainError> {
         }
     }
     Ok(path.to_string())
+}
+
+/// Validate and normalize a per-domain TLS mode (`off`, `on`, `redirect`).
+pub fn normalize_tls_mode(input: &str) -> Result<String, DomainError> {
+    crate::tls::normalize_mode(input).ok_or(DomainError::TlsMode)
 }
 
 /// Maximum domain sub-path route prefix length.
@@ -286,6 +294,14 @@ mod tests {
             let once = normalize(host).unwrap();
             assert_eq!(normalize(&once).unwrap(), once);
         }
+    }
+
+    #[test]
+    fn tls_modes_are_strict() {
+        assert_eq!(normalize_tls_mode(" ON ").unwrap(), "on");
+        assert_eq!(normalize_tls_mode("redirect").unwrap(), "redirect");
+        assert_eq!(normalize_tls_mode("off").unwrap(), "off");
+        assert!(normalize_tls_mode("strict").is_err());
     }
 
     #[test]

@@ -14,7 +14,7 @@
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,7 +30,7 @@ use safe_fs::Dir;
 
 use r3panel::{
     apps, auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
-    packages, php, plan, queue, quota, secrets, store, txt, update_job,
+    packages, php, plan, queue, quota, secrets, store, tls, txt, update_job,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1546,18 +1546,20 @@ fn reconcile(
             queue::remove(&config.run_dir, id).map_err(|error| error.to_string())?;
         }
         verify_domains(config, store, runner, &mut verified)?;
+        let tls_changed = sync_tls(config, store, runner, &verified)?;
         sync_sshd(config, store, runner)?;
         let map_changed = sync_map(config, store, &verified)?;
-        if routing_changed || map_changed {
+        if routing_changed || tls_changed || map_changed {
             reload_nginx(config, runner)?;
             routing_changed = false;
         }
     }
     sync_os_passwords(config, store, runner)?;
     verify_domains(config, store, runner, &mut verified)?;
+    let tls_changed = sync_tls(config, store, runner, &verified)?;
     sync_sshd(config, store, runner)?;
     let map_changed = sync_map(config, store, &verified)?;
-    if routing_changed || map_changed {
+    if routing_changed || tls_changed || map_changed {
         reload_nginx(config, runner)?;
     }
     sync_slices(config, store, runner)?;
@@ -2826,6 +2828,378 @@ fn verify_domains(
     verified.retain(&present)
 }
 
+const ACME_RETRY_SECONDS: i64 = 3600;
+
+fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                return Err(format!("{} is not a directory", path.display()));
+            }
+            if !cfg!(test) && (metadata.uid() != 0 || metadata.permissions().mode() & 0o022 != 0) {
+                return Err(format!(
+                    "{} must be root-owned and not group/other writable",
+                    path.display()
+                ));
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    Ok(())
+}
+
+fn read_regular(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("{label} {}: {error}", path.display()))?;
+    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+        return Err(format!("{label} {} is not a regular file", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|error| format!("{label} {}: {error}", path.display()))?;
+    if bytes.is_empty() {
+        return Err(format!("{label} {} is empty", path.display()));
+    }
+    Ok(bytes)
+}
+
+fn write_temp_file(dir: &Path, name: &str, mode: u32, bytes: &[u8]) -> Result<PathBuf, String> {
+    let path = dir.join(name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    file.sync_all()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
+}
+
+fn install_cert_pair(dir: &Path, cert: &[u8], key: &[u8]) -> Result<(), String> {
+    ensure_private_dir(dir)?;
+    for stale in [".cert.tmp", ".key.tmp"] {
+        let _ = fs::remove_file(dir.join(stale));
+    }
+    let cert_tmp = write_temp_file(dir, ".cert.tmp", 0o644, cert)?;
+    let key_tmp = match write_temp_file(dir, ".key.tmp", 0o600, key) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = fs::remove_file(&cert_tmp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = fs::rename(&cert_tmp, dir.join("cert.pem")) {
+        let _ = fs::remove_file(&cert_tmp);
+        let _ = fs::remove_file(&key_tmp);
+        return Err(format!("{}: {error}", dir.join("cert.pem").display()));
+    }
+    if let Err(error) = fs::rename(&key_tmp, dir.join("key.pem")) {
+        let _ = fs::remove_file(&key_tmp);
+        return Err(format!("{}: {error}", dir.join("key.pem").display()));
+    }
+    fs::set_permissions(dir.join("cert.pem"), fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", dir.join("cert.pem").display()))?;
+    fs::set_permissions(dir.join("key.pem"), fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("{}: {error}", dir.join("key.pem").display()))?;
+    Ok(())
+}
+
+fn certificate_expiry(
+    config: &config::Config,
+    runner: &mut Runner,
+    cert_path: &Path,
+) -> Option<i64> {
+    let output = runner
+        .output(
+            &config.openssl_bin,
+            &[
+                "x509".into(),
+                "-in".into(),
+                cert_path.display().to_string(),
+                "-noout".into(),
+                "-enddate".into(),
+            ],
+        )
+        .ok()
+        .flatten()?;
+    tls::parse_openssl_enddate(&output)
+}
+
+fn issue_domain_certificate(
+    config: &config::Config,
+    runner: &mut Runner,
+    host: &str,
+) -> Result<i64, String> {
+    if !config.acme_enabled {
+        return Err("automatic TLS is disabled on this host".to_string());
+    }
+    let email = hosting::validate_email(&config.acme_email).map_err(|error| error.to_string())?;
+    if email.is_empty() {
+        return Err("acme_email is not configured".to_string());
+    }
+    if tls::is_wildcard(host) {
+        return Err("wildcard TLS requires DNS-01 and is not supported".to_string());
+    }
+    ensure_private_dir(&config.acme_state_dir)?;
+    if !config.acme_www_dir.is_dir() {
+        return Err(format!(
+            "ACME webroot {} is missing",
+            config.acme_www_dir.display()
+        ));
+    }
+    let state_dir = config
+        .acme_state_dir
+        .join("domains")
+        .join(names::tls_domain_id(host));
+    ensure_private_dir(&state_dir)?;
+    let args = tls::lego_args(config, host, &state_dir);
+    runner
+        .exec(&config.acme_lego_bin, &args)
+        .map_err(|error| format!("acme: {error}"))?;
+    let cert_src = state_dir.join("certificates").join(format!("{host}.crt"));
+    let key_src = state_dir.join("certificates").join(format!("{host}.key"));
+    let cert_bytes = read_regular(&cert_src, "ACME certificate")?;
+    let key_bytes = read_regular(&key_src, "ACME private key")?;
+    runner
+        .exec(
+            &config.openssl_bin,
+            &[
+                "x509".into(),
+                "-in".into(),
+                cert_src.display().to_string(),
+                "-checkend".into(),
+                "0".into(),
+                "-noout".into(),
+            ],
+        )
+        .map_err(|error| format!("certificate validation: {error}"))?;
+    runner
+        .exec(
+            &config.openssl_bin,
+            &[
+                "pkey".into(),
+                "-in".into(),
+                key_src.display().to_string(),
+                "-noout".into(),
+            ],
+        )
+        .map_err(|error| format!("private key validation: {error}"))?;
+    let cert_pub = runner
+        .output(
+            &config.openssl_bin,
+            &[
+                "x509".into(),
+                "-in".into(),
+                cert_src.display().to_string(),
+                "-pubkey".into(),
+                "-noout".into(),
+            ],
+        )?
+        .ok_or_else(|| "could not read certificate public key".to_string())?;
+    let key_pub = runner
+        .output(
+            &config.openssl_bin,
+            &[
+                "pkey".into(),
+                "-in".into(),
+                key_src.display().to_string(),
+                "-pubout".into(),
+            ],
+        )?
+        .ok_or_else(|| "could not read private key public key".to_string())?;
+    if cert_pub.trim() != key_pub.trim() {
+        return Err("ACME certificate and private key do not match".to_string());
+    }
+    let expiry = certificate_expiry(config, runner, &cert_src)
+        .ok_or_else(|| "could not parse certificate expiry".to_string())?;
+    if expiry <= now() {
+        return Err("ACME certificate is already expired".to_string());
+    }
+    let target = config.tls_domains_dir.join(names::tls_domain_id(host));
+    install_cert_pair(&target, &cert_bytes, &key_bytes)?;
+    Ok(expiry)
+}
+
+fn cleanup_tls_dirs(config: &config::Config, keep: &std::collections::BTreeSet<String>) {
+    let entries = match fs::read_dir(&config.tls_domains_dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if keep.contains(name) {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn sync_tls(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    verified: &verified::Verified,
+) -> Result<bool, String> {
+    let domains = store.domains().map_err(|error| error.to_string())?;
+    let now = now();
+    let renew_seconds = config.acme_renew_days.saturating_mul(86_400);
+    let mut changed = false;
+    let mut active_sites = Vec::new();
+    let mut keep_dirs = std::collections::BTreeSet::new();
+    if !cfg!(test) {
+        ensure_private_dir(&config.tls_domains_dir)?;
+    } else if !config.tls_domains_dir.exists() {
+        fs::create_dir_all(&config.tls_domains_dir)
+            .map_err(|error| format!("{}: {error}", config.tls_domains_dir.display()))?;
+    }
+    for domain in &domains {
+        if domain.tls_mode == "off" {
+            if domain.tls_status != "disabled"
+                || domain.tls_expires_at.is_some()
+                || domain.tls_checked_at.is_some()
+                || !domain.tls_error.is_empty()
+            {
+                store
+                    .update_domain_tls(&domain.host, "off", "disabled", None, None, "")
+                    .map_err(|error| error.to_string())?;
+                changed = true;
+            }
+            continue;
+        }
+        let id = names::tls_domain_id(&domain.host);
+        keep_dirs.insert(id.clone());
+        let dir = config.tls_domains_dir.join(&id);
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        let existing_expiry = if cert_path.is_file() && key_path.is_file() {
+            certificate_expiry(config, runner, &cert_path)
+        } else {
+            None
+        };
+        let cert_ok = existing_expiry.is_some_and(|expiry| expiry > now);
+        let verified_ok = verified
+            .get(&domain.host)
+            .map_err(|error| error.to_string())?
+            .is_some_and(|entry| entry.tenant_id == domain.user_id && entry.token == domain.token);
+        let mut status = domain.tls_status.clone();
+        let mut expires = existing_expiry;
+        let mut checked = domain.tls_checked_at;
+        let mut error = domain.tls_error.clone();
+        if !verified_ok {
+            if cert_ok {
+                status = "active".to_string();
+            } else {
+                status = "pending".to_string();
+                expires = None;
+                error.clear();
+            }
+        } else {
+            let renew_due =
+                existing_expiry.is_none_or(|expiry| expiry <= now.saturating_add(renew_seconds));
+            let retry_due = checked.is_none_or(|at| now.saturating_sub(at) >= ACME_RETRY_SECONDS);
+            if (!cert_ok || renew_due) && retry_due {
+                match issue_domain_certificate(config, runner, &domain.host) {
+                    Ok(expiry) => {
+                        status = "active".to_string();
+                        expires = Some(expiry);
+                        checked = Some(now);
+                        error.clear();
+                    }
+                    Err(failure) => {
+                        let short = tls::short_error(&failure, 512);
+                        eprintln!("domain {}: {short}", domain.host);
+                        checked = Some(now);
+                        if cert_ok {
+                            status = "active".to_string();
+                            expires = existing_expiry;
+                            error = short;
+                        } else {
+                            status = "error".to_string();
+                            expires = None;
+                            error = short;
+                        }
+                    }
+                }
+            } else if cert_ok {
+                status = "active".to_string();
+            } else if status != "error" {
+                status = "pending".to_string();
+            }
+        }
+        if status == "active" && verified_ok && cert_path.is_file() && key_path.is_file() {
+            active_sites.push(plan::TlsSite {
+                host: domain.host.clone(),
+                cert_path: cert_path.clone(),
+                key_path: key_path.clone(),
+            });
+        } else if status == "active" && !cert_ok {
+            status = "pending".to_string();
+            expires = None;
+        }
+        if status != domain.tls_status
+            || expires != domain.tls_expires_at
+            || checked != domain.tls_checked_at
+            || error != domain.tls_error
+        {
+            store
+                .update_domain_tls(
+                    &domain.host,
+                    &domain.tls_mode,
+                    &status,
+                    expires,
+                    checked,
+                    &error,
+                )
+                .map_err(|error| error.to_string())?;
+            if status != domain.tls_status {
+                let action = match status.as_str() {
+                    "active" => "domain.tls.active",
+                    "error" => "domain.tls.error",
+                    _ => "domain.tls.pending",
+                };
+                let detail = if error.is_empty() {
+                    domain.host.clone()
+                } else {
+                    format!("{}: {}", domain.host, error)
+                };
+                store
+                    .audit(None, Some(domain.user_id), action, &detail, now)
+                    .map_err(|error| error.to_string())?;
+            }
+            changed = true;
+        }
+    }
+    cleanup_tls_dirs(config, &keep_dirs);
+    let rendered = plan::render_tls_conf(&active_sites, config)?;
+    let current = fs::read_to_string(&config.nginx_tls_conf).unwrap_or_default();
+    if current != rendered {
+        map::write(&config.nginx_tls_conf, &rendered)
+            .map_err(|error| format!("{}: {error}", config.nginx_tls_conf.display()))?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// Regenerate the routing map from the database. Only root does this; targets
 /// are derived from the tenant id and only DNS-verified hosts are included.
 fn sync_map(
@@ -2884,6 +3258,7 @@ fn sync_map(
         let uid = u32::try_from(owner.id)
             .map_err(|_| format!("user {} id {} is not a valid uid", owner.username, owner.id))?;
         let rate_bytes = u64::from(limit.bandwidth_rate_kbps) * 1024;
+        let https_redirect = domain.tls_mode == "redirect" && domain.tls_status == "active";
         let web_path = domains::normalize_web_path(&domain.web_path)
             .map_err(|error| format!("domain {}: {error}", domain.host))?;
         let row = match domain.target_kind.as_str() {
@@ -2926,6 +3301,7 @@ fn sync_map(
                     spa: false,
                     php_value,
                     rate: rate_bytes,
+                    https_redirect,
                 }
             }
             "static" => map::MapRow {
@@ -2939,6 +3315,7 @@ fn sync_map(
                 spa: domain.spa_fallback,
                 php_value: String::new(),
                 rate: rate_bytes,
+                https_redirect,
             },
             "app" => {
                 if limit.max_apps == 0 {
@@ -2969,6 +3346,7 @@ fn sync_map(
                     spa: false,
                     php_value: String::new(),
                     rate: rate_bytes,
+                    https_redirect,
                 }
             }
             other => {

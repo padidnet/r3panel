@@ -9,7 +9,7 @@ use std::io;
 
 use crate::{
     accounts, apps, auth, config, cron, databases, domains, hosting, keys, names, os_password,
-    packages, php, queue, quota, secrets, store, token, tokens, update_job,
+    packages, php, queue, quota, secrets, store, tls, token, tokens, update_job,
 };
 
 /// User lifecycle operation.
@@ -1042,6 +1042,44 @@ pub struct DomainOptions {
     pub app_id: Option<i64>,
     /// Explicit port for an app target (defaults to the app's port).
     pub target_port: Option<u16>,
+    /// Per-domain TLS mode: `off`, `on` or `redirect`.
+    pub tls_mode: Option<String>,
+}
+
+/// Resolve and validate the TLS mode for a domain create/update.
+fn resolve_domain_tls(
+    config: &config::Config,
+    host: &str,
+    options: &DomainOptions,
+    current: Option<&store::Domain>,
+) -> Result<String, ControlError> {
+    let mode = match options.tls_mode.as_deref() {
+        Some(value) => domains::normalize_tls_mode(value)?,
+        None => current
+            .map(|domain| domain.tls_mode.clone())
+            .unwrap_or_else(|| "off".to_string()),
+    };
+    if mode != "off" {
+        if tls::is_wildcard(host) {
+            return Err(ControlError::Feature(
+                "wildcard TLS requires DNS-01 and is not supported; enable TLS on a concrete hostname"
+                    .to_string(),
+            ));
+        }
+        if !config.acme_enabled {
+            return Err(ControlError::Feature(
+                "automatic TLS is disabled; configure acme_enabled, acme_email and the ACME client"
+                    .to_string(),
+            ));
+        }
+        let email = hosting::validate_email(&config.acme_email)?;
+        if email.is_empty() {
+            return Err(ControlError::Feature(
+                "automatic TLS requires a configured acme_email".to_string(),
+            ));
+        }
+    }
+    Ok(mode)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1236,6 +1274,7 @@ pub fn create_domain_with_options(
     let limits = effective_limits(store, &owner)?;
     let (target_kind, web_path, php_version, settings, extensions, spa, app_id, target_port) =
         resolve_domain_fields(store, config, &owner, &limits, options, None)?;
+    let tls_mode = resolve_domain_tls(config, &host, options, None)?;
     let domain_count = store
         .domains()?
         .into_iter()
@@ -1268,8 +1307,17 @@ pub fn create_domain_with_options(
                         && domain.spa_fallback == spa
                         && domain.app_id == app_id
                         && domain.target_port == target_port
+                        && domain.tls_mode == tls_mode
                 }) => {}
         Err(error) => return Err(error.into()),
+    }
+    if tls_mode != "off" {
+        let existing = store
+            .domain(&host)?
+            .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+        if existing.tls_mode != tls_mode || existing.tls_status == "disabled" {
+            store.update_domain_tls(&host, &tls_mode, "pending", None, None, "")?;
+        }
     }
     queue::enqueue(&config.run_dir, user_id)?;
     let domain = store
@@ -1323,6 +1371,7 @@ pub fn update_domain_with_options(
     let limits = effective_limits(store, &owner)?;
     let (target_kind, web_path, php_version, settings, extensions, spa, app_id, target_port) =
         resolve_domain_fields(store, config, &owner, &limits, options, Some(&current))?;
+    let tls_mode = resolve_domain_tls(config, &host, options, Some(&current))?;
     store.update_domain_full(
         &host,
         user_id,
@@ -1335,6 +1384,39 @@ pub fn update_domain_with_options(
         app_id,
         target_port,
     )?;
+    if tls_mode != current.tls_mode || options.tls_mode.is_some() {
+        let (status, expires_at, checked_at, error) = if tls_mode == "off" {
+            ("disabled", None, None, String::new())
+        } else if current.tls_mode != "off"
+            && current.tls_status == "active"
+            && current.tls_expires_at.is_some()
+        {
+            (
+                "active",
+                current.tls_expires_at,
+                current.tls_checked_at,
+                current.tls_error.clone(),
+            )
+        } else {
+            ("pending", None, None, String::new())
+        };
+        if tls_mode != current.tls_mode
+            || status != current.tls_status
+            || expires_at != current.tls_expires_at
+            || checked_at != current.tls_checked_at
+            || error != current.tls_error
+        {
+            store.update_domain_tls(&host, &tls_mode, status, expires_at, checked_at, &error)?;
+            audit(
+                store,
+                actor,
+                user_id,
+                "domain.tls",
+                &format!("{host} mode={tls_mode} status={status}"),
+                now,
+            )?;
+        }
+    }
     queue::enqueue(&config.run_dir, user_id)?;
     let domain = store
         .domain(&host)?

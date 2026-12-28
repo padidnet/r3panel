@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 /// Namespace prefix shared by every service object.
 pub const NAMESPACE: &str = "r3panel";
 
@@ -131,6 +133,14 @@ pub fn veth_subnet(uid: u32) -> VethSubnet {
         user_ip: format!("10.200.{third}.{}", fourth + 2),
         prefix: 30,
     }
+}
+
+/// Stable root-side certificate directory name for a canonical hostname.
+pub fn tls_domain_id(host: &str) -> String {
+    Sha256::digest(host.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Per-user isolated PHP-FPM service: `r3panel-php-<username>-<ver>.service`.

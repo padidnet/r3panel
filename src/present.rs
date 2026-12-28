@@ -275,6 +275,11 @@ pub fn domain(domain: &store::Domain) -> Value {
         "verified_at": domain.verified_at,
         "checked_at": domain.checked_at,
         "failed_at": domain.failed_at,
+        "tls_mode": domain.tls_mode,
+        "tls_status": domain.tls_status,
+        "tls_expires_at": domain.tls_expires_at,
+        "tls_checked_at": domain.tls_checked_at,
+        "tls_error": domain.tls_error,
     })
 }
 
@@ -527,12 +532,20 @@ mod tests {
             verified_at: Some(10),
             checked_at: Some(20),
             failed_at: Some(20),
+            tls_mode: "on".to_string(),
+            tls_status: "active".to_string(),
+            tls_expires_at: Some(30),
+            tls_checked_at: Some(25),
+            tls_error: String::new(),
         });
         assert_eq!(value["web_path"], json!("sites/shop"));
         assert_eq!(value["php"], json!("8.2"));
         assert_eq!(value["user_id"], json!(30_000));
         assert_eq!(value["txt_name"], json!("_r3panel.shop.example.com"));
         assert_eq!(value["failed_at"], json!(20));
+        assert_eq!(value["tls_mode"], json!("on"));
+        assert_eq!(value["tls_status"], json!("active"));
+        assert_eq!(value["tls_expires_at"], json!(30));
     }
 
     #[test]

@@ -39,7 +39,8 @@ const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
 const SCHEMA_V20: &str = include_str!("../migrations/0020.sql");
 const SCHEMA_V21: &str = include_str!("../migrations/0021.sql");
 const SCHEMA_V22: &str = include_str!("../migrations/0022.sql");
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_V23: &str = include_str!("../migrations/0023.sql");
+const SCHEMA_VERSION: i64 = 23;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,16 @@ pub struct Domain {
     pub checked_at: Option<i64>,
     /// When re-validation started failing (advisory).
     pub failed_at: Option<i64>,
+    /// Per-domain TLS mode: `off`, `on` or `redirect`.
+    pub tls_mode: String,
+    /// Certificate state: `disabled`, `pending`, `active` or `error`.
+    pub tls_status: String,
+    /// Certificate notAfter timestamp when active.
+    pub tls_expires_at: Option<i64>,
+    /// Last helper TLS check/issuance attempt.
+    pub tls_checked_at: Option<i64>,
+    /// Last bounded TLS error message.
+    pub tls_error: String,
 }
 
 /// One long-running user application.
@@ -595,6 +606,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V20)?;
             self.conn.execute_batch(SCHEMA_V21)?;
             self.conn.execute_batch(SCHEMA_V22)?;
+            self.conn.execute_batch(SCHEMA_V23)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -679,6 +691,10 @@ impl Store {
         }
         if version == 21 {
             self.conn.execute_batch(SCHEMA_V22)?;
+            version = 22;
+        }
+        if version == 22 {
+            self.conn.execute_batch(SCHEMA_V23)?;
         }
         self.schema_version()
     }
@@ -1289,7 +1305,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
                     php_extensions_json, spa_fallback, app_id, target_port,
-                    verify_token, verify_status, verified_at, checked_at, failed_at
+                    verify_token, verify_status, verified_at, checked_at, failed_at,
+                    tls_mode, tls_status, tls_expires_at, tls_checked_at, tls_error
                FROM domains ORDER BY host",
         )?;
         let rows = statement.query_map([], row_to_domain)?;
@@ -1307,7 +1324,8 @@ impl Store {
             .query_row(
                 "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
                         php_extensions_json, spa_fallback, app_id, target_port,
-                        verify_token, verify_status, verified_at, checked_at, failed_at
+                        verify_token, verify_status, verified_at, checked_at, failed_at,
+                        tls_mode, tls_status, tls_expires_at, tls_checked_at, tls_error
                    FROM domains WHERE host = ?1",
                 params![host],
                 row_to_domain,
@@ -1364,6 +1382,27 @@ impl Store {
                 host,
                 user_id
             ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Replace per-domain TLS policy/status metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_domain_tls(
+        &mut self,
+        host: &str,
+        mode: &str,
+        status: &str,
+        expires_at: Option<i64>,
+        checked_at: Option<i64>,
+        error: &str,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE domains
+                SET tls_mode = ?1, tls_status = ?2, tls_expires_at = ?3,
+                    tls_checked_at = ?4, tls_error = ?5
+              WHERE host = ?6",
+            params![mode, status, expires_at, checked_at, error, host],
         )?;
         Ok(changed == 1)
     }
@@ -3157,6 +3196,11 @@ fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
         verified_at: row.get(12)?,
         checked_at: row.get(13)?,
         failed_at: row.get(14)?,
+        tls_mode: row.get(15)?,
+        tls_status: row.get(16)?,
+        tls_expires_at: row.get(17)?,
+        tls_checked_at: row.get(18)?,
+        tls_error: row.get(19)?,
     })
 }
 

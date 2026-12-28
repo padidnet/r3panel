@@ -30,9 +30,20 @@ fn fixture(name: &str) -> Fixture {
         sshd_config: root.join("nginx/sshd.conf"),
         verified_db: root.join("verified/verified.db"),
         nginx_bandwidth_log: root.join("nginx/bandwidth.log"),
+        tls_domains_dir: root.join("tls/domains"),
+        nginx_tls_conf: root.join("nginx/tls.conf"),
+        acme_state_dir: root.join("acme"),
+        acme_www_dir: root.join("acme-www"),
         quota_backend: "none".to_string(),
         ..config::Config::default()
     };
+    fs::create_dir_all(root.join("tls/domains")).unwrap();
+    fs::create_dir_all(root.join("acme-www")).unwrap();
+    fs::write(
+        root.join("nginx/tls.conf"),
+        plan::render_tls_conf(&[], &config).unwrap(),
+    )
+    .unwrap();
     secrets::SecretKey::ensure(&config.state_dir).unwrap();
     let mut store = store::Store::open(&config.state_dir.join("state.db")).unwrap();
     store.migrate().unwrap();

@@ -38,6 +38,8 @@ pub struct MapRow {
     pub php_value: String,
     /// HTTP rate cap in bytes/s (0 = unlimited).
     pub rate: u64,
+    /// Redirect plain HTTP requests to HTTPS for this host.
+    pub https_redirect: bool,
 }
 
 /// One verified-domain sub-path route row.
@@ -189,6 +191,12 @@ pub fn render(
     out.push_str("}\nmap $host $r3panel_rate { hostnames;\n    default 0;\n");
     for row in &rows {
         let _ = writeln!(out, "    {} {};", row.host, row.rate);
+    }
+    out.push_str("}\nmap \"$scheme:$host\" $r3panel_https_redirect {\n    default 0;\n");
+    for row in &rows {
+        if row.https_redirect {
+            let _ = writeln!(out, "    \"http:{}\" 1;", row.host);
+        }
     }
     out.push_str("}\nmap \"$host:$uri\" $r3panel_route {\n    default \"\";\n");
     for route in &routes {
@@ -440,6 +448,7 @@ mod tests {
             spa: false,
             php_value: "memory_limit=128M\nmax_execution_time=30".to_string(),
             rate,
+            https_redirect: false,
         }
     }
 
@@ -460,6 +469,7 @@ mod tests {
                 spa: true,
                 php_value: String::new(),
                 rate: 65_536,
+                https_redirect: false,
             },
             MapRow {
                 host: "app.example.com".to_string(),
@@ -472,6 +482,7 @@ mod tests {
                 spa: false,
                 php_value: String::new(),
                 rate: 0,
+                https_redirect: false,
             },
         ];
         let rendered = render_checked(
@@ -491,6 +502,7 @@ mod tests {
         assert!(rendered.contains("shop unix:/run/php/php8.2-fpm-shop.sock;"));
         assert!(rendered.contains("a.example.com /srv/run/shop/ready;"));
         assert!(rendered.contains("map $host $r3panel_rate"));
+        assert!(rendered.contains("map \"$scheme:$host\" $r3panel_https_redirect"));
         assert!(!rendered.contains("listen "));
         let a = rendered.find("a.example.com").unwrap();
         let b = rendered.find("b.example.com").unwrap();

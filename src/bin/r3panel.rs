@@ -58,7 +58,7 @@ Commands:
   tui                             run the interactive terminal UI locally
   domain add <user> <host> [--target-kind php|static|app] [--web-path PATH]
       [--php V] [--php-ini K=V]... [--php-ext EXT]... [--static] [--spa]
-      [--app APP] [--port PORT]
+      [--app APP] [--port PORT] [--tls-mode off|on|redirect]
                                   bind a hostname to a php, static or app target
   domain update <user> <host> [same target options]
                                   change a domain's target, settings or app mapping
@@ -998,6 +998,10 @@ fn parse_domain_options(
                 }
                 index += 2;
             }
+            "--tls-mode" | "--tls" => {
+                options.tls_mode = Some(value()?.to_string());
+                index += 2;
+            }
             other => return Err(format!("unknown option `{other}`").into()),
         }
     }
@@ -1038,12 +1042,14 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::domain(&domain));
             } else {
                 println!(
-                    "domain {} -> user {} kind={} web_path={} php={} ({})",
+                    "domain {} -> user {} kind={} web_path={} php={} tls={}/{} ({})",
                     domain.host,
                     id,
                     domain.target_kind,
                     domain.web_path,
                     domain.php,
+                    domain.tls_mode,
+                    domain.tls_status,
                     domain.status
                 );
                 if domain.status != "verified" {
@@ -1077,8 +1083,8 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 print_json(present::domain(&domain));
             } else {
                 println!(
-                    "domain {} user={} kind={} web_path={} php={}",
-                    domain.host, domain.user_id, domain.target_kind, domain.web_path, domain.php
+                    "domain {} user={} kind={} web_path={} php={} tls={}/{}",
+                    domain.host, domain.user_id, domain.target_kind, domain.web_path, domain.php, domain.tls_mode, domain.tls_status
                 );
             }
             Ok(())
@@ -1115,14 +1121,16 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 for domain in domains {
                     match domain.status.as_str() {
                         "verified" => println!(
-                            "{} user={} kind={} web_path={} php={} app={} port={} verified",
+                            "{} user={} kind={} web_path={} php={} app={} port={} tls={}/{} verified",
                             domain.host,
                             domain.user_id,
                             domain.target_kind,
                             domain.web_path,
                             domain.php,
                             domain.app_id.map(|id| id.to_string()).unwrap_or_else(|| "-".to_string()),
-                            domain.target_port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string())
+                            domain.target_port.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string()),
+                            domain.tls_mode,
+                            domain.tls_status
                         ),
                         "failing" => println!(
                             "{} user={} kind={} web_path={} php={} failing (routing continues during grace)",

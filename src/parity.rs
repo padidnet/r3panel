@@ -335,6 +335,7 @@ impl Operation {
                 "spa_fallback",
                 "app_id",
                 "target_port",
+                "tls_mode",
             ],
             UpdateDomain => &[
                 "user_id",
@@ -347,6 +348,7 @@ impl Operation {
                 "spa_fallback",
                 "app_id",
                 "target_port",
+                "tls_mode",
             ],
             // CLI resolves the owning user_id from the unique host target.
             VerifyDomain => &["user_id", "host"],
@@ -674,6 +676,11 @@ fn sample_data() -> Data {
             verified_at: None,
             checked_at: None,
             failed_at: None,
+            tls_mode: "off".to_string(),
+            tls_status: "disabled".to_string(),
+            tls_expires_at: None,
+            tls_checked_at: None,
+            tls_error: String::new(),
         }],
         databases: vec![DatabaseRow {
             username: "alice".to_string(),
@@ -1296,6 +1303,7 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
         spa: false,
         php_value: String::new(),
         rate: 0,
+        https_redirect: false,
     }];
     let rendered = crate::map::render(&rows, &[], &[], &config);
     let rendered_vars: BTreeSet<String> = rendered

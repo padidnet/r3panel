@@ -273,6 +273,7 @@ const B_DOMAIN_CREATE: &[&str] = &[
     "spa_fallback",
     "app_id",
     "target_port",
+    "tls_mode",
 ];
 const F_DOMAIN_CREATE: &[&str] = &[
     "user_id",
@@ -285,6 +286,7 @@ const F_DOMAIN_CREATE: &[&str] = &[
     "spa_fallback",
     "app_id",
     "target_port",
+    "tls_mode",
 ];
 const B_DOMAIN_UPDATE: &[&str] = &[
     "target_kind",
@@ -295,6 +297,7 @@ const B_DOMAIN_UPDATE: &[&str] = &[
     "spa_fallback",
     "app_id",
     "target_port",
+    "tls_mode",
 ];
 const F_DOMAIN_UPDATE: &[&str] = &[
     "target_kind",
@@ -305,6 +308,7 @@ const F_DOMAIN_UPDATE: &[&str] = &[
     "spa_fallback",
     "app_id",
     "target_port",
+    "tls_mode",
 ];
 const B_ROUTE: &[&str] = &[
     "path_prefix",
@@ -1230,6 +1234,7 @@ fn field_default(
         }
         (AddDomain, "app_id") => text("App id", String::new(), "app id or empty"),
         (AddDomain, "target_port") => text("Target port", String::new(), "1024-65535 or empty"),
+        (AddDomain, "tls_mode") => text("TLS mode", "off".to_string(), "off, on or redirect"),
         (UpdateDomain, "target_kind") => text(
             "Target kind",
             domain.map(|d| d.target_kind.clone()).unwrap_or_default(),
@@ -1279,6 +1284,11 @@ fn field_default(
                 .map(|p| p.to_string())
                 .unwrap_or_default(),
             "empty keeps",
+        ),
+        (UpdateDomain, "tls_mode") => text(
+            "TLS mode",
+            domain.map(|d| d.tls_mode.clone()).unwrap_or_default(),
+            "off, on or redirect",
         ),
         (AddKey, "user_id") => text("User", user_default, "username or numeric id"),
         (AddKey, "name") => text("Name", String::new(), "key label"),
@@ -1594,6 +1604,7 @@ fn domain_options_from_form(form: &FormState) -> Result<crate::control::DomainOp
         spa_fallback,
         app_id: optional_i64(v("app_id"), "app_id")?,
         target_port: optional_u16(v("target_port"), "target_port")?,
+        tls_mode: optional_string(v("tls_mode")),
     })
 }
 

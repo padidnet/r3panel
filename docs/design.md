@@ -23,7 +23,9 @@ server; there is no notion of a zone, region or cluster in the core.
 ## Non-goals
 
 - DNS management, zone concepts, registrar or billing integrations.
-- Certificate issuance and renewal in the core (TLS is optional and external).
+- Certificate authority/zone logic in the core. Per-domain HTTP-01
+  certificates are orchestrated by the root helper through an external `lego`
+  binary; wildcard DNS-01 and a built-in ACME client remain out of scope.
 - Mail, FTP, resellers, package hierarchies, one-click installers.
 - Multi-server orchestration.
 - Git-based deployment in v1.
@@ -47,9 +49,12 @@ server; there is no notion of a zone, region or cluster in the core.
 | **systemd** | cron timers, Dufs/file socket units, sandboxing, config reload, purge timer | PID 1 |
 | **kernel** | uid/GID isolation, socket permissions, quotas | — |
 
-TLS is deliberately absent from this table: certificates are operator- or
-user-managed, like in established panels. The core generates plain HTTP
-server blocks; an optional, operator-owned include adds `:443`.
+The core generates plain HTTP server blocks plus a helper-generated
+`generated/tls.conf` for verified domains with an active certificate. Manual
+operator TLS includes remain possible on top of that. Per-domain certificates
+are stored root-only under `<tls_domains_dir>/<sha256(host)>/` and are issued or
+renewed via the configured ACME client (`lego`) with fixed argv; the panel
+stores only desired mode/status/expiry metadata.
 
 ## Control-plane units
 
@@ -1467,6 +1472,24 @@ performing HTTPS calls in the network-isolated panel, adding a generic shell
 or URL argument to helper markers, adding a progress daemon, or making the
 dashboard-only state separate from the shared control/CLI/TUI layer.
 
+
+## ADR-065 — Per-domain TLS via helper-driven ACME
+
+Domains store `tls_mode` (`off`, `on`, `redirect`), bounded status/error,
+expiry and last-check timestamps (schema v23). Enabling TLS queues the user;
+the root helper verifies the host, runs the configured `lego` binary with fixed
+`--domains`/HTTP-01 webroot/state-directory arguments, validates the returned
+certificate/key pair with OpenSSL, installs it root-only under the TLS domains
+directory, writes the generated HTTPS server include, and reloads nginx.
+Renewal runs from the existing hourly helper timer when expiry is within
+`acme_renew_days`; failures are retried hourly and recorded in bounded
+`tls_error`. The panel never performs network I/O and never reads private keys.
+Wildcard hosts and DNS-01 are intentionally rejected until a DNS provider
+workflow exists. Unknown SNI is rejected with a default server using
+`ssl_reject_handshake on`; HTTP requests for `redirect` domains get a 301 to the
+same HTTPS URL while `/.well-known/acme-challenge/` remains on HTTP. Rejected:
+ACME/network code in the unprivileged panel, user-writable certificate paths,
+per-request certificate loading in nginx, and implicit wildcard issuance.
 
 ## ADR-063 — Schema v20 feature gates, apps, PHP modes and sub-path routes
 

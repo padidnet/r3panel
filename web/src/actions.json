@@ -348,7 +348,8 @@
       "php_extensions_json",
       "spa_fallback",
       "app_id",
-      "target_port"
+      "target_port",
+      "tls_mode"
     ]
   },
   {
@@ -368,7 +369,8 @@
       "php_extensions_json",
       "spa_fallback",
       "app_id",
-      "target_port"
+      "target_port",
+      "tls_mode"
     ]
   },
   {

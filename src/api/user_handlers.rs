@@ -899,6 +899,7 @@ impl App {
                 "spa_fallback",
                 "app_id",
                 "target_port",
+                "tls_mode",
             ],
         )?;
         let host = field_str(&body, "host")?;
@@ -938,6 +939,7 @@ impl App {
                 "spa_fallback",
                 "app_id",
                 "target_port",
+                "tls_mode",
             ],
         )?;
         if body.is_empty() {
@@ -1062,6 +1064,7 @@ fn domain_options(
         spa_fallback,
         app_id,
         target_port,
+        tls_mode: text("tls_mode")?,
     })
 }
 

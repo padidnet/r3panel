@@ -1037,6 +1037,11 @@ export interface components {
              */
             target_kind: "php" | "static" | "app";
             target_port?: number | null;
+            /**
+             * @default off
+             * @enum {string}
+             */
+            tls_mode: "off" | "on" | "redirect";
             /** @default public_html */
             web_path: string;
         };
@@ -1160,6 +1165,13 @@ export interface components {
              */
             target_kind: "php" | "static" | "app";
             target_port?: number | null;
+            tls_checked_at?: number | null;
+            tls_error: string;
+            tls_expires_at?: number | null;
+            /** @enum {string} */
+            tls_mode: "off" | "on" | "redirect";
+            /** @enum {string} */
+            tls_status: "disabled" | "pending" | "active" | "error";
             txt_name: string;
             txt_value: string;
             user_id: number;
@@ -1398,6 +1410,8 @@ export interface components {
              */
             target_kind: "php" | "static" | "app";
             target_port?: number | null;
+            /** @enum {string} */
+            tls_mode?: "off" | "on" | "redirect";
             web_path?: string;
         };
         UpdateJob: {

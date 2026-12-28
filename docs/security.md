@@ -367,10 +367,11 @@ that user's database. That is the isolation boundary.
 
 ## Deliberate omissions
 
-- **No built-in certificate management.** No ACME client, certificate store, CA
-  or zone model in the core. TLS is operator-managed; the installer only ships
-  the HTTP-01 challenge route and a root-owned deploy hook for an external
-  client such as lego.
+- **Per-domain TLS delegates to external ACME.** The core stores only TLS
+  policy/status metadata and a root-owned certificate pair directory; no ACME
+  protocol implementation, CA, or DNS zone model lives in the panel. The root
+  helper invokes the configured `lego` client with fixed argv over HTTP-01 and
+  the panel remains network-isolated; wildcard DNS-01 is not managed.
 - **No general secret store or KMS.** Database access is by uid by default;
   application secrets live in user files. Only opt-in per-database password
   users are encrypted at rest with the local `secrets.key` (ADR-046); there is

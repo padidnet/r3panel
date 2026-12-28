@@ -87,6 +87,26 @@ pub struct Config {
     pub domain_reverify_days: i64,
     /// Grace hours before a failed re-validation removes the host.
     pub domain_reverify_grace_hours: i64,
+    /// Whether per-domain ACME issuance via the configured client is enabled.
+    pub acme_enabled: bool,
+    /// Contact email passed to the ACME client.
+    pub acme_email: String,
+    /// Absolute path to the lego binary.
+    pub acme_lego_bin: String,
+    /// ACME directory URL (must be HTTPS).
+    pub acme_server: String,
+    /// Root-only ACME account/certificate state directory.
+    pub acme_state_dir: PathBuf,
+    /// HTTP-01 webroot served by nginx before host routing.
+    pub acme_www_dir: PathBuf,
+    /// Root-only directory holding installed per-domain certificate pairs.
+    pub tls_domains_dir: PathBuf,
+    /// Generated nginx include with per-domain HTTPS server blocks.
+    pub nginx_tls_conf: PathBuf,
+    /// Renew certificates when fewer than this many days remain.
+    pub acme_renew_days: i64,
+    /// OpenSSL binary used to validate installed certificates.
+    pub openssl_bin: String,
     /// nginx JSON access log used for monthly bandwidth accounting.
     pub nginx_bandwidth_log: PathBuf,
     /// Bandwidth over-limit policy: `none`, `notify` or `http_limit`.
@@ -147,6 +167,16 @@ impl Default for Config {
             domain_verify_interval: 300,
             domain_reverify_days: 30,
             domain_reverify_grace_hours: 24,
+            acme_enabled: false,
+            acme_email: String::new(),
+            acme_lego_bin: "/usr/local/bin/lego".to_string(),
+            acme_server: "https://acme-v02.api.letsencrypt.org/directory".to_string(),
+            acme_state_dir: PathBuf::from("/var/lib/r3panel-acme"),
+            acme_www_dir: PathBuf::from("/var/lib/r3panel-acme-www"),
+            tls_domains_dir: PathBuf::from("/etc/r3panel/tls/domains"),
+            nginx_tls_conf: PathBuf::from("/etc/nginx/r3panel/generated/tls.conf"),
+            acme_renew_days: 30,
+            openssl_bin: "openssl".to_string(),
             nginx_bandwidth_log: PathBuf::from("/var/log/nginx/r3panel-bandwidth.log"),
             bandwidth_policy: "notify".to_string(),
             bandwidth_warn_percent: 80,
@@ -353,6 +383,60 @@ impl Config {
                 "nginx_bandwidth_log" => {
                     config.nginx_bandwidth_log = absolute(key, value)?;
                 }
+                "acme_enabled" => {
+                    config.acme_enabled = match value {
+                        "true" | "yes" | "1" => true,
+                        "false" | "no" | "0" => false,
+                        _ => {
+                            return Err(ConfigError::Syntax {
+                                line: index + 1,
+                                message: "acme_enabled must be true or false".to_string(),
+                            })
+                        }
+                    };
+                }
+                "acme_email" => {
+                    config.acme_email = label_text(key, value, 254, true).map_err(|message| {
+                        ConfigError::Syntax {
+                            line: index + 1,
+                            message,
+                        }
+                    })?;
+                }
+                "acme_lego_bin" => {
+                    config.acme_lego_bin = absolute(key, value)?.to_string_lossy().into_owned();
+                }
+                "acme_server" => {
+                    if !value.starts_with("https://")
+                        || value.len() > 512
+                        || value
+                            .chars()
+                            .any(|ch| ch.is_whitespace() || ch.is_control())
+                    {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "acme_server must be an https:// URL".to_string(),
+                        });
+                    }
+                    config.acme_server = value.to_string();
+                }
+                "acme_state_dir" => config.acme_state_dir = absolute(key, value)?,
+                "acme_www_dir" => config.acme_www_dir = absolute(key, value)?,
+                "tls_domains_dir" => config.tls_domains_dir = absolute(key, value)?,
+                "nginx_tls_conf" => config.nginx_tls_conf = absolute(key, value)?,
+                "acme_renew_days" => {
+                    config.acme_renew_days = value.parse().map_err(|_| ConfigError::Syntax {
+                        line: index + 1,
+                        message: "acme_renew_days must be an integer".to_string(),
+                    })?;
+                    if !(1..=90).contains(&config.acme_renew_days) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "acme_renew_days must be between 1 and 90".to_string(),
+                        });
+                    }
+                }
+                "openssl_bin" => config.openssl_bin = word(key, value)?,
                 "bandwidth_policy" => {
                     config.bandwidth_policy = word(key, value)?;
                     if !["none", "notify", "http_limit"].contains(&config.bandwidth_policy.as_str())

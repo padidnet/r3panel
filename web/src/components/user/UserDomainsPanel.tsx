@@ -13,6 +13,7 @@ import { domainStatusTone, formatDate } from "../../lib/format";
 import type { App, Domain, DomainPathRoute, PhpVersion, User, UserLimits, VerifyResponse } from "../../lib/types";
 
 type DomainKind = "php" | "static" | "app";
+type TlsMode = "off" | "on" | "redirect";
 
 interface IniState {
   memory_limit: string;
@@ -95,6 +96,7 @@ export function UserDomainsPanel(props: { user: User }) {
   const [extraOpen, setExtraOpen] = createSignal(false);
   const [extensions, setExtensions] = createSignal<string[]>([]);
   const [spa, setSpa] = createSignal(false);
+  const [tlsMode, setTlsMode] = createSignal<TlsMode>("off");
   const [appChoice, setAppChoice] = createSignal("");
   const [manualPort, setManualPort] = createSignal("");
   const [formError, setFormError] = createSignal("");
@@ -129,6 +131,7 @@ export function UserDomainsPanel(props: { user: User }) {
     setExtensions([]);
     setExtraOpen(false);
     setSpa(false);
+    setTlsMode("off");
     setAppChoice("");
     setManualPort("");
     setFormError("");
@@ -146,6 +149,7 @@ export function UserDomainsPanel(props: { user: User }) {
     setExtensions(parseExtensions(domain.php_extensions_json));
     setExtraOpen(false);
     setSpa(domain.spa_fallback);
+    setTlsMode(domain.tls_mode as TlsMode);
     setAppChoice(domain.app_id === null ? "" : String(domain.app_id));
     setManualPort(domain.app_id === null && domain.target_port !== null ? String(domain.target_port) : "");
     setFormError("");
@@ -158,6 +162,7 @@ export function UserDomainsPanel(props: { user: User }) {
     const body: Record<string, unknown> = {
       target_kind: kind(),
       web_path: kind() === "app" ? (webPath() || "public_html") : webPath(),
+      tls_mode: tlsMode(),
     };
     if (kind() === "php") {
       body.php = selectedVersion();
@@ -274,6 +279,32 @@ export function UserDomainsPanel(props: { user: User }) {
     { header: "Target", render: targetSummary },
     { header: "Status", render: (domain) => <Badge tone={domainStatusTone(domain.status)}>{domain.status}</Badge> },
     {
+      header: "TLS",
+      render: (domain) => (
+        <div class="copy-stack">
+          <Badge
+            tone={
+              domain.tls_status === "active"
+                ? "good"
+                : domain.tls_status === "error"
+                  ? "danger"
+                  : domain.tls_status === "pending"
+                    ? "warn"
+                    : "neutral"
+            }
+          >
+            {domain.tls_mode === "off" ? "off" : `${domain.tls_mode} · ${domain.tls_status}`}
+          </Badge>
+          <Show when={domain.tls_error}>
+            <span class="hint">{domain.tls_error}</span>
+          </Show>
+          <Show when={domain.tls_expires_at}>
+            <span class="hint">expires {formatDate(domain.tls_expires_at)}</span>
+          </Show>
+        </div>
+      ),
+    },
+    {
       header: "DNS verification",
       render: (domain) => (
         <div class="copy-stack">
@@ -365,6 +396,25 @@ export function UserDomainsPanel(props: { user: User }) {
                 </div>
               </Field>
             </div>
+            <Field
+              label="TLS mode"
+              hint="Automatic per-domain certificate via ACME. Redirect applies after the certificate is active."
+            >
+              <Select value={tlsMode()} onChange={(event) => setTlsMode(event.currentTarget.value as TlsMode)}>
+                <option value="off">Off</option>
+                <option value="on">Serve HTTPS</option>
+                <option value="redirect">Serve HTTPS + redirect HTTP</option>
+              </Select>
+            </Field>
+            <Show when={editing() && editing()!.tls_mode !== "off"}>
+              <div class="form-span">
+                <p class="hint">
+                  TLS status: <strong>{editing()!.tls_status}</strong>
+                  {editing()!.tls_expires_at ? ` · expires ${formatDate(editing()!.tls_expires_at)}` : ""}
+                  {editing()!.tls_error ? ` · ${editing()!.tls_error}` : ""}
+                </p>
+              </div>
+            </Show>
             <Show when={kind() !== "app"}>
               <Field label="Directory" hint="Relative to the user's home.">
                 <TextInput value={webPath()} placeholder="public_html" onInput={(event) => setWebPath(event.currentTarget.value)} />

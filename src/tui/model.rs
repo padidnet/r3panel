@@ -1543,6 +1543,11 @@ mod tests {
             verified_at: None,
             checked_at: None,
             failed_at: None,
+            tls_mode: "off".to_string(),
+            tls_status: "disabled".to_string(),
+            tls_expires_at: None,
+            tls_checked_at: None,
+            tls_error: String::new(),
         });
         data.databases.push(DatabaseRow {
             username: "alice".to_string(),
@@ -2013,6 +2018,11 @@ mod tests {
             verified_at: None,
             checked_at: None,
             failed_at: None,
+            tls_mode: "off".to_string(),
+            tls_status: "disabled".to_string(),
+            tls_expires_at: None,
+            tls_checked_at: None,
+            tls_error: String::new(),
         });
         state.screen = Screen::Domains;
         apply_key(&mut state, Key::Char('a'));

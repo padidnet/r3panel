@@ -686,6 +686,15 @@
             "nullable": true,
             "type": "integer"
           },
+          "tls_mode": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on",
+              "redirect"
+            ],
+            "type": "string"
+          },
           "web_path": {
             "default": "public_html",
             "type": "string"
@@ -1114,6 +1123,35 @@
             "nullable": true,
             "type": "integer"
           },
+          "tls_checked_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "tls_error": {
+            "type": "string"
+          },
+          "tls_expires_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "tls_mode": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on",
+              "redirect"
+            ],
+            "type": "string"
+          },
+          "tls_status": {
+            "enum": [
+              "disabled",
+              "pending",
+              "active",
+              "error"
+            ],
+            "type": "string"
+          },
           "txt_name": {
             "type": "string"
           },
@@ -1142,6 +1180,11 @@
           "spa_fallback",
           "status",
           "target_kind",
+          "tls_checked_at",
+          "tls_error",
+          "tls_expires_at",
+          "tls_mode",
+          "tls_status",
           "txt_name",
           "txt_value",
           "user_id",
@@ -2054,6 +2097,14 @@
             "minimum": 1024,
             "nullable": true,
             "type": "integer"
+          },
+          "tls_mode": {
+            "enum": [
+              "off",
+              "on",
+              "redirect"
+            ],
+            "type": "string"
           },
           "web_path": {
             "type": "string"
@@ -6166,5 +6217,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 22
+  "x-r3panel-schema-version": 23
 }
