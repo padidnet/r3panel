@@ -3313,7 +3313,6 @@ fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result
 }
 
 const ACME_RETRY_SECONDS: i64 = 3600;
-const ACME_RETRY_SECONDS: i64 = 3600;
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {

@@ -1033,7 +1033,7 @@ fn backup(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             let jobs = store.account_backups(id)?;
             if json {
-                print_json(&serde_json::json!(jobs
+                print_json(serde_json::json!(jobs
                     .iter()
                     .map(present::account_backup)
                     .collect::<Vec<_>>()));
