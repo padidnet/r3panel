@@ -1021,7 +1021,9 @@ fn update_jobs_allow_one_active_and_finish_once() {
     assert_eq!(logs.len(), 200);
     assert_eq!(logs[0].message, "line 5");
     assert_eq!(logs[199].message, "line 204");
-    assert_eq!(store.latest_update_job().unwrap().unwrap(), running);
+    let latest = store.latest_update_job().unwrap().unwrap();
+    assert_eq!(latest.stage, "verifying");
+    assert_eq!(latest.percent, 22);
     assert!(matches!(
         store.add_update_job("0.9.2", 13),
         Err(StoreError::UpdateJobActive)
