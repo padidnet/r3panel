@@ -159,8 +159,11 @@ async function waitForPanel(vm: KernelHandle, ui: LoaderUi, timeoutMs: number): 
   const started = Date.now();
   let attempts = 0;
   let exited = false;
-  void vm.exited.then(() => {
+  let lastError = "";
+  let lastLogged = -10;
+  void vm.exited.then((result) => {
     exited = true;
+    console.info("[r3panel-demo] VM exited", JSON.stringify(result));
   });
   while (Date.now() - started < timeoutMs) {
     if (exited) throw new Error("The Linux VM exited before the r3panel API became ready.");
@@ -171,23 +174,31 @@ async function waitForPanel(vm: KernelHandle, ui: LoaderUi, timeoutMs: number): 
       });
       if (response.ok) {
         await response.body?.cancel().catch(() => undefined);
+        console.info(`[r3panel-demo] panel healthy after ${Date.now() - started} ms (${attempts} probes)`);
         return;
       }
-      await response.body?.cancel().catch(() => undefined);
-    } catch {
-      // services are still starting
+      const text = await response.text().catch(() => "");
+      lastError = `HTTP ${response.status}: ${text.slice(0, 160)}`;
+    } catch (error) {
+      lastError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     }
     const elapsed = Math.round((Date.now() - started) / 1000);
+    if (elapsed - lastLogged >= 5) {
+      lastLogged = elapsed;
+      console.info(`[r3panel-demo] waiting for panel health ${elapsed}s: ${lastError}`);
+    }
     const percent = Math.min(91, 55 + (elapsed / (timeoutMs / 1000)) * 35);
     setStage(
       ui,
       "Booting Debian 13 services…",
-      `Waiting for systemd, nginx, PHP 8.4-FPM, MariaDB and r3panel (${elapsed}s)…`,
+      `Waiting for systemd, nginx, PHP 8.4-FPM, MariaDB and r3panel (${elapsed}s)${lastError ? ` · ${lastError}` : ""}`,
       percent,
     );
     await sleep(700);
   }
-  throw new Error(`r3panel did not become healthy inside the VM within ${Math.round(timeoutMs / 1000)} seconds.`);
+  throw new Error(
+    `r3panel did not become healthy inside the VM within ${Math.round(timeoutMs / 1000)} seconds. Last probe: ${lastError || "none"}`,
+  );
 }
 
 async function login(vm: KernelHandle, jar: CookieJar, username: string, password: string): Promise<void> {
@@ -342,10 +353,8 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
       },
       log: (message: string) => console.info("[unkernel]", message),
       onOutput: (bytes: Uint8Array) => {
-        if (import.meta.env.DEV) {
-          const text = new TextDecoder().decode(bytes);
-          if (text.trim()) console.debug("[guest]", text);
-        }
+        const text = new TextDecoder().decode(bytes);
+        if (text.trim()) console.info("[guest]", text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd());
       },
     });
 

@@ -126,13 +126,13 @@ log(`static server: ${url} (dist=${distDir})\n`);
 
 let browser;
 let ok = false;
+let consoleLines = [];
+let pageErrors = [];
+let consoleErrors = [];
 try {
   browser = await chromium.launch({ headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 }, deviceScaleFactor: 1 });
   const page = await context.newPage();
-  const pageErrors = [];
-  const consoleErrors = [];
-  const consoleLines = [];
   page.on("pageerror", (error) => pageErrors.push(String(error?.stack ?? error)));
   page.on("console", (message) => {
     const line = `[${message.type()}] ${message.text()}`;
@@ -181,11 +181,6 @@ try {
 
   log(`image bytes requested: ${imageBytes}\n`);
   log(`consoleLines=${consoleLines.length} consoleErrors=${consoleErrors.length} pageErrors=${pageErrors.length}\n`);
-  for (const line of consoleLines.filter((l) => l.startsWith("[error]") || l.startsWith("[requestfailed]") || l.startsWith("[warning]"))) {
-    log(`${line}\n`);
-  }
-  for (const line of pageErrors) log(`PAGEERROR ${line}\n`);
-  writeFileSync(join(outDir, "console.log"), `${consoleLines.join("\n")}\n`);
   if (!loaderHidden) throw new Error("demo loader was not hidden after boot");
   if (toggleCount < 6) throw new Error(`expected package switches, got ${toggleCount}`);
   if (before !== "true" || after !== "false") throw new Error(`PHP toggle did not PATCH: before=${before} after=${after}`);
@@ -206,6 +201,11 @@ try {
     } catch {}
   }
 } finally {
+  for (const line of consoleLines.filter((l) => l.startsWith("[error]") || l.startsWith("[warning]") || l.includes("[r3panel-demo]") || l.includes("[unkernel]") || l.includes("[guest]"))) {
+    log(`${line}\n`);
+  }
+  for (const line of pageErrors) log(`PAGEERROR ${line}\n`);
+  writeFileSync(join(outDir, "console.log"), `${consoleLines.join("\n")}\n`);
   await browser?.close().catch(() => undefined);
   await new Promise((r) => server.close(r));
 }

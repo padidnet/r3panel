@@ -174,6 +174,16 @@ jobs:
           set -euo pipefail
           node scripts/unkernel-demo/prepare-site.mjs
           ls -lh dist-demo dist-demo/demo | head -30
+      - name: Verify demo image boots in Node SDK with systemd
+        env:
+          DEMO_IMAGE: /tmp/unkernel-demo/artifact/r3panel-demo.erofs
+          VERIFY_OUT_DIR: ${{ github.workspace }}/smoke-out/verify
+        run: |
+          set -euo pipefail
+          mkdir -p "$VERIFY_OUT_DIR"
+          cp scripts/unkernel-demo/verify-image.mjs web/.verify-image.mjs
+          (cd web && node .verify-image.mjs)
+          rm -f web/.verify-image.mjs
       - name: Install Playwright Chromium
         run: |
           set -euo pipefail
