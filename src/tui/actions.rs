@@ -70,6 +70,10 @@ pub enum ActionKind {
     AddBackup,
     /// Remove backup metadata.
     RemoveBackup,
+    /// Queue a full-account backup archive.
+    CreateAccountBackup,
+    /// Queue a full-account restore/import.
+    RestoreAccountBackup,
     /// Add a cron job.
     AddCronJob,
     /// Update a cron job.
@@ -556,6 +560,18 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: P_NONE,
             form_fields: &["backup_id"],
         },
+        CreateAccountBackup => ActionSpec {
+            operation_id: "createUserBackup",
+            path_params: P_USER,
+            body_params: P_NONE,
+            form_fields: P_NONE,
+        },
+        RestoreAccountBackup => ActionSpec {
+            operation_id: "restoreUserBackup",
+            path_params: P_USER,
+            body_params: &["backup_id", "archive_path", "confirm"],
+            form_fields: &["backup_id", "archive_path"],
+        },
         AddCronJob => ActionSpec {
             operation_id: "addCronJob",
             path_params: P_USER,
@@ -653,7 +669,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 41] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 43] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -682,6 +698,8 @@ pub const ALL_ACTION_KINDS: [ActionKind; 41] = [
     ActionKind::RevealDatabasePassword,
     ActionKind::AddBackup,
     ActionKind::RemoveBackup,
+    ActionKind::CreateAccountBackup,
+    ActionKind::RestoreAccountBackup,
     ActionKind::AddCronJob,
     ActionKind::UpdateCronJob,
     ActionKind::SetCronEnabled,
@@ -730,6 +748,8 @@ impl ActionKind {
             RevealDatabasePassword => "Reveal database password",
             AddBackup => "Record database backup",
             RemoveBackup => "Remove backup record",
+            CreateAccountBackup => "Create account backup",
+            RestoreAccountBackup => "Restore account backup",
             AddCronJob => "Add cron job",
             UpdateCronJob => "Update cron job",
             SetCronEnabled => "Enable/disable cron job",
@@ -813,6 +833,8 @@ pub fn palette_for(
                     (UpdateApp, "Edit app"),
                     (DeleteApp, "Delete app"),
                     (AppAction, "Start/stop/restart app"),
+                    (CreateAccountBackup, "Create account backup"),
+                    (RestoreAccountBackup, "Restore account backup"),
                 ] {
                     add(kind, label, ctx.clone());
                 }
@@ -1312,6 +1334,16 @@ fn field_default(
             "Backup id",
             backup_id.map(|id| id.to_string()).unwrap_or_default(),
             "backup row id from details",
+        ),
+        (RestoreAccountBackup, "backup_id") => text(
+            "Backup id",
+            backup_id.map(|id| id.to_string()).unwrap_or_default(),
+            "completed backup job id or empty",
+        ),
+        (RestoreAccountBackup, "archive_path") => text(
+            "Archive path",
+            String::new(),
+            "relative path under the user home or empty",
         ),
         (SetAuditLimit, "limit") => text("Limit", "200".to_string(), "1-1000 records"),
         (RequestUpdate, "target_version") => text(
@@ -2087,6 +2119,30 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 database_id,
                 database_name,
                 backup_id,
+            })
+        }
+        CreateAccountBackup => {
+            let (user_id, username) = context_user(&form.context, data)?;
+            Ok(Effect::CreateAccountBackup { user_id, username })
+        }
+        RestoreAccountBackup => {
+            let (user_id, username) = context_user(&form.context, data)?;
+            let backup_id = optional_i64(v("backup_id"), "backup_id")?;
+            if backup_id.is_some_and(|id| id <= 0) {
+                return Err("`backup_id` must be positive".to_string());
+            }
+            let archive_path = optional_string(v("archive_path"));
+            if backup_id.is_none() && archive_path.is_none() {
+                return Err("provide `backup_id` or `archive_path`".to_string());
+            }
+            if backup_id.is_some() && archive_path.is_some() {
+                return Err("provide only one of `backup_id` or `archive_path`".to_string());
+            }
+            Ok(Effect::RestoreAccountBackup {
+                user_id,
+                username,
+                backup_id,
+                archive_path,
             })
         }
         AddCronJob => {

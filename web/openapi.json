@@ -197,6 +197,82 @@
       }
     },
     "schemas": {
+      "AccountBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_path": {
+            "type": "string"
+          },
+          "checksum_sha256": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "id": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "operation": {
+            "enum": [
+              "backup",
+              "restore"
+            ],
+            "type": "string"
+          },
+          "progress": {
+            "maximum": 100,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size_bytes": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "started_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "archive_path",
+          "checksum_sha256",
+          "created_at",
+          "error",
+          "finished_at",
+          "id",
+          "operation",
+          "progress",
+          "size_bytes",
+          "stage",
+          "started_at",
+          "status",
+          "user_id"
+        ],
+        "type": "object"
+      },
       "ApiToken": {
         "properties": {
           "created_at": {
@@ -1647,6 +1723,26 @@
         },
         "required": [
           "target_version",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "RestoreUserBackup": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_path": {
+            "type": "string"
+          },
+          "backup_id": {
+            "minimum": 1,
+            "nullable": true,
+            "type": "integer"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
           "confirm"
         ],
         "type": "object"
@@ -6217,5 +6313,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 23
+  "x-r3panel-schema-version": 24
 }

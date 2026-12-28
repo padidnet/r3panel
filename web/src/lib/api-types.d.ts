@@ -983,6 +983,23 @@ export interface components {
             used_bytes: number;
             warned: boolean;
         };
+        AccountBackup: {
+            archive_path: string;
+            checksum_sha256: string;
+            created_at: number;
+            error: string;
+            finished_at: number | null;
+            id: number;
+            /** @enum {string} */
+            operation: "backup" | "restore";
+            progress: number;
+            size_bytes: number;
+            stage: string;
+            started_at: number | null;
+            /** @enum {string} */
+            status: "pending" | "running" | "completed" | "failed";
+            user_id: number;
+        };
         Branding: {
             description: string;
             /** @description Embedded data:image URI or panel-relative / path configured by root. */
@@ -1295,6 +1312,11 @@ export interface components {
         };
         SetUserPackage: {
             package_id: number | null;
+        };
+        RestoreUserBackup: {
+            archive_path?: string;
+            backup_id?: number | null;
+            confirm: boolean;
         };
         Status: {
             active_rename_jobs: number;

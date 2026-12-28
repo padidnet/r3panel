@@ -22,6 +22,7 @@ pub mod accounts;
 pub mod api;
 pub mod apps;
 pub mod auth;
+pub mod backups;
 pub mod bandwidth;
 mod base64;
 pub mod config;

@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import { PageHeader } from "../components/ui/Feedback";
 import { UserAccountPanel } from "../components/user/UserAccountPanel";
 import { UserLimitsPanel } from "../components/user/UserLimitsPanel";
+import { UserBackupsPanel } from "../components/user/UserBackupsPanel";
 import { currentUser, refreshMe } from "../lib/session";
 
 export function AccountPage() {
@@ -16,6 +17,7 @@ export function AccountPage() {
           />
           <UserAccountPanel user={account()} onChanged={refreshMe} />
           <UserLimitsPanel user={account()} onChanged={refreshMe} />
+          <UserBackupsPanel user={account()} />
         </div>
       )}
     </Show>

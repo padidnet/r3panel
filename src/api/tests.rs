@@ -2825,7 +2825,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(23));
+    assert_eq!(status_value["schema_version"], json!(24));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -3100,7 +3100,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(23));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(24));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -3393,6 +3393,12 @@ fn optional_probe_accepted(
             .headers
             .push(("idempotency-key".to_string(), idempotency.to_string()));
     }
+    if operation == "restoreUserBackup" {
+        let _ = app.store.conn.execute(
+            "DELETE FROM account_backups WHERE status IN ('pending', 'running')",
+            [],
+        );
+    }
     let response = app.handle(request);
     assert!(
         (200..300).contains(&response.status),
@@ -3519,6 +3525,14 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         .store
         .add_cron_job(alice.id, "*/5 * * * *", "echo base", true, 60, 128, now)
         .unwrap();
+    let backup = app
+        .store
+        .create_account_backup(alice.id, "backup", "", now)
+        .unwrap();
+    app.store
+        .complete_account_backup(backup.id, "backups/opt.tar.gz", 1, "", now)
+        .unwrap();
+    let backup_job = app.store.account_backup(backup.id).unwrap().unwrap();
 
     let document: Value = serde_json::from_str(super::openapi::document()).unwrap();
     let params = [
@@ -3693,6 +3707,14 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "tls_mode" => json!("off"),
                     other => panic!("no optional probe value for updateUserDomain.{other}"),
                 },
+                ("restoreUserBackup", _) => {
+                    body.insert("confirm".into(), json!(true));
+                    match field.as_str() {
+                        "backup_id" => json!(backup_job.id),
+                        "archive_path" => json!("backups/import.tar.gz"),
+                        other => panic!("no optional probe value for restoreUserBackup.{other}"),
+                    }
+                }
                 ("addPackage", _) => {
                     body.insert("name".into(), json!(format!("opt{index}pkg")));
                     body.insert("default_php".into(), json!("8.2"));

@@ -572,6 +572,40 @@ fn execute(
                 "backup {backup_id} removed from {username}/{database_name}"
             ))
         }
+        Effect::CreateAccountBackup { user_id, username } => {
+            let job = ctrl(control::create_account_backup(
+                store,
+                config,
+                *user_id,
+                None,
+                now(),
+            ))?;
+            Ok(format!(
+                "backup job {} queued for {username} ({})",
+                job.id, job.status
+            ))
+        }
+        Effect::RestoreAccountBackup {
+            user_id,
+            username,
+            backup_id,
+            archive_path,
+        } => {
+            let job = ctrl(control::restore_account_backup(
+                store,
+                config,
+                *user_id,
+                *backup_id,
+                archive_path.as_deref(),
+                true,
+                None,
+                now(),
+            ))?;
+            Ok(format!(
+                "restore job {} queued for {username} from {} ({})",
+                job.id, job.archive_path, job.status
+            ))
+        }
         Effect::AddCronJob {
             user_id,
             username,

@@ -725,7 +725,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 23 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 24 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -741,7 +741,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 23 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 24 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -840,6 +840,51 @@ if printf 'pwd\nquit\n' | sshpass -p "$SHOP_PASSWORD" sftp \
     exit 1
 fi
 
+log "full account backup, restore and portable import"
+printf 'backup-probe-original\n' > /home/store/backup-probe.txt
+chown store:store /home/store/backup-probe.txt
+$MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; CREATE TABLE IF NOT EXISTS backup_probe (v VARCHAR(64)); DELETE FROM backup_probe; INSERT INTO backup_probe VALUES ('before-backup');"
+r3panel --config "$CONFIG" backup create store --json >/tmp/backup-create.json
+BACKUP_JOB_ID="$(jq -r .id /tmp/backup-create.json)"
+jq -e '.operation == "backup" and .status == "pending"' /tmp/backup-create.json >/dev/null
+run_helper
+wait_for "backup job completed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf backup list store --json |
+  jq -e --argjson id '"$BACKUP_JOB_ID"' '\''any(.[]; .id == $id and .status == "completed" and .progress == 100)'\'' >/dev/null'
+BACKUP_ARCHIVE="$(r3panel --config "$CONFIG" backup list store --json | jq -r --argjson id "$BACKUP_JOB_ID" '.[] | select(.id == $id) | .archive_path')"
+test -n "$BACKUP_ARCHIVE"
+test -f "/home/store/$BACKUP_ARCHIVE"
+test "$(stat -c '%U' "/home/store/$BACKUP_ARCHIVE")" = "store"
+test "$(stat -c '%a' "/home/store/$BACKUP_ARCHIVE")" = "600"
+printf 'backup-probe-mutated\n' > /home/store/backup-probe.txt
+chown store:store /home/store/backup-probe.txt
+$MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; UPDATE backup_probe SET v='after-backup';"
+r3panel --config "$CONFIG" backup restore store --backup-id "$BACKUP_JOB_ID" --confirm --json >/tmp/backup-restore.json
+RESTORE_JOB_ID="$(jq -r .id /tmp/backup-restore.json)"
+jq -e '.operation == "restore" and .status == "pending"' /tmp/backup-restore.json >/dev/null
+run_helper
+wait_for "restore job completed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf backup list store --json |
+  jq -e --argjson id '"$RESTORE_JOB_ID"' '\''any(.[]; .id == $id and .status == "completed" and .progress == 100)'\'' >/dev/null'
+grep -q '^backup-probe-original$' /home/store/backup-probe.txt
+test "$($MYSQL_BIN --protocol=socket -uroot -N -e 'SELECT v FROM store_shopdb.backup_probe')" = "before-backup"
+# Portable import from an uploaded archive path under the home (migration path).
+cp "/home/store/$BACKUP_ARCHIVE" /home/store/imported-export.tar.gz
+chown store:store /home/store/imported-export.tar.gz
+chmod 0600 /home/store/imported-export.tar.gz
+printf 'backup-probe-import-mutated\n' > /home/store/backup-probe.txt
+chown store:store /home/store/backup-probe.txt
+r3panel --config "$CONFIG" backup restore store --archive-path imported-export.tar.gz --confirm --json >/tmp/backup-import.json
+IMPORT_JOB_ID="$(jq -r .id /tmp/backup-import.json)"
+jq -e '.operation == "restore" and .archive_path == "imported-export.tar.gz"' /tmp/backup-import.json >/dev/null
+run_helper
+wait_for "import job completed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf backup list store --json |
+  jq -e --argjson id '"$IMPORT_JOB_ID"' '\''any(.[]; .id == $id and .status == "completed" and .progress == 100)'\'' >/dev/null'
+grep -q '^backup-probe-original$' /home/store/backup-probe.txt
+test "$($MYSQL_BIN --protocol=socket -uroot -N -e 'SELECT v FROM store_shopdb.backup_probe')" = "before-backup"
+$MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.backup_probe"
+
 log "safe signed updates: dry-run, verification failures, live update and rollback"
 UPDATE_TOOL=/usr/local/sbin/r3panel-update
 UPDATE_TEST=/tmp/r3panel-update-test
@@ -877,7 +922,7 @@ update_build_package() {
 case "\$1" in
     version) echo "r3panel $fake_version" ;;
     serve) exit 1 ;;
-    --config) echo '{"schema": 23}' ;;
+    --config) echo '{"schema": 24}' ;;
     *) exit 0 ;;
 esac
 FAKEBIN
@@ -1019,13 +1064,13 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 23 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 24 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
 [ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
 grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
-grep -q '^schema_after=23$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=24$' "$UPDATE_SUCCESS_BACKUP/meta"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"

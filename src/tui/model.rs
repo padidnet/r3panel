@@ -722,6 +722,24 @@ pub enum Effect {
         /// Backup id.
         backup_id: i64,
     },
+    /// Create a full-account backup job.
+    CreateAccountBackup {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+    },
+    /// Restore/import a full-account backup.
+    RestoreAccountBackup {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Existing completed backup job id, when selected.
+        backup_id: Option<i64>,
+        /// Relative archive path under the user's home, when supplied.
+        archive_path: Option<String>,
+    },
     /// Add a cron job.
     AddCronJob {
         /// Target user id.

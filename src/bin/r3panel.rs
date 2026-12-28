@@ -72,6 +72,8 @@ Commands:
                                   manage prefixed MariaDB databases and optional password users
   database backups|backup-add|backup-remove <user> <db-id> ...
                                   manage recorded database backup metadata
+  backup list|create|restore <user> ...
+                                  manage full-account file+database backup archives
   cron list|add|remove|enable|disable <user> ...
                                   manage the user's crontab entries
   token list|add|revoke <user> ... manage scoped API tokens (secret shown once)
@@ -167,6 +169,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         }
         "key" => key(&config_path, &rest[1..]),
         "database" => database(&config_path, &rest[1..]),
+        "backup" => backup(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
         "token" => token::run(&config_path, &rest[1..]),
         "update" => update::run(&config_path, &rest[1..]),
@@ -1012,6 +1015,111 @@ fn parse_domain_options(
         options.php_extensions_json = Some(serde_json::to_string(&extensions)?);
     }
     Ok(options)
+}
+
+fn backup(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("list") => {
+            let id = resolve_user(&store, args.get(1).ok_or("backup list needs a username or id")?)?;
+            no_extra_args(&args, 2, "usage: backup list <user> [--json]")?;
+            if store.user(id)?.is_none() {
+                return Err(format!("user {id} does not exist").into());
+            }
+            let jobs = store.account_backups(id)?;
+            if json {
+                print_json(&serde_json::json!(jobs
+                    .iter()
+                    .map(present::account_backup)
+                    .collect::<Vec<_>>()));
+            } else {
+                for job in jobs {
+                    println!(
+                        "{} user={} op={} status={} stage={} progress={} archive={} size={} error={}",
+                        job.id,
+                        job.user_id,
+                        job.operation,
+                        job.status,
+                        job.stage,
+                        job.progress,
+                        job.archive_path,
+                        job.size_bytes,
+                        job.error
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("create") => {
+            let id = resolve_user(&store, args.get(1).ok_or("backup create needs a username or id")?)?;
+            no_extra_args(&args, 2, "usage: backup create <user> [--json]")?;
+            let job = control::create_account_backup(&mut store, &config, id, None, now()?)?;
+            if json {
+                print_json(present::account_backup(&job));
+            } else {
+                println!("backup job {} queued for user {} ({})", job.id, id, job.status);
+            }
+            Ok(())
+        }
+        Some("restore") => {
+            let id = resolve_user(&store, args.get(1).ok_or("backup restore needs a username or id")?)?;
+            let mut backup_id = None;
+            let mut archive_path: Option<&str> = None;
+            let mut confirm = false;
+            let mut index = 2;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--backup-id" => {
+                        let value = args.get(index + 1).ok_or("--backup-id needs a value")?;
+                        backup_id = Some(
+                            value
+                                .parse::<i64>()
+                                .map_err(|_| "--backup-id must be an integer")?,
+                        );
+                        index += 2;
+                    }
+                    "--archive-path" => {
+                        archive_path = Some(
+                            args.get(index + 1)
+                                .ok_or("--archive-path needs a value")?
+                                .as_str(),
+                        );
+                        index += 2;
+                    }
+                    "--confirm" => {
+                        confirm = true;
+                        index += 1;
+                    }
+                    other => return Err(format!("unknown backup restore option `{other}`").into()),
+                }
+            }
+            let job = control::restore_account_backup(
+                &mut store,
+                &config,
+                id,
+                backup_id,
+                archive_path,
+                confirm,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::account_backup(&job));
+            } else {
+                println!(
+                    "restore job {} queued for user {} from {} ({})",
+                    job.id, id, job.archive_path, job.status
+                );
+            }
+            Ok(())
+        }
+        _ => Err("usage: backup list <user> | backup create <user> | backup restore <user> --backup-id N | --archive-path PATH --confirm [--json]".into()),
+    }
 }
 
 fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {

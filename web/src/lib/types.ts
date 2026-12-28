@@ -23,6 +23,7 @@ export type UserKey = Schemas["UserKey"];
 export type UserDatabase = Schemas["UserDatabase"];
 export type DatabaseCredentials = Schemas["DatabaseCredentials"];
 export type DatabaseBackup = Schemas["DatabaseBackup"];
+export type AccountBackup = Schemas["AccountBackup"];
 export type CronJob = Schemas["CronJob"];
 export type RenameJob = Schemas["RenameJob"];
 export type Status = Schemas["Status"];

@@ -79,6 +79,8 @@ pub struct Config {
     pub quota_backend: String,
     /// Root-only database of DNS-verified hostnames.
     pub verified_db: PathBuf,
+    /// Root-only staging directory for backup/restore jobs.
+    pub backup_work_dir: PathBuf,
     /// DNS TXT lookup binary (`dig` by default).
     pub dns_txt_bin: String,
     /// Minimum seconds between verification attempts for one host.
@@ -163,6 +165,7 @@ impl Default for Config {
             retention_days: 7,
             quota_backend: "auto".to_string(),
             verified_db: PathBuf::from("/var/lib/r3panel-verified/verified.db"),
+            backup_work_dir: PathBuf::from("/var/backups/r3panel/work"),
             dns_txt_bin: "dig".to_string(),
             domain_verify_interval: 300,
             domain_reverify_days: 30,
@@ -338,6 +341,7 @@ impl Config {
                     }
                 }
                 "verified_db" => config.verified_db = absolute(key, value)?,
+                "backup_work_dir" => config.backup_work_dir = absolute(key, value)?,
                 "dns_txt_bin" => config.dns_txt_bin = word(key, value)?,
                 "domain_verify_interval" => {
                     config.domain_verify_interval =

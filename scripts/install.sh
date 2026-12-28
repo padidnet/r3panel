@@ -288,6 +288,8 @@ fi
 ensure_dir /var/backups/r3panel 0700 root:root dir
 chown root:root /var/backups/r3panel
 record_line "data_dir|/var/backups/r3panel"
+ensure_dir /var/backups/r3panel/work 0700 root:root dir
+chown root:root /var/backups/r3panel/work
 ensure_dir /var/lib/r3panel-verified 0700 root:root dir
 chown root:root /var/lib/r3panel-verified
 record_line "data_dir|/var/lib/r3panel-verified"
@@ -912,6 +914,7 @@ Wants=mariadb.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=3600
 ExecStart=/usr/local/libexec/r3panel-helper reconcile
 
 # The helper is the only privileged code in the project. It needs /etc for
@@ -1255,6 +1258,7 @@ db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
 quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
+backup_work_dir = /var/backups/r3panel/work
 dns_txt_bin     = $DNS_TXT_BIN
 domain_verify_interval = 300
 domain_reverify_days = 30

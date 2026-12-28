@@ -8,8 +8,8 @@ use std::fmt;
 use std::io;
 
 use crate::{
-    accounts, apps, auth, config, cron, databases, domains, hosting, keys, names, os_password,
-    packages, php, queue, quota, secrets, store, tls, token, tokens, update_job,
+    accounts, apps, auth, backups, config, cron, databases, domains, hosting, keys, names,
+    os_password, packages, php, queue, quota, secrets, store, tls, token, tokens, update_job,
 };
 
 /// User lifecycle operation.
@@ -48,6 +48,8 @@ pub enum ControlError {
     Hosting(hosting::HostingError),
     /// Domain validation failed.
     Domain(domains::DomainError),
+    /// Backup archive validation failed.
+    Backup(backups::BackupError),
     /// Database name validation failed.
     Database(databases::DatabaseError),
     /// SSH key validation failed.
@@ -125,6 +127,7 @@ impl fmt::Display for ControlError {
         match self {
             Self::Hosting(error) => write!(f, "{error}"),
             Self::Domain(error) => write!(f, "{error}"),
+            Self::Backup(error) => write!(f, "{error}"),
             Self::Database(error) => write!(f, "{error}"),
             Self::Key(error) => write!(f, "{error}"),
             Self::Cron(error) => write!(f, "{error}"),
@@ -175,6 +178,12 @@ impl From<hosting::HostingError> for ControlError {
 impl From<domains::DomainError> for ControlError {
     fn from(error: domains::DomainError) -> Self {
         Self::Domain(error)
+    }
+}
+
+impl From<backups::BackupError> for ControlError {
+    fn from(error: backups::BackupError) -> Self {
+        Self::Backup(error)
     }
 }
 
@@ -2746,6 +2755,120 @@ fn require_php(config: &config::Config, php: &str) -> Result<(), ControlError> {
             php.to_string(),
         )))
     }
+}
+
+/// Reject concurrent backup/restore jobs for one user.
+fn reject_active_backup(store: &store::Store, user_id: i64) -> Result<(), ControlError> {
+    if store.active_account_backup(user_id)?.is_some() {
+        return Err(store::StoreError::BackupJobActive(user_id).into());
+    }
+    Ok(())
+}
+
+/// Queue a full account backup (home files plus every active database).
+pub fn create_account_backup(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::AccountBackup, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if matches!(user.state.as_str(), "deleting" | "deleted") {
+        return Err(ControlError::Feature(
+            "deleted users cannot be backed up".to_string(),
+        ));
+    }
+    reject_active_backup(store, user_id)?;
+    let job = store.create_account_backup(user_id, "backup", "", now)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "backup.create",
+        &format!("job {}", job.id),
+        now,
+    )?;
+    Ok(job)
+}
+
+/// Queue restore/import of a full account archive.
+///
+/// Exactly one of `backup_id` (an existing completed backup row) or
+/// `archive_path` (a relative file path under the user's home, for example an
+/// uploaded export) is required. Restore is destructive and requires
+/// `confirm = true`.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_account_backup(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    backup_id: Option<i64>,
+    archive_path: Option<&str>,
+    confirm: bool,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::AccountBackup, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if matches!(user.state.as_str(), "deleting" | "deleted") {
+        return Err(ControlError::Feature(
+            "deleted users cannot be restored".to_string(),
+        ));
+    }
+    if !confirm {
+        return Err(ControlError::Feature(
+            "restore requires confirm=true".to_string(),
+        ));
+    }
+    reject_active_backup(store, user_id)?;
+    let source = match (backup_id, archive_path) {
+        (Some(id), None) => {
+            if id <= 0 {
+                return Err(ControlError::Feature("backup_id is invalid".to_string()));
+            }
+            let backup = store
+                .account_backup(id)?
+                .filter(|job| job.user_id == user_id)
+                .ok_or_else(|| ControlError::Feature("backup does not exist".to_string()))?;
+            if backup.operation != "backup" || backup.status != "completed" {
+                return Err(ControlError::Feature(
+                    "backup_id must reference a completed backup".to_string(),
+                ));
+            }
+            backup.archive_path
+        }
+        (None, Some(path)) => backups::normalize_archive_path(path)?,
+        (Some(_), Some(_)) => {
+            return Err(ControlError::Feature(
+                "provide exactly one of backup_id or archive_path".to_string(),
+            ))
+        }
+        (None, None) => {
+            return Err(ControlError::Feature(
+                "provide backup_id or archive_path".to_string(),
+            ))
+        }
+    };
+    let job = store.create_account_backup(user_id, "restore", &source, now)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "backup.restore",
+        &format!("job {} source {}", job.id, source),
+        now,
+    )?;
+    Ok(job)
 }
 
 fn audit(

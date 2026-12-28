@@ -621,5 +621,29 @@
       "target_version",
       "confirm"
     ]
+  },
+  {
+    "key": "createUserBackup",
+    "operationId": "createUserBackup",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/backups",
+    "path_params": [
+      "user_id"
+    ],
+    "body_params": []
+  },
+  {
+    "key": "restoreUserBackup",
+    "operationId": "restoreUserBackup",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/backups/restore",
+    "path_params": [
+      "user_id"
+    ],
+    "body_params": [
+      "backup_id",
+      "archive_path",
+      "confirm"
+    ]
   }
 ]

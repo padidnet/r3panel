@@ -26,8 +26,9 @@ import { UserDatabasesPanel } from "../components/user/UserDatabasesPanel";
 import { UserCronPanel } from "../components/user/UserCronPanel";
 import { UserKeysPanel } from "../components/user/UserKeysPanel";
 import { UserTokensPanel } from "../components/user/UserTokensPanel";
+import { UserBackupsPanel } from "../components/user/UserBackupsPanel";
 
-type TabId = "account" | "limits" | "domains" | "apps" | "databases" | "cron" | "keys" | "tokens";
+type TabId = "account" | "limits" | "domains" | "apps" | "databases" | "backups" | "cron" | "keys" | "tokens";
 
 export function UserDetailPage() {
   const params = useParams();
@@ -78,6 +79,7 @@ export function UserDetailContent(props: {
     if (effective?.max_databases !== 0) {
       items.push({ id: "databases", label: "Databases", icon: <DatabaseIcon /> });
     }
+    items.push({ id: "backups", label: "Backups", icon: <ClockIcon /> });
     if (effective?.cron_enabled !== false) {
       items.push({ id: "cron", label: "Cronjobs", icon: <ClockIcon /> });
     }
@@ -152,6 +154,9 @@ export function UserDetailContent(props: {
               </Match>
               <Match when={tab() === "databases"}>
                 <UserDatabasesPanel user={account()} />
+              </Match>
+              <Match when={tab() === "backups"}>
+                <UserBackupsPanel user={account()} />
               </Match>
               <Match when={tab() === "cron"}>
                 <UserCronPanel user={account()} />

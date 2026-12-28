@@ -13,11 +13,14 @@
 
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
 
 use serde_json::{json, Value};
 
@@ -29,8 +32,8 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    apps, auth, config, control, cron, databases, domains, hosting, keys, map, names, os_password,
-    packages, php, plan, queue, quota, secrets, store, tls, txt, update_job,
+    apps, auth, backups, config, control, cron, databases, domains, hosting, keys, map, names,
+    os_password, packages, php, plan, queue, quota, secrets, store, tls, txt, update_job,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1566,7 +1569,8 @@ fn reconcile(
     bandwidth_tally::sync(config, store, now())?;
     purge(config, store, runner)?;
     sync_cron_schedule(config, store, runner)?;
-    sync_slices(config, store, runner)
+    sync_slices(config, store, runner)?;
+    sync_backup_jobs(config, store)
 }
 
 /// Converge one tenant to its desired state. Returns whether routing changed.
@@ -2828,6 +2832,487 @@ fn verify_domains(
     verified.retain(&present)
 }
 
+fn run_command_capture(program: &str, args: &[String]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{program} {} failed ({}): {}",
+            args.join(" "),
+            output.status,
+            tls::short_error(&stderr, 300)
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|_| format!("{program} output is not UTF-8"))
+}
+
+fn run_tenant_command(
+    program: &str,
+    args: &[String],
+    uid: u32,
+    gid: u32,
+    stdin: Option<&Path>,
+    stdout: Option<&Path>,
+) -> Result<(), String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    command.uid(uid).gid(gid);
+    if let Some(path) = stdin {
+        let file =
+            fs::File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+        command.stdin(Stdio::from(file));
+    } else {
+        command.stdin(Stdio::null());
+    }
+    if let Some(path) = stdout {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| format!("create {}: {error}", path.display()))?;
+        command.stdout(Stdio::from(file));
+    } else {
+        command.stdout(Stdio::null());
+    }
+    command.stderr(Stdio::piped());
+    let output = command
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{program} failed ({}): {}",
+            output.status,
+            tls::short_error(&stderr, 300)
+        ));
+    }
+    Ok(())
+}
+
+fn run_tar_to_mysql(
+    config: &config::Config,
+    archive: &Path,
+    member: &str,
+    database: &str,
+    username: &str,
+    uid: u32,
+    gid: u32,
+) -> Result<(), String> {
+    let mut tar = Command::new("tar")
+        .args(["-xOzf"])
+        .arg(archive)
+        .arg(member)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("tar: {error}"))?;
+    let Some(stdout) = tar.stdout.take() else {
+        return Err("tar stdout pipe missing".to_string());
+    };
+    let mut mysql = Command::new(&config.mysql_bin);
+    mysql
+        .args(["--protocol=socket", "--user", username, database])
+        .uid(uid)
+        .gid(gid)
+        .stdin(Stdio::from(stdout))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mysql_child = match mysql.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = tar.kill();
+            let _ = tar.wait();
+            return Err(format!("mysql: {error}"));
+        }
+    };
+    let tar_output = tar
+        .wait_with_output()
+        .map_err(|error| format!("tar wait: {error}"))?;
+    let mysql_output = mysql_child
+        .wait_with_output()
+        .map_err(|error| format!("mysql wait: {error}"))?;
+    if !tar_output.status.success() {
+        return Err(format!(
+            "tar extract {member} failed: {}",
+            tls::short_error(&String::from_utf8_lossy(&tar_output.stderr), 300)
+        ));
+    }
+    if !mysql_output.status.success() {
+        return Err(format!(
+            "database import {database} failed: {}",
+            tls::short_error(&String::from_utf8_lossy(&mysql_output.stderr), 300)
+        ));
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn ensure_backup_dirs(home: &Path, uid: u32, gid: u32) -> Result<(PathBuf, PathBuf), String> {
+    let metadata =
+        fs::symlink_metadata(home).map_err(|error| format!("{}: {error}", home.display()))?;
+    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+        return Err(format!("{} is not a directory", home.display()));
+    }
+    let state_dir = home.join(".r3panel");
+    let backups_dir = state_dir.join("backups");
+    for dir in [&state_dir, &backups_dir] {
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                    return Err(format!("{} is not a directory", dir.display()));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            }
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
+        std::os::unix::fs::chown(dir, Some(uid), Some(gid))
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    Ok((state_dir, backups_dir))
+}
+
+fn resolve_user_regular_file(home: &Path, relative: &str) -> Result<PathBuf, String> {
+    if !cfg!(test) {
+        let metadata =
+            fs::symlink_metadata(home).map_err(|error| format!("{}: {error}", home.display()))?;
+        if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+            return Err(format!("{} is not a directory", home.display()));
+        }
+    }
+    let mut current = home.to_path_buf();
+    for component in relative.split('/') {
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| format!("{}: {error}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("{} is a symlink", current.display()));
+        }
+    }
+    let metadata = fs::symlink_metadata(&current)
+        .map_err(|error| format!("{}: {error}", current.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!("{} is not a regular file", current.display()));
+    }
+    Ok(current)
+}
+
+fn execute_backup_job(
+    config: &config::Config,
+    store: &mut store::Store,
+    job: &store::AccountBackup,
+) -> Result<(String, u64, String), String> {
+    let user = store
+        .user(job.user_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "user no longer exists".to_string())?;
+    if matches!(user.state.as_str(), "deleting" | "deleted") {
+        return Err("user is deleting or deleted".to_string());
+    }
+    let home = names::home(&config.user_root, &user.username);
+    let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+    let gid = uid;
+    let (_, backups_dir) = ensure_backup_dirs(&home, uid, gid)?;
+    let databases: Vec<String> = store
+        .user_databases(user.id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|database| database.state == "active")
+        .map(|database| database.name)
+        .collect();
+    store
+        .update_account_backup_progress(job.id, "preparing", 15)
+        .map_err(|error| error.to_string())?;
+    ensure_private_root_work(&config.backup_work_dir)?;
+    let stage = config
+        .backup_work_dir
+        .join(format!("backup-{}-{}", job.id, now()));
+    if stage.exists() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    fs::create_dir(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
+    fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("{}: {error}", stage.display()))?;
+    let result = (|| -> Result<(String, u64, String), String> {
+        let manifest = backups::manifest_json(&user.username, job.created_at, &databases)
+            .map_err(|error| error.to_string())?;
+        fs::write(stage.join("manifest.json"), manifest.as_bytes())
+            .map_err(|error| format!("manifest: {error}"))?;
+        fs::create_dir(stage.join("databases"))
+            .map_err(|error| format!("databases staging dir: {error}"))?;
+        store
+            .update_account_backup_progress(job.id, "databases", 35)
+            .map_err(|error| error.to_string())?;
+        for database in &databases {
+            let dump_path = stage.join("databases").join(format!("{database}.sql"));
+            let args = vec![
+                "--protocol=socket".to_string(),
+                "--user".to_string(),
+                user.username.clone(),
+                "--single-transaction".to_string(),
+                "--quick".to_string(),
+                "--routines".to_string(),
+                "--events".to_string(),
+                "--hex-blob".to_string(),
+                "--triggers".to_string(),
+                database.clone(),
+            ];
+            run_tenant_command(
+                &config.mysqldump_bin,
+                &args,
+                uid,
+                gid,
+                None,
+                Some(&dump_path),
+            )?;
+            let metadata = fs::metadata(&dump_path)
+                .map_err(|error| format!("{}: {error}", dump_path.display()))?;
+            if metadata.len() == 0 {
+                return Err(format!("database dump {database} is empty"));
+            }
+        }
+        store
+            .update_account_backup_progress(job.id, "files", 60)
+            .map_err(|error| error.to_string())?;
+        let relative = backups::archive_path_for_job(job.id, job.created_at);
+        let _ = backups::normalize_archive_path(&relative).map_err(|error| error.to_string())?;
+        let final_path = home.join(&relative);
+        let temp_path = backups_dir.join(format!(".archive-{}.tmp", job.id));
+        let _ = fs::remove_file(&temp_path);
+        let tar_args = vec![
+            "-czf".to_string(),
+            temp_path.display().to_string(),
+            "--exclude=./.r3panel".to_string(),
+            "--transform=s#^\\./#home/#".to_string(),
+            "-C".to_string(),
+            stage.display().to_string(),
+            "manifest.json".to_string(),
+            "databases".to_string(),
+            "-C".to_string(),
+            home.display().to_string(),
+            ".".to_string(),
+        ];
+        run_command_capture("tar", &tar_args)?;
+        store
+            .update_account_backup_progress(job.id, "checksum", 90)
+            .map_err(|error| error.to_string())?;
+        let size = fs::metadata(&temp_path)
+            .map_err(|error| format!("{}: {error}", temp_path.display()))?
+            .len();
+        let checksum = sha256_file(&temp_path)?;
+        fs::rename(&temp_path, &final_path)
+            .map_err(|error| format!("{}: {error}", final_path.display()))?;
+        fs::set_permissions(&final_path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("{}: {error}", final_path.display()))?;
+        std::os::unix::fs::chown(&final_path, Some(uid), Some(gid))
+            .map_err(|error| format!("{}: {error}", final_path.display()))?;
+        Ok((relative, size, checksum))
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
+fn ensure_private_root_work(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                return Err(format!("{} is not a directory", path.display()));
+            }
+            if !cfg!(test) && metadata.uid() != 0 {
+                return Err(format!("{} must be root-owned", path.display()));
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    Ok(())
+}
+
+fn execute_restore_job(
+    config: &config::Config,
+    store: &mut store::Store,
+    job: &store::AccountBackup,
+) -> Result<(String, u64, String), String> {
+    let user = store
+        .user(job.user_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "user no longer exists".to_string())?;
+    if matches!(user.state.as_str(), "deleting" | "deleted") {
+        return Err("user is deleting or deleted".to_string());
+    }
+    let relative =
+        backups::normalize_archive_path(&job.archive_path).map_err(|error| error.to_string())?;
+    let home = names::home(&config.user_root, &user.username);
+    let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+    let gid = uid;
+    let archive = resolve_user_regular_file(&home, &relative)?;
+    store
+        .update_account_backup_progress(job.id, "validating", 15)
+        .map_err(|error| error.to_string())?;
+    let manifest_text = run_command_capture(
+        "tar",
+        &[
+            "-xOzf".to_string(),
+            archive.display().to_string(),
+            "manifest.json".to_string(),
+        ],
+    )?;
+    let manifest: Value =
+        serde_json::from_str(&manifest_text).map_err(|_| "backup manifest is not valid JSON")?;
+    let manifest_databases =
+        backups::validate_manifest(&manifest, &user.username).map_err(|error| error.to_string())?;
+    let listing = run_command_capture("tar", &["-tzf".to_string(), archive.display().to_string()])?;
+    let archive_database_files =
+        backups::validate_archive_listing(&listing).map_err(|error| error.to_string())?;
+    let mut expected_files: Vec<String> = manifest_databases
+        .iter()
+        .map(|name| format!("{name}.sql"))
+        .collect();
+    expected_files.sort();
+    if archive_database_files != expected_files {
+        return Err("archive database files do not match its manifest".to_string());
+    }
+    let active_databases: std::collections::BTreeSet<String> = store
+        .user_databases(user.id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|database| database.state == "active")
+        .map(|database| database.name)
+        .collect();
+    for database in &manifest_databases {
+        backups::validate_account_database(&user.username, database)
+            .map_err(|error| error.to_string())?;
+        if !active_databases.contains(database) {
+            return Err(format!(
+                "database {database} from the archive is not an active database for this account"
+            ));
+        }
+    }
+    store
+        .update_account_backup_progress(job.id, "restoring_files", 35)
+        .map_err(|error| error.to_string())?;
+    let extract_args = vec![
+        "-xzf".to_string(),
+        archive.display().to_string(),
+        "-C".to_string(),
+        home.display().to_string(),
+        "--strip-components=1".to_string(),
+        "--no-same-owner".to_string(),
+        "--no-same-permissions".to_string(),
+        "--no-overwrite-dir".to_string(),
+        "--wildcards".to_string(),
+        "home/*".to_string(),
+    ];
+    run_tenant_command("tar", &extract_args, uid, gid, None, None)?;
+    store
+        .update_account_backup_progress(job.id, "importing_databases", 75)
+        .map_err(|error| error.to_string())?;
+    for database in &manifest_databases {
+        run_tar_to_mysql(
+            config,
+            &archive,
+            &format!("databases/{database}.sql"),
+            database,
+            &user.username,
+            uid,
+            gid,
+        )?;
+    }
+    store
+        .update_account_backup_progress(job.id, "checksum", 95)
+        .map_err(|error| error.to_string())?;
+    let size = fs::metadata(&archive)
+        .map_err(|error| format!("{}: {error}", archive.display()))?
+        .len();
+    let checksum = sha256_file(&archive)?;
+    Ok((relative, size, checksum))
+}
+
+fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result<(), String> {
+    let now = now();
+    let ids = store
+        .recover_pending_account_backups(now)
+        .map_err(|error| error.to_string())?;
+    for id in ids {
+        let Some(job) = store
+            .claim_account_backup(id, now)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        let result = match job.operation.as_str() {
+            "backup" => execute_backup_job(config, store, &job),
+            "restore" => execute_restore_job(config, store, &job),
+            other => Err(format!("unknown backup operation {other}")),
+        };
+        match result {
+            Ok((path, size, checksum)) => {
+                store
+                    .complete_account_backup(job.id, &path, size, &checksum, now)
+                    .map_err(|error| error.to_string())?;
+                let _ = store.audit(
+                    None,
+                    Some(job.user_id),
+                    "backup.completed",
+                    &format!("job {} {} bytes={size} {path}", job.id, job.operation),
+                    now,
+                );
+            }
+            Err(error) => {
+                let short = tls::short_error(&error, 512);
+                eprintln!("backup job {} failed: {short}", job.id);
+                store
+                    .fail_account_backup(job.id, "failed", &short, now)
+                    .map_err(|error| error.to_string())?;
+                let _ = store.audit(
+                    None,
+                    Some(job.user_id),
+                    "backup.failed",
+                    &format!("job {} {}: {short}", job.id, job.operation),
+                    now,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+const ACME_RETRY_SECONDS: i64 = 3600;
 const ACME_RETRY_SECONDS: i64 = 3600;
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {

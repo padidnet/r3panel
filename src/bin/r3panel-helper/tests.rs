@@ -30,6 +30,7 @@ fn fixture(name: &str) -> Fixture {
         sshd_config: root.join("nginx/sshd.conf"),
         verified_db: root.join("verified/verified.db"),
         nginx_bandwidth_log: root.join("nginx/bandwidth.log"),
+        backup_work_dir: root.join("backup-work"),
         tls_domains_dir: root.join("tls/domains"),
         nginx_tls_conf: root.join("nginx/tls.conf"),
         acme_state_dir: root.join("acme"),

@@ -107,6 +107,7 @@ db_collation    = utf8mb4_unicode_ci
 retention_days  = 7
 quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
+backup_work_dir = /var/backups/r3panel/work
 dns_txt_bin     = dig
 domain_verify_interval = 300
 domain_reverify_days = 30

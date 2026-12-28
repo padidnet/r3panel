@@ -21,6 +21,7 @@ use crate::{control, domains, hosting, store, token, tokens};
 
 mod adminer;
 mod app_handlers;
+mod backup_handlers;
 mod bandwidth_handlers;
 mod files;
 mod metrics;
@@ -261,6 +262,9 @@ impl App {
             routes::Handler::RemoveDatabaseBackup => {
                 self.remove_database_backup(request, params[0], params[1], params[2])
             }
+            routes::Handler::ListUserBackups => self.list_user_backups(request, params[0]),
+            routes::Handler::CreateUserBackup => self.create_user_backup(request, params[0]),
+            routes::Handler::RestoreUserBackup => self.restore_user_backup(request, params[0]),
             routes::Handler::ListCronJobs => self.list_cron_jobs(request, params[0]),
             routes::Handler::AddCronJob => self.add_cron_job(request, params[0]),
             routes::Handler::UpdateCronJob => self.update_cron_job(request, params[0], params[1]),
@@ -1104,6 +1108,9 @@ fn map_store(error: store::StoreError) -> ApiError {
             "route prefix already exists on this domain",
         ),
         store::StoreError::MissingApp(_) => ApiError::not_found(),
+        store::StoreError::BackupJobActive(_) => {
+            ApiError::new(409, "conflict", "a backup or restore job is already active")
+        }
         store::StoreError::RenamePending(_) => {
             ApiError::new(409, "conflict", "rename is already pending for this user")
         }

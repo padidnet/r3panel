@@ -322,6 +322,25 @@ pub fn database_backup(backup: &store::DatabaseBackup) -> Value {
     })
 }
 
+/// One full-account backup/restore job.
+pub fn account_backup(job: &store::AccountBackup) -> Value {
+    json!({
+        "id": job.id,
+        "user_id": job.user_id,
+        "operation": job.operation,
+        "status": job.status,
+        "archive_path": job.archive_path,
+        "size_bytes": job.size_bytes,
+        "checksum_sha256": job.checksum_sha256,
+        "stage": job.stage,
+        "progress": job.progress,
+        "error": job.error,
+        "created_at": job.created_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    })
+}
+
 /// One admin-only rename maintenance job.
 pub fn rename_job(job: &store::RenameJob) -> Value {
     json!({

@@ -218,6 +218,8 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "appAction" => AppAction,
         "addDomainRoute" => AddDomainRoute,
         "deleteDomainRoute" => DeleteDomainRoute,
+        "createUserBackup" => CreateUserBackup,
+        "restoreUserBackup" => RestoreUserBackup,
         "checkUpdate" => CheckUpdate,
         "requestUpdate" => RequestUpdate,
         _ => return None,
@@ -256,6 +258,8 @@ enum Operation {
     AppAction,
     AddDomainRoute,
     DeleteDomainRoute,
+    CreateUserBackup,
+    RestoreUserBackup,
     CheckUpdate,
     RequestUpdate,
 }
@@ -461,6 +465,8 @@ impl Operation {
                 "web_path",
             ],
             DeleteDomainRoute => &["user_id", "host", "route_id"],
+            CreateUserBackup => &["user_id"],
+            RestoreUserBackup => &["user_id", "backup_id", "archive_path", "confirm"],
             CheckUpdate => &[],
             RequestUpdate => &["target_version", "confirm"],
         }
@@ -799,7 +805,8 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         | RemoveBackup => database,
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
         StartUser | StopUser | DeleteUser | SetUserPassword | SetUserDisabled | SetUserRole
-        | RenameUser | SetDisplayName | SetEmail | SetUserPackage | SetUserOverrides => user,
+        | RenameUser | SetDisplayName | SetEmail | SetUserPackage | SetUserOverrides
+        | CreateAccountBackup | RestoreAccountBackup => user,
         SetAuditLimit | CheckUpdate | RequestUpdate => ActionContext::default(),
     }
 }
@@ -1028,6 +1035,7 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "getUserApp" => ("app list", "Users detail apps"),
         "getUserAppLogs" => ("app logs", "Users detail app logs"),
         "listDomainRoutes" => ("domain route list", "Domains detail routes"),
+        "listUserBackups" => ("backup list", "Users detail backups"),
         _ => return None,
     })
 }
@@ -1075,7 +1083,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 26);
+    assert_eq!(mapped_reads, 27);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -1135,6 +1143,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
     let mut actual = extract_only_sets(include_str!("api.rs"));
     for source in [
         include_str!("api/user_handlers.rs"),
+        include_str!("api/backup_handlers.rs"),
         include_str!("api/users.rs"),
         include_str!("api/package_handlers.rs"),
         include_str!("api/app_handlers.rs"),
@@ -1160,7 +1169,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 25);
+    assert_eq!(expected.len(), 27);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {
@@ -1213,7 +1222,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 52, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 53, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template

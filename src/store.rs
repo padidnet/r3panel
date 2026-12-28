@@ -40,7 +40,8 @@ const SCHEMA_V20: &str = include_str!("../migrations/0020.sql");
 const SCHEMA_V21: &str = include_str!("../migrations/0021.sql");
 const SCHEMA_V22: &str = include_str!("../migrations/0022.sql");
 const SCHEMA_V23: &str = include_str!("../migrations/0023.sql");
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_V24: &str = include_str!("../migrations/0024.sql");
+const SCHEMA_VERSION: i64 = 24;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,6 +266,38 @@ pub struct DatabaseBackup {
     pub created_at: i64,
     /// When the recorded backup completed.
     pub completed_at: Option<i64>,
+}
+
+/// One full-account backup or restore/import job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountBackup {
+    /// Immutable job id.
+    pub id: i64,
+    /// Owning user.
+    pub user_id: i64,
+    /// `backup` or `restore`.
+    pub operation: String,
+    /// `pending`, `running`, `completed` or `failed`.
+    pub status: String,
+    /// Relative archive path under the user home (destination for backups,
+    /// source for restore/import).
+    pub archive_path: String,
+    /// Archive size in bytes when known.
+    pub size_bytes: u64,
+    /// Archive SHA-256 checksum when known.
+    pub checksum_sha256: String,
+    /// Current helper stage.
+    pub stage: String,
+    /// Helper progress percentage.
+    pub progress: u32,
+    /// Bounded error detail from the helper.
+    pub error: String,
+    /// When the job was requested.
+    pub created_at: i64,
+    /// When the helper started the job.
+    pub started_at: Option<i64>,
+    /// When the job finished or failed.
+    pub finished_at: Option<i64>,
 }
 
 /// One admin-only rename maintenance job.
@@ -517,6 +550,8 @@ pub enum StoreError {
     DuplicateDomainRoute(String),
     /// The app id does not exist for this user.
     MissingApp(i64),
+    /// An account backup/restore job is already pending or running for this user.
+    BackupJobActive(i64),
 }
 
 impl fmt::Display for StoreError {
@@ -556,6 +591,12 @@ impl fmt::Display for StoreError {
                 write!(f, "store: route `{prefix}` already exists on this domain")
             }
             Self::MissingApp(id) => write!(f, "store: app {id} does not exist"),
+            Self::BackupJobActive(id) => {
+                write!(
+                    f,
+                    "store: user {id} already has an active backup or restore job"
+                )
+            }
         }
     }
 }
@@ -607,6 +648,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V21)?;
             self.conn.execute_batch(SCHEMA_V22)?;
             self.conn.execute_batch(SCHEMA_V23)?;
+            self.conn.execute_batch(SCHEMA_V24)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -695,6 +737,10 @@ impl Store {
         }
         if version == 22 {
             self.conn.execute_batch(SCHEMA_V23)?;
+            version = 23;
+        }
+        if version == 23 {
+            self.conn.execute_batch(SCHEMA_V24)?;
         }
         self.schema_version()
     }
@@ -1773,6 +1819,196 @@ impl Store {
             params![backup_id, database_id, user_id],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Create a pending account backup/restore job.
+    pub fn create_account_backup(
+        &mut self,
+        user_id: i64,
+        operation: &str,
+        archive_path: &str,
+        now: i64,
+    ) -> Result<AccountBackup, StoreError> {
+        let tx = self.conn.transaction()?;
+        let exists: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM users WHERE id = ?1",
+            params![user_id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let inserted = tx.execute(
+            "INSERT INTO account_backups (user_id, operation, archive_path, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![user_id, operation, archive_path, now],
+        );
+        match inserted {
+            Ok(_) => {}
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::ConstraintViolation =>
+            {
+                return Err(StoreError::BackupJobActive(user_id));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(AccountBackup {
+            id,
+            user_id,
+            operation: operation.to_string(),
+            status: "pending".to_string(),
+            archive_path: archive_path.to_string(),
+            size_bytes: 0,
+            checksum_sha256: String::new(),
+            stage: String::new(),
+            progress: 0,
+            error: String::new(),
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+        })
+    }
+
+    /// All account backup/restore jobs for one user, newest first.
+    pub fn account_backups(&self, user_id: i64) -> Result<Vec<AccountBackup>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, operation, status, archive_path, size_bytes,
+                    checksum_sha256, stage, progress, error, created_at,
+                    started_at, finished_at
+               FROM account_backups WHERE user_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = statement.query_map(params![user_id], row_to_account_backup)?;
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row?);
+        }
+        Ok(jobs)
+    }
+
+    /// Look up one account backup/restore job.
+    pub fn account_backup(&self, id: i64) -> Result<Option<AccountBackup>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, operation, status, archive_path, size_bytes,
+                        checksum_sha256, stage, progress, error, created_at,
+                        started_at, finished_at
+                   FROM account_backups WHERE id = ?1",
+                params![id],
+                row_to_account_backup,
+            )
+            .optional()?)
+    }
+
+    /// Active pending/running backup/restore job for a user, if any.
+    pub fn active_account_backup(&self, user_id: i64) -> Result<Option<AccountBackup>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, user_id, operation, status, archive_path, size_bytes,
+                        checksum_sha256, stage, progress, error, created_at,
+                        started_at, finished_at
+                   FROM account_backups
+                  WHERE user_id = ?1 AND status IN ('pending', 'running')
+                  ORDER BY id DESC LIMIT 1",
+                params![user_id],
+                row_to_account_backup,
+            )
+            .optional()?)
+    }
+
+    /// Mark interrupted running backup jobs failed and return pending job ids.
+    pub fn recover_pending_account_backups(&mut self, now: i64) -> Result<Vec<i64>, StoreError> {
+        self.conn.execute(
+            "UPDATE account_backups
+                SET status = 'failed', stage = 'interrupted', progress = 0,
+                    error = 'helper was interrupted before the job finished',
+                    finished_at = ?1
+              WHERE status = 'running'",
+            params![now],
+        )?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM account_backups WHERE status = 'pending' ORDER BY id")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    /// Claim one pending backup/restore job.
+    pub fn claim_account_backup(
+        &mut self,
+        id: i64,
+        now: i64,
+    ) -> Result<Option<AccountBackup>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE account_backups
+                SET status = 'running', stage = 'preparing', progress = 5, started_at = ?1
+              WHERE id = ?2 AND status = 'pending'",
+            params![now, id],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        self.account_backup(id)
+    }
+
+    /// Update stage/progress for a running backup/restore job.
+    pub fn update_account_backup_progress(
+        &mut self,
+        id: i64,
+        stage: &str,
+        progress: u32,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE account_backups
+                SET stage = ?1, progress = MIN(100, ?2)
+              WHERE id = ?3 AND status = 'running'",
+            params![stage, i64::from(progress.min(100)), id],
+        )?;
+        Ok(())
+    }
+
+    /// Record a completed backup/restore job.
+    pub fn complete_account_backup(
+        &mut self,
+        id: i64,
+        archive_path: &str,
+        size_bytes: u64,
+        checksum_sha256: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE account_backups
+                SET status = 'completed', stage = 'completed', progress = 100,
+                    archive_path = ?1, size_bytes = ?2, checksum_sha256 = ?3,
+                    error = '', finished_at = ?4
+              WHERE id = ?5",
+            params![archive_path, size_bytes as i64, checksum_sha256, now, id],
+        )?;
+        Ok(())
+    }
+
+    /// Record a failed backup/restore job.
+    pub fn fail_account_backup(
+        &mut self,
+        id: i64,
+        stage: &str,
+        error: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE account_backups
+                SET status = 'failed', stage = ?1, error = ?2, finished_at = ?3
+              WHERE id = ?4",
+            params![stage, error, now, id],
+        )?;
+        Ok(())
     }
 
     /// Whether a user has an active (pending/running) rename job.
@@ -3270,6 +3506,24 @@ fn row_to_api_token(row: &Row<'_>) -> rusqlite::Result<ApiToken> {
         created_at: row.get(4)?,
         expires_at: row.get(5)?,
         last_used_at: row.get(6)?,
+    })
+}
+
+fn row_to_account_backup(row: &Row<'_>) -> rusqlite::Result<AccountBackup> {
+    Ok(AccountBackup {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        operation: row.get(2)?,
+        status: row.get(3)?,
+        archive_path: row.get(4)?,
+        size_bytes: row.get::<_, i64>(5)? as u64,
+        checksum_sha256: row.get(6)?,
+        stage: row.get(7)?,
+        progress: row.get::<_, i64>(8)? as u32,
+        error: row.get(9)?,
+        created_at: row.get(10)?,
+        started_at: row.get(11)?,
+        finished_at: row.get(12)?,
     })
 }
 
