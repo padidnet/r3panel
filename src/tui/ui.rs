@@ -143,10 +143,11 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
         line(
             "users",
             format!(
-                "{} total / {} running / {} stopped / {} error / {} disabled / {} root",
+                "{} total / {} running / {} stopped / {} suspended / {} error / {} disabled / {} root",
                 status.users_total,
                 status.users_running,
                 status.users_stopped,
+                status.users_suspended,
                 status.users_error,
                 status.users_disabled,
                 status.users_root
@@ -1278,6 +1279,7 @@ mod tests {
                 users_total: 2,
                 users_running: 1,
                 users_stopped: 1,
+                users_suspended: 0,
                 packages: 1,
                 domains_total: 1,
                 domains_verified: 1,
@@ -1306,6 +1308,8 @@ mod tests {
                     quota_mb: 1024,
                     quota_inodes: 5000,
                     deleted_at: None,
+                    suspended_at: None,
+                    suspended_reason: String::new(),
                     created_at: 10,
                     package_id: Some(7),
                 },
@@ -1322,6 +1326,8 @@ mod tests {
                     quota_mb: 0,
                     quota_inodes: 0,
                     deleted_at: None,
+                    suspended_at: None,
+                    suspended_reason: String::new(),
                     created_at: 11,
                     package_id: None,
                 },

@@ -2825,7 +2825,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(26));
+    assert_eq!(status_value["schema_version"], json!(27));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -3100,7 +3100,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(26));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(27));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -3372,7 +3372,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 27, "unexpected mutation request-body count");
+    assert_eq!(probed, 31, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3600,6 +3600,16 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         for (index, field) in optional.iter().enumerate() {
             let mut body = Map::new();
             let value = match (operation.as_str(), field.as_str()) {
+                ("login", "totp_code") => {
+                    body.insert("username".into(), json!("alice"));
+                    body.insert("password".into(), json!("correct horse battery"));
+                    json!("123456")
+                }
+                ("markNotificationsRead", _) => match field.as_str() {
+                    "id" => json!(1),
+                    "all" => json!(true),
+                    other => panic!("no optional probe value for markNotificationsRead.{other}"),
+                },
                 ("createApiToken", _) => {
                     body.insert("name".into(), json!(format!("opt{index}")));
                     body.insert("scopes".into(), json!(["files:read"]));
@@ -3643,6 +3653,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     body.insert("action".into(), json!("start"));
                     match field.as_str() {
                         "confirm" => json!(true),
+                        "reason" => json!("maintenance"),
                         other => panic!("no optional probe value for userAction.{other}"),
                     }
                 }
@@ -4053,4 +4064,264 @@ fn php_app_workers_deploy_and_diagnostics_are_account_scoped() {
         Some(r#"{"action":"deploy"}"#),
     ));
     assert_eq!(forbidden_deploy.status, 403);
+}
+
+#[test]
+fn totp_enrollment_login_recovery_and_disable_are_session_scoped() {
+    let mut fixture = fixture("totp-flow");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (cookie, csrf) = login(app, "alice", "correct horse battery");
+
+    let status = app.handle(authed("GET", "/v1/auth/totp", &cookie, "", None));
+    assert_eq!(status.status, 200);
+    let status = value(&status);
+    assert_eq!(status["enabled"], json!(false));
+    assert_eq!(status["pending"], json!(false));
+
+    let setup = app.handle(authed(
+        "POST",
+        "/v1/auth/totp/setup",
+        &cookie,
+        &csrf,
+        Some("{}"),
+    ));
+    assert_eq!(setup.status, 200, "{}", setup.body);
+    let setup = value(&setup);
+    let secret = crate::totp::decode_base32(setup["secret"].as_str().unwrap()).unwrap();
+    assert!(setup["otpauth_uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("otpauth://totp/r3panel:alice?"));
+
+    let invalid = app.handle(authed(
+        "POST",
+        "/v1/auth/totp/enable",
+        &cookie,
+        &csrf,
+        Some(r#"{"code":"000000"}"#),
+    ));
+    assert_eq!(invalid.status, 400);
+
+    let enable_code = crate::totp::totp_at(&secret, now() as u64, 6);
+    let enabled = app.handle(authed(
+        "POST",
+        "/v1/auth/totp/enable",
+        &cookie,
+        &csrf,
+        Some(&json!({ "code": enable_code }).to_string()),
+    ));
+    assert_eq!(enabled.status, 200, "{}", enabled.body);
+    let recovery = value(&enabled)["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(recovery.len(), 8);
+
+    let status = app.handle(authed("GET", "/v1/auth/totp", &cookie, "", None));
+    let status = value(&status);
+    assert_eq!(status["enabled"], json!(true));
+    assert_eq!(status["recovery_codes_remaining"], json!(8));
+
+    // Password alone no longer creates a session while TOTP is enabled.
+    let missing = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"alice","password":"correct horse battery"}"#),
+    ));
+    assert_eq!(missing.status, 401);
+    assert_eq!(value(&missing)["code"], json!("totp_required"));
+    assert!(missing.set_cookie.is_none());
+
+    // A future time step verifies against the stored secret directly.
+    let future = now() + 30;
+    let future_code = crate::totp::totp_at(&secret, future as u64, 6);
+    assert!(crate::control::verify_totp(
+        &mut app.store,
+        &app.config,
+        alice.id,
+        &future_code,
+        future
+    )
+    .unwrap());
+
+    // Recovery codes are single-use login factors.
+    let login_body = json!({
+        "username": "alice",
+        "password": "correct horse battery",
+        "totp_code": recovery[0],
+    });
+    let logged_in = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(&login_body.to_string()),
+    ));
+    assert_eq!(logged_in.status, 200, "{}", logged_in.body);
+    let reused = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(&login_body.to_string()),
+    ));
+    assert_eq!(reused.status, 401);
+
+    let wrong_password = app.handle(authed(
+        "POST",
+        "/v1/auth/totp/disable",
+        &cookie,
+        &csrf,
+        Some(&json!({"password": "wrong password", "code": recovery[1]}).to_string()),
+    ));
+    assert_eq!(wrong_password.status, 400);
+    let disabled = app.handle(authed(
+        "POST",
+        "/v1/auth/totp/disable",
+        &cookie,
+        &csrf,
+        Some(&json!({"password": "correct horse battery", "code": recovery[1]}).to_string()),
+    ));
+    assert_eq!(disabled.status, 200, "{}", disabled.body);
+    let status = app.handle(authed("GET", "/v1/auth/totp", &cookie, "", None));
+    assert_eq!(value(&status)["enabled"], json!(false));
+    let plain = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"alice","password":"correct horse battery"}"#),
+    ));
+    assert_eq!(plain.status, 200);
+}
+
+#[test]
+fn suspension_blocks_access_and_notifications_are_scoped_and_markable() {
+    let mut fixture = fixture("suspend-notifications");
+    let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
+
+    let forbidden = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/actions", alice.id),
+        &bob_cookie,
+        &bob_csrf,
+        Some(r#"{"action":"suspend","reason":"no"}"#),
+    ));
+    assert_eq!(forbidden.status, 403);
+
+    let suspended = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/actions", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"action":"suspend","reason":"abuse report"}"#),
+    ));
+    assert_eq!(suspended.status, 200, "{}", suspended.body);
+    let suspended_value = value(&suspended);
+    assert_eq!(suspended_value["state"], json!("suspended"));
+    assert_eq!(suspended_value["suspended_reason"], json!("abuse report"));
+    assert!(suspended_value["suspended_at"].as_i64().unwrap() > 0);
+
+    // Existing sessions and fresh logins fail closed while suspended.
+    let me = app.handle(authed("GET", "/v1/auth/me", &alice_cookie, "", None));
+    assert_eq!(me.status, 401);
+    let login_attempt = app.handle(request(
+        "POST",
+        "/v1/auth/login",
+        Some(r#"{"username":"alice","password":"correct horse battery"}"#),
+    ));
+    assert_eq!(login_attempt.status, 401);
+
+    let resumed = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/actions", alice.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"action":"resume"}"#),
+    ));
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    let resumed_value = value(&resumed);
+    assert_eq!(resumed_value["state"], json!("stopped"));
+    assert_eq!(resumed_value["suspended_at"], Value::Null);
+    assert_eq!(resumed_value["suspended_reason"], json!(""));
+
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let notifications = app.handle(authed(
+        "GET",
+        "/v1/auth/notifications",
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert_eq!(notifications.status, 200);
+    let items = value(&notifications);
+    let items = items.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items
+        .iter()
+        .any(|item| item["message"].as_str().unwrap().contains("suspended")));
+    let first_id = items[0]["id"].as_i64().unwrap();
+
+    let forbidden_read = app.handle(authed(
+        "POST",
+        "/v1/auth/notifications/read",
+        &bob_cookie,
+        &bob_csrf,
+        Some(&json!({"id": first_id}).to_string()),
+    ));
+    assert_eq!(forbidden_read.status, 200);
+    assert_eq!(value(&forbidden_read)["updated"], json!(0));
+
+    let empty = app.handle(authed(
+        "POST",
+        "/v1/auth/notifications/read",
+        &alice_cookie,
+        &alice_csrf,
+        Some("{}"),
+    ));
+    assert_eq!(empty.status, 400);
+
+    let read_one = app.handle(authed(
+        "POST",
+        "/v1/auth/notifications/read",
+        &alice_cookie,
+        &alice_csrf,
+        Some(&json!({"id": first_id}).to_string()),
+    ));
+    assert_eq!(read_one.status, 200);
+    assert_eq!(value(&read_one)["updated"], json!(1));
+    let read_all = app.handle(authed(
+        "POST",
+        "/v1/auth/notifications/read",
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"all":true}"#),
+    ));
+    assert_eq!(read_all.status, 200);
+    assert_eq!(value(&read_all)["updated"], json!(1));
+    let after = app.handle(authed(
+        "GET",
+        "/v1/auth/notifications",
+        &alice_cookie,
+        "",
+        None,
+    ));
+    assert!(value(&after)
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| !item["read_at"].is_null()));
+
+    // The last active root cannot be suspended.
+    let last_root = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/actions", admin.id),
+        &root_cookie,
+        &root_csrf,
+        Some(r#"{"action":"suspend","reason":"lockout"}"#),
+    ));
+    assert_eq!(last_root.status, 403, "{}", last_root.body);
 }

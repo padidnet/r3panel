@@ -338,28 +338,67 @@ impl App {
         require_csrf(&auth, request)?;
         let id = super::parse_user_id(id)?;
         let body = object(request)?;
-        only(&body, &["action", "confirm"])?;
-        let action = match field_str(&body, "action")? {
-            "start" => control::UserAction::Start,
-            "stop" => control::UserAction::Stop,
+        only(&body, &["action", "confirm", "reason"])?;
+        let reason = match body.get("reason") {
+            None | Some(Value::Null) => "",
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| ApiError::bad("`reason` must be a string"))?,
+        };
+        let action_name = field_str(&body, "action")?;
+        self.user_target(&auth, id)?;
+        let user = match action_name {
+            "start" => control::user_action(
+                &mut self.store,
+                &self.config,
+                id,
+                control::UserAction::Start,
+                Some(auth.user.id),
+                now(),
+            ),
+            "stop" => control::user_action(
+                &mut self.store,
+                &self.config,
+                id,
+                control::UserAction::Stop,
+                Some(auth.user.id),
+                now(),
+            ),
             "delete" => {
                 self.require_root(&auth)?;
                 if body.get("confirm").and_then(Value::as_bool) != Some(true) {
                     return Err(ApiError::bad("delete requires `confirm: true`"));
                 }
-                control::UserAction::Delete
+                control::user_action(
+                    &mut self.store,
+                    &self.config,
+                    id,
+                    control::UserAction::Delete,
+                    Some(auth.user.id),
+                    now(),
+                )
             }
-            _ => return Err(ApiError::bad("action must be start, stop or delete")),
-        };
-        self.user_target(&auth, id)?;
-        let user = control::user_action(
-            &mut self.store,
-            &self.config,
-            id,
-            action,
-            Some(auth.user.id),
-            now(),
-        )
+            "suspend" => {
+                self.require_root(&auth)?;
+                control::suspend_user(
+                    &mut self.store,
+                    &self.config,
+                    id,
+                    reason,
+                    Some(auth.user.id),
+                    now(),
+                )
+            }
+            "resume" => {
+                self.require_root(&auth)?;
+                control::resume_user(&mut self.store, &self.config, id, Some(auth.user.id), now())
+            }
+            _ => {
+                return Err(ApiError::bad(
+                    "action must be start, stop, suspend, resume or delete",
+                ))
+            }
+        }
         .map_err(map_control)?;
         Ok(super::Response::json(200, present::user(&user)))
     }

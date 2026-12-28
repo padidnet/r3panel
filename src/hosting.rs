@@ -33,6 +33,8 @@ pub enum State {
     Stopping,
     /// Web requests stopped and cron disabled; file access remains available.
     Stopped,
+    /// Account suspended: web, files, databases, cron and panel login blocked.
+    Suspended,
     /// Deletion in progress.
     Deleting,
     /// Deleted; data retained for a grace period before purge.
@@ -49,6 +51,7 @@ impl State {
             Self::Running => "running",
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
+            Self::Suspended => "suspended",
             Self::Deleting => "deleting",
             Self::Deleted => "deleted",
             Self::Error => "error",
@@ -62,6 +65,7 @@ impl State {
             "running" => Self::Running,
             "stopping" => Self::Stopping,
             "stopped" => Self::Stopped,
+            "suspended" => Self::Suspended,
             "deleting" => Self::Deleting,
             "deleted" => Self::Deleted,
             "error" => Self::Error,

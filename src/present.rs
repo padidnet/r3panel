@@ -14,6 +14,8 @@ pub fn user(user: &store::User) -> Value {
         "role": user.role,
         "disabled": user.disabled,
         "state": user.state,
+        "suspended_at": user.suspended_at,
+        "suspended_reason": user.suspended_reason,
         "root": user.root,
         "php": user.php,
         "quota_mb": user.quota_mb,
@@ -119,6 +121,7 @@ pub fn status(status: &crate::system::Status) -> Value {
         "users_total": status.users_total,
         "users_running": status.users_running,
         "users_stopped": status.users_stopped,
+        "users_suspended": status.users_suspended,
         "users_error": status.users_error,
         "users_disabled": status.users_disabled,
         "users_root": status.users_root,
@@ -518,6 +521,36 @@ pub fn app_diagnostics(view: &crate::control::AppDiagnosticsView) -> Value {
     })
 }
 
+/// One notification inbox entry.
+pub fn notification(item: &store::Notification) -> Value {
+    json!({
+        "id": item.id,
+        "user_id": item.user_id,
+        "category": item.category,
+        "severity": item.severity,
+        "message": item.message,
+        "created_at": item.created_at,
+        "read_at": item.read_at,
+    })
+}
+
+/// TOTP enrollment status.
+pub fn totp_status(status: &crate::control::TotpStatus) -> Value {
+    json!({
+        "enabled": status.enabled,
+        "pending": status.pending,
+        "recovery_codes_remaining": status.recovery_codes_remaining,
+    })
+}
+
+/// Pending TOTP enrollment material.
+pub fn totp_setup(setup: &crate::control::TotpSetup) -> Value {
+    json!({
+        "secret": setup.secret,
+        "otpauth_uri": setup.otpauth_uri,
+    })
+}
+
 /// One optional domain sub-path route.
 pub fn domain_route(route: &store::DomainPathRoute) -> Value {
     json!({
@@ -589,6 +622,8 @@ mod tests {
             quota_mb: 2048,
             quota_inodes: 0,
             deleted_at: None,
+            suspended_at: None,
+            suspended_reason: String::new(),
             created_at: 1,
             package_id: None,
         }

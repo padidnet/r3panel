@@ -1539,6 +1539,9 @@
         "password": {
           "type": "string"
         },
+        "totp_code": {
+          "type": "string"
+        },
         "username": {
           "type": "string"
         }
@@ -1562,6 +1565,62 @@
         "user",
         "csrf"
       ],
+      "type": "object"
+    },
+    "Notification": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "integer"
+        },
+        "id": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "read_at": {
+          "nullable": true,
+          "type": "integer"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ],
+          "type": "string"
+        },
+        "user_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "category",
+        "created_at",
+        "id",
+        "message",
+        "read_at",
+        "severity",
+        "user_id"
+      ],
+      "type": "object"
+    },
+    "NotificationRead": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "type": "boolean"
+        },
+        "id": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "Ok": {
@@ -2011,6 +2070,9 @@
         "users_stopped": {
           "type": "integer"
         },
+        "users_suspended": {
+          "type": "integer"
+        },
         "users_total": {
           "type": "integer"
         },
@@ -2019,33 +2081,34 @@
         }
       },
       "required": [
-        "version",
-        "schema_version",
-        "state_dir",
-        "user_root",
-        "run_dir",
-        "users_total",
-        "users_running",
-        "users_stopped",
-        "users_error",
-        "users_disabled",
-        "users_root",
-        "packages",
-        "domains_total",
-        "domains_verified",
-        "domains_pending",
-        "domains_failing",
-        "databases_active",
-        "databases_deleting",
-        "database_backups",
-        "ssh_keys",
-        "cron_jobs",
-        "queue_pending",
         "active_rename_jobs",
-        "secrets_key_ready",
+        "bandwidth_limited_users",
         "bandwidth_period",
         "bandwidth_used_bytes",
-        "bandwidth_limited_users"
+        "cron_jobs",
+        "database_backups",
+        "databases_active",
+        "databases_deleting",
+        "domains_failing",
+        "domains_pending",
+        "domains_total",
+        "domains_verified",
+        "packages",
+        "queue_pending",
+        "run_dir",
+        "schema_version",
+        "secrets_key_ready",
+        "ssh_keys",
+        "state_dir",
+        "user_root",
+        "users_disabled",
+        "users_error",
+        "users_root",
+        "users_running",
+        "users_stopped",
+        "users_suspended",
+        "users_total",
+        "version"
       ],
       "type": "object"
     },
@@ -2207,6 +2270,92 @@
         "domains",
         "helper",
         "bandwidth"
+      ],
+      "type": "object"
+    },
+    "TotpCode": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "TotpDisable": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "password": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "password",
+        "code"
+      ],
+      "type": "object"
+    },
+    "TotpRecoveryCodes": {
+      "additionalProperties": false,
+      "properties": {
+        "recovery_codes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "recovery_codes"
+      ],
+      "type": "object"
+    },
+    "TotpSetup": {
+      "additionalProperties": false,
+      "properties": {
+        "otpauth_uri": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret",
+        "otpauth_uri"
+      ],
+      "type": "object"
+    },
+    "TotpStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "recovery_codes_remaining": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "pending",
+        "recovery_codes_remaining"
       ],
       "type": "object"
     },
@@ -2797,6 +2946,13 @@
         "state": {
           "type": "string"
         },
+        "suspended_at": {
+          "nullable": true,
+          "type": "integer"
+        },
+        "suspended_reason": {
+          "type": "string"
+        },
         "unix_user": {
           "type": "string"
         },
@@ -2805,21 +2961,23 @@
         }
       },
       "required": [
-        "id",
-        "username",
+        "crontab",
+        "database_user",
+        "disabled",
         "display_name",
         "email",
-        "role",
-        "disabled",
-        "state",
-        "root",
+        "id",
+        "package_id",
         "php",
-        "quota_mb",
         "quota_inodes",
+        "quota_mb",
+        "role",
+        "root",
+        "state",
+        "suspended_at",
+        "suspended_reason",
         "unix_user",
-        "database_user",
-        "crontab",
-        "package_id"
+        "username"
       ],
       "type": "object"
     },
@@ -2830,12 +2988,18 @@
           "enum": [
             "start",
             "stop",
+            "suspend",
+            "resume",
             "delete"
           ],
           "type": "string"
         },
         "confirm": {
           "type": "boolean"
+        },
+        "reason": {
+          "maxLength": 256,
+          "type": "string"
         }
       },
       "required": [

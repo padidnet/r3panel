@@ -34,8 +34,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 26);
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.schema_version().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 27);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -72,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -650,7 +650,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -691,7 +691,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -781,7 +781,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -862,7 +862,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -927,7 +927,7 @@ fn v17_database_migrates_to_current_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -1058,7 +1058,7 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 26);
+    assert_eq!(copy.schema_version().unwrap(), 27);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());
@@ -1093,7 +1093,7 @@ fn v18_database_migrates_to_v19_with_email() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.email, "");
     store.set_email("shop", "shop@example.com", 2).unwrap();
@@ -1135,7 +1135,7 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
             2,
         )
         .unwrap();
-    assert_eq!(store.migrate().unwrap(), 26);
+    assert_eq!(store.migrate().unwrap(), 27);
     let preserved = store.app_by_id(existing.id).unwrap().unwrap();
     assert_eq!(preserved.name, "bot");
     let php = store
@@ -1207,4 +1207,79 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
     let failed = store.app_deployment(second.id).unwrap().unwrap();
     assert_eq!(failed.error, "boom");
     assert_eq!(failed.output, "details");
+}
+
+#[test]
+fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
+    let path = temp_db("migrate-v26");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22,
+            SCHEMA_V23, SCHEMA_V24, SCHEMA_V25, SCHEMA_V26,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 26);
+    let user = add(&mut store, "shop", 30_000);
+    assert_eq!(store.migrate().unwrap(), 27);
+    let suspended = store
+        .suspend_user(user.id, "abuse report", 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(suspended.state, "suspended");
+    assert_eq!(suspended.suspended_at, Some(10));
+    assert_eq!(suspended.suspended_reason, "abuse report");
+    let resumed = store.resume_user(user.id, 11).unwrap().unwrap();
+    assert_eq!(resumed.state, "stopped");
+    assert_eq!(resumed.suspended_at, None);
+    assert_eq!(resumed.suspended_reason, "");
+
+    let sealed = crate::secrets::SealedSecret {
+        nonce: "a".repeat(24),
+        ciphertext: "b".repeat(64),
+    };
+    store.upsert_totp_setup(user.id, &sealed, 12).unwrap();
+    let record = store.totp(user.id).unwrap().unwrap();
+    assert!(!record.enabled);
+    assert_eq!(record.last_used_step, -1);
+    let hash = vec![7u8; 32];
+    store
+        .enable_totp(user.id, 42, std::slice::from_ref(&hash), 13)
+        .unwrap();
+    let record = store.totp(user.id).unwrap().unwrap();
+    assert!(record.enabled);
+    assert_eq!(record.last_used_step, 42);
+    assert_eq!(store.recovery_codes_remaining(user.id).unwrap(), 1);
+    assert!(store.consume_recovery_code(user.id, &hash, 14).unwrap());
+    assert!(!store.consume_recovery_code(user.id, &hash, 15).unwrap());
+    assert_eq!(store.recovery_codes_remaining(user.id).unwrap(), 0);
+    store.update_totp_last_used(user.id, 50).unwrap();
+    assert_eq!(store.totp(user.id).unwrap().unwrap().last_used_step, 50);
+
+    let first = store
+        .add_notification(user.id, "backup", "info", "Backup complete", 20)
+        .unwrap();
+    let second = store
+        .add_notification(user.id, "quota", "warning", "Over quota", 21)
+        .unwrap();
+    assert_eq!(store.unread_notifications(user.id).unwrap(), 2);
+    let listed = store.notifications(user.id, 10).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, second.id);
+    assert_eq!(listed[1].id, first.id);
+    assert_eq!(
+        store
+            .mark_notifications_read(user.id, Some(first.id), 22)
+            .unwrap(),
+        1
+    );
+    assert_eq!(store.unread_notifications(user.id).unwrap(), 1);
+    assert_eq!(store.mark_notifications_read(user.id, None, 23).unwrap(), 1);
+    assert_eq!(store.unread_notifications(user.id).unwrap(), 0);
+    store.delete_totp(user.id).unwrap();
+    assert!(store.totp(user.id).unwrap().is_none());
 }

@@ -99,6 +99,7 @@ export function App() {
         <Route path="/jobs" component={JobsPage} />
         <Route path="/audit" component={AuditPage} />
         <Route path="/metrics" component={MetricsPage} />
+        <Route path="/security" component={SecurityPage} />
       </Route>
       <Route path="/user/:username" component={UserRoleLayout}>
         <Route path="/" component={RoleLanding} />

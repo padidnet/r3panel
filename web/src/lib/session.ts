@@ -83,8 +83,15 @@ export async function refreshMe(): Promise<void> {
   rememberAccount(me.user, false);
 }
 
-export async function login(username: string, password: string): Promise<LoginResponse> {
-  const result = await api.post<LoginResponse>("/v1/auth/login", { username, password });
+export async function login(
+  username: string,
+  password: string,
+  totpCode?: string,
+): Promise<LoginResponse> {
+  const body = totpCode && totpCode.trim()
+    ? { username, password, totp_code: totpCode.trim() }
+    : { username, password };
+  const result = await api.post<LoginResponse>("/v1/auth/login", body);
   setCsrfToken(result.csrf);
   setActiveAccount(result.user.username);
   setActiveAccountPreference(result.user.username);

@@ -43,7 +43,8 @@ const SCHEMA_V23: &str = include_str!("../migrations/0023.sql");
 const SCHEMA_V24: &str = include_str!("../migrations/0024.sql");
 const SCHEMA_V25: &str = include_str!("../migrations/0025.sql");
 const SCHEMA_V26: &str = include_str!("../migrations/0026.sql");
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_V27: &str = include_str!("../migrations/0027.sql");
+const SCHEMA_VERSION: i64 = 27;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,10 @@ pub struct User {
     pub quota_inodes: u64,
     /// When the user entered `deleted`; absent in every other state.
     pub deleted_at: Option<i64>,
+    /// When the user was suspended; present only in `suspended`.
+    pub suspended_at: Option<i64>,
+    /// Operator-supplied suspension reason while suspended.
+    pub suspended_reason: String,
     /// When the user was created.
     pub created_at: i64,
     /// Assigned hosting package, if any.
@@ -188,6 +193,42 @@ pub struct AppFields {
     pub autostart: bool,
     /// Enabled flag.
     pub enabled: bool,
+}
+
+/// Sealed TOTP enrollment/secret record for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpRecord {
+    /// Owning user id.
+    pub user_id: i64,
+    /// Sealed TOTP secret.
+    pub sealed: secrets::SealedSecret,
+    /// Whether enrollment was confirmed with a valid code.
+    pub enabled: bool,
+    /// Last accepted TOTP time step for replay protection.
+    pub last_used_step: i64,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Confirmation timestamp.
+    pub verified_at: Option<i64>,
+}
+
+/// One per-user notification inbox entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    /// Immutable notification id.
+    pub id: i64,
+    /// Owning user id.
+    pub user_id: i64,
+    /// Bounded category label (backup, deploy, quota, account, ...).
+    pub category: String,
+    /// `info`, `warning` or `error`.
+    pub severity: String,
+    /// Bounded human-readable message.
+    pub message: String,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// When the user marked it read.
+    pub read_at: Option<i64>,
 }
 
 /// Latest helper-measured systemd status for one app worker.
@@ -742,6 +783,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V24)?;
             self.conn.execute_batch(SCHEMA_V25)?;
             self.conn.execute_batch(SCHEMA_V26)?;
+            self.conn.execute_batch(SCHEMA_V27)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -842,6 +884,10 @@ impl Store {
         }
         if version == 25 {
             self.conn.execute_batch(SCHEMA_V26)?;
+            version = 26;
+        }
+        if version == 26 {
+            self.conn.execute_batch(SCHEMA_V27)?;
         }
         self.schema_version()
     }
@@ -916,7 +962,7 @@ impl Store {
             .query_row(
                 "SELECT id, username, display_name, email, role, disabled, root, php,
                         state, quota_mb, quota_inodes, deleted_at, created_at,
-                        package_id
+                        package_id, suspended_at, suspended_reason
                    FROM users WHERE id = ?1",
                 params![id],
                 row_to_user,
@@ -932,7 +978,7 @@ impl Store {
             .query_row(
                 "SELECT id, username, display_name, email, role, disabled, root, php,
                         state, quota_mb, quota_inodes, deleted_at, created_at,
-                        package_id
+                        package_id, suspended_at, suspended_reason
                    FROM users WHERE username = ?1",
                 params![username],
                 row_to_user,
@@ -945,7 +991,8 @@ impl Store {
     pub fn users(&self) -> Result<Vec<User>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, username, display_name, email, role, disabled, root, php, state,
-                    quota_mb, quota_inodes, deleted_at, created_at, package_id
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id,
+                    suspended_at, suspended_reason
                FROM users ORDER BY username",
         )?;
         let rows = statement.query_map([], row_to_user)?;
@@ -1312,6 +1359,10 @@ impl Store {
             "UPDATE users
                 SET state = ?1,
                     deleted_at = CASE WHEN ?1 = 'deleted' THEN ?2 ELSE NULL END,
+                    suspended_at = CASE WHEN ?1 = 'suspended'
+                                        THEN COALESCE(suspended_at, ?2) ELSE NULL END,
+                    suspended_reason = CASE WHEN ?1 = 'suspended'
+                                            THEN suspended_reason ELSE '' END,
                     updated_at = ?2
               WHERE id = ?3",
             params![state.as_str(), now, id],
@@ -1322,12 +1373,49 @@ impl Store {
         Ok(())
     }
 
+    /// Enter the `suspended` state with an operator reason.
+    pub fn suspend_user(
+        &mut self,
+        id: i64,
+        reason: &str,
+        now: i64,
+    ) -> Result<Option<User>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users
+                SET state = 'suspended', deleted_at = NULL,
+                    suspended_at = COALESCE(suspended_at, ?1),
+                    suspended_reason = ?2, updated_at = ?1
+              WHERE id = ?3 AND state NOT IN ('deleted', 'deleting')",
+            params![now, reason, id],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        self.user(id)
+    }
+
+    /// Leave the `suspended` state into `stopped`.
+    pub fn resume_user(&mut self, id: i64, now: i64) -> Result<Option<User>, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE users
+                SET state = 'stopped', suspended_at = NULL,
+                    suspended_reason = '', updated_at = ?1
+              WHERE id = ?2 AND state = 'suspended'",
+            params![now, id],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        self.user(id)
+    }
+
     /// Users whose retention period has expired.
     pub fn expired(&self, now: i64, retention_days: i64) -> Result<Vec<User>, StoreError> {
         let cutoff = now - retention_days.max(0) * 86_400;
         let mut statement = self.conn.prepare(
             "SELECT id, username, display_name, email, role, disabled, root, php, state,
-                    quota_mb, quota_inodes, deleted_at, created_at, package_id
+                    quota_mb, quota_inodes, deleted_at, created_at, package_id,
+                    suspended_at, suspended_reason
                FROM users
               WHERE state = 'deleted' AND deleted_at <= ?1
               ORDER BY deleted_at",
@@ -3627,6 +3715,226 @@ impl Store {
         Ok(())
     }
 
+    /// Read one user's TOTP record, if enrollment exists.
+    pub fn totp(&self, user_id: i64) -> Result<Option<TotpRecord>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT user_id, nonce, ciphertext, enabled, last_used_step,
+                        created_at, verified_at
+                   FROM user_totp WHERE user_id = ?1",
+                params![user_id],
+                |row| {
+                    Ok(TotpRecord {
+                        user_id: row.get(0)?,
+                        sealed: secrets::SealedSecret {
+                            nonce: row.get(1)?,
+                            ciphertext: row.get(2)?,
+                        },
+                        enabled: row.get::<_, i64>(3)? != 0,
+                        last_used_step: row.get(4)?,
+                        created_at: row.get(5)?,
+                        verified_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Replace a user's pending TOTP enrollment secret.
+    pub fn upsert_totp_setup(
+        &mut self,
+        user_id: i64,
+        sealed: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO user_totp
+                 (user_id, nonce, ciphertext, enabled, last_used_step, created_at, verified_at)
+             VALUES (?1, ?2, ?3, 0, -1, ?4, NULL)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 nonce = excluded.nonce,
+                 ciphertext = excluded.ciphertext,
+                 enabled = 0,
+                 last_used_step = -1,
+                 created_at = excluded.created_at,
+                 verified_at = NULL",
+            params![user_id, sealed.nonce, sealed.ciphertext, now],
+        )?;
+        tx.execute(
+            "DELETE FROM user_recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Enable TOTP enrollment with the matched time step and recovery hashes.
+    pub fn enable_totp(
+        &mut self,
+        user_id: i64,
+        last_used_step: i64,
+        recovery_hashes: &[Vec<u8>],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE user_totp
+                SET enabled = 1, last_used_step = ?1, verified_at = ?2
+              WHERE user_id = ?3",
+            params![last_used_step, now, user_id],
+        )?;
+        tx.execute(
+            "DELETE FROM user_recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        for hash in recovery_hashes {
+            tx.execute(
+                "INSERT INTO user_recovery_codes (user_id, code_hash)
+                 VALUES (?1, ?2)",
+                params![user_id, hash],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record the last accepted TOTP time step for replay protection.
+    pub fn update_totp_last_used(&mut self, user_id: i64, step: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE user_totp
+                SET last_used_step = MAX(last_used_step, ?1)
+              WHERE user_id = ?2",
+            params![step, user_id],
+        )?;
+        Ok(())
+    }
+
+    /// Remove a user's TOTP enrollment and all recovery codes.
+    pub fn delete_totp(&mut self, user_id: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM user_recovery_codes WHERE user_id = ?1",
+            params![user_id],
+        )?;
+        tx.execute("DELETE FROM user_totp WHERE user_id = ?1", params![user_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Consume one unused recovery-code hash.
+    pub fn consume_recovery_code(
+        &mut self,
+        user_id: i64,
+        hash: &[u8],
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE user_recovery_codes
+                SET used_at = ?1
+              WHERE user_id = ?2 AND code_hash = ?3 AND used_at IS NULL",
+            params![now, user_id, hash],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Count remaining unused recovery codes.
+    pub fn recovery_codes_remaining(&self, user_id: i64) -> Result<u64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM user_recovery_codes
+              WHERE user_id = ?1 AND used_at IS NULL",
+            params![user_id],
+            |row| row.get::<_, i64>(0).map(|count| count as u64),
+        )?)
+    }
+
+    /// Add one notification to a user's inbox.
+    pub fn add_notification(
+        &mut self,
+        user_id: i64,
+        category: &str,
+        severity: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<Notification, StoreError> {
+        self.conn.execute(
+            "INSERT INTO notifications (user_id, category, severity, message, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![user_id, category, severity, message, now],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(Notification {
+            id,
+            user_id,
+            category: category.to_string(),
+            severity: severity.to_string(),
+            message: message.to_string(),
+            created_at: now,
+            read_at: None,
+        })
+    }
+
+    /// List a user's notifications newest first.
+    pub fn notifications(&self, user_id: i64, limit: u32) -> Result<Vec<Notification>, StoreError> {
+        let limit = i64::from(limit.clamp(1, 200));
+        let mut statement = self.conn.prepare(
+            "SELECT id, user_id, category, severity, message, created_at, read_at
+               FROM notifications
+              WHERE user_id = ?1
+              ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![user_id, limit], |row| {
+            Ok(Notification {
+                id: row.get(0)?,
+                user_id: row.get(1)?,
+                category: row.get(2)?,
+                severity: row.get(3)?,
+                message: row.get(4)?,
+                created_at: row.get(5)?,
+                read_at: row.get(6)?,
+            })
+        })?;
+        let mut notifications = Vec::new();
+        for row in rows {
+            notifications.push(row?);
+        }
+        Ok(notifications)
+    }
+
+    /// Mark one notification or all unread notifications for a user as read.
+    pub fn mark_notifications_read(
+        &mut self,
+        user_id: i64,
+        id: Option<i64>,
+        now: i64,
+    ) -> Result<usize, StoreError> {
+        let changed = match id {
+            Some(id) => self.conn.execute(
+                "UPDATE notifications SET read_at = ?1
+                  WHERE id = ?2 AND user_id = ?3 AND read_at IS NULL",
+                params![now, id, user_id],
+            )?,
+            None => self.conn.execute(
+                "UPDATE notifications SET read_at = ?1
+                  WHERE user_id = ?2 AND read_at IS NULL",
+                params![now, user_id],
+            )?,
+        };
+        Ok(changed)
+    }
+
+    /// Count unread notifications for one user.
+    pub fn unread_notifications(&self, user_id: i64) -> Result<u64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM notifications
+              WHERE user_id = ?1 AND read_at IS NULL",
+            params![user_id],
+            |row| row.get::<_, i64>(0).map(|count| count as u64),
+        )?)
+    }
+
+    /// All sub-path routes, optionally filtered to one domain host.
     /// All sub-path routes, optionally filtered to one domain host.
     pub fn domain_path_routes(
         &self,
@@ -3834,6 +4142,8 @@ pub(crate) fn row_to_user(row: &Row<'_>) -> rusqlite::Result<User> {
         deleted_at: row.get(11)?,
         created_at: row.get(12)?,
         package_id: row.get(13)?,
+        suspended_at: row.get(14)?,
+        suspended_reason: row.get(15)?,
     })
 }
 

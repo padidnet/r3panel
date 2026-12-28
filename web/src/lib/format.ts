@@ -44,6 +44,7 @@ export function stateTone(state: string): "good" | "warn" | "danger" | "neutral"
     case "error":
     case "failed":
     case "failing":
+    case "suspended":
       return "danger";
     default:
       return "neutral";

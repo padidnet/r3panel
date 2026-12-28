@@ -203,6 +203,10 @@ fn evaluate(
         let Some(user) = users.get(&record.user_id) else {
             continue;
         };
+        if user.state == "suspended" {
+            remove_marker(config, &user.username)?;
+            continue;
+        }
         if matches!(user.state.as_str(), "deleted" | "deleting") {
             if record.limited_at.is_some() || record.warned_period.is_some() {
                 store
@@ -229,6 +233,13 @@ fn evaluate(
             limited_at = Some(now);
             changed = true;
             audit(store, user.id, "bandwidth.limit", &summary, now)?;
+            let _ = store.add_notification(
+                user.id,
+                "bandwidth",
+                "warning",
+                &format!("Monthly bandwidth limit exceeded: {summary}"),
+                now,
+            );
         } else if !should_limit && stored_limited.is_some() {
             limited_at = None;
             changed = true;
@@ -259,6 +270,13 @@ fn evaluate(
                 ),
                 now,
             )?;
+            let _ = store.add_notification(
+                user.id,
+                "bandwidth",
+                "warning",
+                &format!("Monthly bandwidth usage reached {percent}% ({limit_mb} MiB limit)."),
+                now,
+            );
         }
         if changed {
             store

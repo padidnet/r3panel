@@ -79,10 +79,10 @@ impl Store {
             .query_row(
                 "SELECT id, username, display_name, email, role, disabled, root, php,
                         state, quota_mb, quota_inodes, deleted_at, created_at,
-                        package_id, password_hash
+                        package_id, suspended_at, suspended_reason, password_hash
                    FROM users WHERE username = ?1",
                 params![username],
-                |row| Ok((crate::store::row_to_user(row)?, row.get(14)?)),
+                |row| Ok((crate::store::row_to_user(row)?, row.get(16)?)),
             )
             .optional()?;
         Ok(row)
@@ -221,17 +221,17 @@ impl Store {
             .query_row(
                 "SELECT u.id, u.username, u.display_name, u.email, u.role, u.disabled,
                         u.root, u.php, u.state, u.quota_mb, u.quota_inodes,
-                        u.deleted_at, u.created_at, u.package_id, s.csrf,
-                        s.expires_at, s.absolute_expires_at
+                        u.deleted_at, u.created_at, u.package_id, u.suspended_at,
+                        u.suspended_reason, s.csrf, s.expires_at, s.absolute_expires_at
                    FROM sessions s JOIN users u ON u.id = s.user_id
                   WHERE s.token_hash = ?1",
                 params![token_hash],
                 |row| {
                     Ok(Session {
                         user: crate::store::row_to_user(row)?,
-                        csrf: row.get(14)?,
-                        expires_at: row.get(15)?,
-                        absolute_expires_at: row.get(16)?,
+                        csrf: row.get(16)?,
+                        expires_at: row.get(17)?,
+                        absolute_expires_at: row.get(18)?,
                     })
                 },
             )
@@ -259,6 +259,25 @@ impl Store {
             params![token_hash],
         )?;
         Ok(())
+    }
+
+    /// Delete every session belonging to one user.
+    pub fn delete_user_sessions(&mut self, user_id: i64) -> Result<usize, AccountError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?)
+    }
+
+    /// Delete a user's sessions except one preserved token hash.
+    pub fn delete_other_sessions(
+        &mut self,
+        user_id: i64,
+        keep: &[u8],
+    ) -> Result<usize, AccountError> {
+        Ok(self.conn.execute(
+            "DELETE FROM sessions WHERE user_id = ?1 AND token_hash <> ?2",
+            params![user_id, keep],
+        )?)
     }
 
     /// Delete expired sessions.

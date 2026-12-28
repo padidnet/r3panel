@@ -9,7 +9,7 @@ use std::io;
 
 use crate::{
     accounts, apps, auth, backups, config, cron, databases, domains, hosting, keys, names,
-    os_password, packages, php, queue, quota, secrets, store, tls, token, tokens, update_job,
+    os_password, packages, php, queue, quota, secrets, store, tls, token, tokens, totp, update_job,
 };
 
 /// User lifecycle operation.
@@ -118,6 +118,8 @@ pub enum ControlError {
     MissingRoute(i64),
     /// App is still referenced by a domain or sub-path route.
     AppInUse(i64),
+    /// TOTP enrollment or verification failed.
+    Totp(String),
     /// A package feature gate rejects the requested mutation.
     Feature(String),
 }
@@ -162,6 +164,7 @@ impl fmt::Display for ControlError {
             Self::MissingApp(id) => write!(f, "app {id} does not exist"),
             Self::MissingRoute(id) => write!(f, "domain route {id} does not exist"),
             Self::AppInUse(id) => write!(f, "app {id} is still referenced by a domain or route"),
+            Self::Totp(message) => write!(f, "{message}"),
             Self::Feature(message) => write!(f, "{message}"),
         }
     }
@@ -952,6 +955,362 @@ pub fn user_action(
     let user = store.user(id)?.ok_or(ControlError::MissingUser(id))?;
     audit(store, actor, id, "user.action", action.as_str(), now)?;
     Ok(user)
+}
+
+/// Validate a bounded single-line operator reason/message.
+fn validate_notice_text(value: &str, max: usize, default: &str) -> Result<String, ControlError> {
+    let trimmed = value.trim();
+    let text = if trimmed.is_empty() { default } else { trimmed };
+    if text.len() > max || text.chars().any(char::is_control) {
+        return Err(ControlError::Feature(
+            "reason must be a single line of at most 256 printable characters".to_string(),
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// Suspend an account, revoking its sessions and blocking helper services.
+pub fn suspend_user(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    reason: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if matches!(user.state.as_str(), "deleted" | "deleting") {
+        return Err(ControlError::Feature(
+            "deleted users cannot be suspended".to_string(),
+        ));
+    }
+    if user.role == "root" && !user.disabled {
+        let active_roots = store
+            .users()?
+            .into_iter()
+            .filter(|candidate| {
+                candidate.role == "root"
+                    && !candidate.disabled
+                    && candidate.id != user.id
+                    && !matches!(
+                        candidate.state.as_str(),
+                        "deleted" | "deleting" | "suspended"
+                    )
+            })
+            .count();
+        if active_roots == 0 {
+            return Err(ControlError::Feature(
+                "refusing to suspend the last active root user".to_string(),
+            ));
+        }
+    }
+    let reason = validate_notice_text(reason, 256, "Suspended by operator")?;
+    let updated = store
+        .suspend_user(user_id, &reason, now)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    store.delete_user_sessions(user_id)?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "user.action",
+        &format!("suspend {reason}"),
+        now,
+    )?;
+    let _ = store.add_notification(
+        user_id,
+        "account",
+        "warning",
+        &format!("Your account has been suspended: {reason}"),
+        now,
+    );
+    Ok(updated)
+}
+
+/// Lift a suspension; the account returns to `stopped` until started.
+pub fn resume_user(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::User, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if user.state != "suspended" {
+        return Err(ControlError::Feature("user is not suspended".to_string()));
+    }
+    let updated = store
+        .resume_user(user_id, now)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(store, actor, user_id, "user.action", "resume", now)?;
+    let _ = store.add_notification(
+        user_id,
+        "account",
+        "info",
+        "Your account suspension has been lifted; start the account to restore service.",
+        now,
+    );
+    Ok(updated)
+}
+
+/// List recent notifications for one user.
+pub fn list_notifications(
+    store: &store::Store,
+    user_id: i64,
+) -> Result<Vec<store::Notification>, ControlError> {
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    Ok(store.notifications(user_id, 100)?)
+}
+
+/// Mark one notification (or all unread notifications) as read.
+pub fn mark_notifications_read(
+    store: &mut store::Store,
+    user_id: i64,
+    id: Option<i64>,
+    all: bool,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<usize, ControlError> {
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    match (id, all) {
+        (Some(id), false) if id > 0 => {}
+        (None, true) => {}
+        _ => {
+            return Err(ControlError::Feature(
+                "provide either a positive notification id or all=true".to_string(),
+            ))
+        }
+    }
+    let changed = store.mark_notifications_read(user_id, id, now)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "notification.read",
+        &match id {
+            Some(id) => format!("id {id}"),
+            None => "all".to_string(),
+        },
+        now,
+    )?;
+    Ok(changed)
+}
+
+/// Public TOTP enrollment state for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpStatus {
+    /// Whether TOTP is confirmed and required at login.
+    pub enabled: bool,
+    /// Whether a pending unconfirmed setup exists.
+    pub pending: bool,
+    /// Remaining unused recovery codes.
+    pub recovery_codes_remaining: u64,
+}
+
+/// New pending TOTP enrollment material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpSetup {
+    /// Base32 secret for manual entry.
+    pub secret: String,
+    /// `otpauth://` URI for authenticator apps.
+    pub otpauth_uri: String,
+}
+
+/// Read TOTP enrollment status for one user.
+pub fn totp_status(store: &store::Store, user_id: i64) -> Result<TotpStatus, ControlError> {
+    if store.user(user_id)?.is_none() {
+        return Err(ControlError::MissingUser(user_id));
+    }
+    let record = store.totp(user_id)?;
+    let enabled = record.as_ref().is_some_and(|record| record.enabled);
+    Ok(TotpStatus {
+        enabled,
+        pending: record.is_some() && !enabled,
+        recovery_codes_remaining: if enabled {
+            store.recovery_codes_remaining(user_id)?
+        } else {
+            0
+        },
+    })
+}
+
+fn totp_aad(user_id: i64) -> String {
+    format!("totp:{user_id}")
+}
+
+fn open_totp_secret(
+    config: &config::Config,
+    record: &store::TotpRecord,
+) -> Result<(Vec<u8>, String), ControlError> {
+    let key = secrets::SecretKey::load_or_create(&config.state_dir)?;
+    let encoded = key.open(&totp_aad(record.user_id), &record.sealed)?;
+    let secret = totp::decode_base32(&encoded)
+        .ok_or_else(|| ControlError::Totp("stored TOTP secret is invalid".to_string()))?;
+    Ok((secret, encoded))
+}
+
+/// Begin TOTP enrollment, returning a new pending secret and URI.
+pub fn setup_totp(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<TotpSetup, ControlError> {
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if store.totp(user_id)?.is_some_and(|record| record.enabled) {
+        return Err(ControlError::Feature(
+            "two-factor authentication is already enabled".to_string(),
+        ));
+    }
+    let raw = totp::generate_secret().map_err(ControlError::Crypto)?;
+    let encoded = totp::encode_base32(&raw);
+    let key = secrets::SecretKey::load_or_create(&config.state_dir)?;
+    let sealed = key.seal(&totp_aad(user_id), &encoded)?;
+    store.upsert_totp_setup(user_id, &sealed, now)?;
+    audit(store, actor, user_id, "totp.setup", "", now)?;
+    Ok(TotpSetup {
+        secret: encoded.clone(),
+        otpauth_uri: totp::otpauth_uri("r3panel", &user.username, &raw),
+    })
+}
+
+/// Confirm pending TOTP enrollment and return one-time recovery codes.
+pub fn enable_totp(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    code: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<Vec<String>, ControlError> {
+    let record = store
+        .totp(user_id)?
+        .ok_or_else(|| ControlError::Feature("start TOTP setup first".to_string()))?;
+    if record.enabled {
+        return Err(ControlError::Feature(
+            "two-factor authentication is already enabled".to_string(),
+        ));
+    }
+    let (secret, _) = open_totp_secret(config, &record)?;
+    let step = totp::verify(&secret, code, now, record.last_used_step)
+        .ok_or_else(|| ControlError::Totp("invalid two-factor code".to_string()))?;
+    let mut codes = Vec::with_capacity(totp::RECOVERY_CODE_COUNT);
+    let mut hashes = Vec::with_capacity(totp::RECOVERY_CODE_COUNT);
+    for _ in 0..totp::RECOVERY_CODE_COUNT {
+        let code = totp::generate_recovery_code().map_err(ControlError::Crypto)?;
+        let hash = totp::recovery_code_hash(&code)
+            .ok_or_else(|| ControlError::Crypto("recovery code generation failed".to_string()))?;
+        hashes.push(hash);
+        codes.push(code);
+    }
+    store.enable_totp(user_id, step, &hashes, now)?;
+    audit(store, actor, user_id, "totp.enable", "", now)?;
+    let _ = store.add_notification(
+        user_id,
+        "security",
+        "info",
+        "Two-factor authentication was enabled for your account.",
+        now,
+    );
+    Ok(codes)
+}
+
+/// Verify a TOTP code or recovery code for an enabled user, consuming one-use
+/// state and auditing the login/recovery event.
+pub fn verify_totp(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    code: &str,
+    now: i64,
+) -> Result<bool, ControlError> {
+    let Some(record) = store.totp(user_id)? else {
+        return Ok(false);
+    };
+    if !record.enabled {
+        return Ok(false);
+    }
+    if let Some(hash) = totp::recovery_code_hash(code) {
+        if store.consume_recovery_code(user_id, &hash, now)? {
+            audit(store, None, user_id, "totp.recovery", "", now)?;
+            let _ = store.add_notification(
+                user_id,
+                "security",
+                "warning",
+                "A two-factor recovery code was used to sign in.",
+                now,
+            );
+            return Ok(true);
+        }
+    }
+    let (secret, _) = open_totp_secret(config, &record)?;
+    if let Some(step) = totp::verify(&secret, code, now, record.last_used_step) {
+        store.update_totp_last_used(user_id, step)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Disable TOTP after re-verifying the account password and a TOTP/recovery
+/// code. The caller may revoke other sessions after this succeeds.
+pub fn disable_totp(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    password: &str,
+    code: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<(), ControlError> {
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if !store.totp(user_id)?.is_some_and(|record| record.enabled) {
+        return Err(ControlError::Feature(
+            "two-factor authentication is not enabled".to_string(),
+        ));
+    }
+    let found = store
+        .user_by_name(&user.username)
+        .map_err(ControlError::Accounts)?;
+    let Some((_, hash)) = found else {
+        return Err(ControlError::MissingUser(user_id));
+    };
+    if !auth::verify_password(&hash, password) {
+        return Err(ControlError::InvalidPassword(
+            "invalid password".to_string(),
+        ));
+    }
+    if !verify_totp(store, config, user_id, code, now)? {
+        return Err(ControlError::Totp("invalid two-factor code".to_string()));
+    }
+    store.delete_totp(user_id)?;
+    audit(store, actor, user_id, "totp.disable", "", now)?;
+    let _ = store.add_notification(
+        user_id,
+        "security",
+        "warning",
+        "Two-factor authentication was disabled for your account.",
+        now,
+    );
+    Ok(())
 }
 
 fn reject_active_rename(store: &store::Store, user_id: i64) -> Result<(), ControlError> {

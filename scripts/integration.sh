@@ -725,7 +725,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 26 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 27 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -741,7 +741,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 26 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 27 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -1018,7 +1018,7 @@ update_build_package() {
 case "\$1" in
     version) echo "r3panel $fake_version" ;;
     serve) exit 1 ;;
-    --config) echo '{"schema": 26}' ;;
+    --config) echo '{"schema": 27}' ;;
     *) exit 0 ;;
 esac
 FAKEBIN
@@ -1160,13 +1160,13 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 26 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 27 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
 [ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
 grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
-grep -q '^schema_after=26$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=27$' "$UPDATE_SUCCESS_BACKUP/meta"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"

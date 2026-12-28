@@ -52,6 +52,7 @@ function rootNav(href: (suffix: string) => string): NavItem[] {
     { href: href("/jobs"), label: "Jobs", icon: <JobsIcon /> },
     { href: href("/audit"), label: "Audit", icon: <AuditIcon /> },
     { href: href("/metrics"), label: "Metrics", icon: <MetricsIcon /> },
+    { href: href("/security"), label: "Security", icon: <ShieldIcon /> },
   ];
 }
 

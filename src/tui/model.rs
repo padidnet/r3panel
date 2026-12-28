@@ -496,6 +496,17 @@ pub enum Effect {
         /// Display name for the status message.
         username: String,
     },
+    /// Suspend or resume a user.
+    SuspendUser {
+        /// User id.
+        user_id: i64,
+        /// Username.
+        username: String,
+        /// `suspend` or `resume`.
+        action: String,
+        /// Optional suspension reason.
+        reason: String,
+    },
     /// Soft-delete one user.
     DeleteUser {
         /// User id.
@@ -1517,6 +1528,8 @@ mod tests {
                     quota_mb: 1024,
                     quota_inodes: 0,
                     deleted_at: None,
+                    suspended_at: None,
+                    suspended_reason: String::new(),
                     created_at: 1,
                     package_id: Some(7),
                 },
@@ -1533,6 +1546,8 @@ mod tests {
                     quota_mb: 0,
                     quota_inodes: 0,
                     deleted_at: None,
+                    suspended_at: None,
+                    suspended_reason: String::new(),
                     created_at: 1,
                     package_id: None,
                 },

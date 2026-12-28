@@ -131,6 +131,15 @@ export function ClockIcon(props: IconProps) {
   );
 }
 
+export function BellIcon(props: IconProps) {
+  return (
+    <StrokeIcon class={props.class}>
+      <path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1.4 1.5H2.6z" />
+      <path d="M6.7 13a1.4 1.4 0 0 0 2.6 0" />
+    </StrokeIcon>
+  );
+}
+
 export function ShieldIcon(props: IconProps) {
   return (
     <StrokeIcon class={props.class}>

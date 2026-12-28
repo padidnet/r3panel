@@ -17,7 +17,7 @@ use serde_json::json;
 
 const USAGE: &str = "usage: user add <username> [--role root|user] [--php V] [--quota-mb N] [--quota-inodes N] [--bandwidth-mb N] [--max-domains N] [--max-databases N] [--max-ssh-keys N] [--max-cron-jobs N] [--package NAME] [--display-name LABEL] [--email ADDRESS] [--allow-weak-password] | \
 user password <username> | user list | user disable <username> | user enable <username> | \
-user start <username|id> | user stop <username|id> | user delete <username|id> --yes | \
+user start <username|id> | user stop <username|id> | user suspend <username|id> [--reason TEXT] | user resume <username|id> | user delete <username|id> --yes | user totp-status <username|id> | \
 user rename <username|id> <new-username> --confirm | user rename-status <username|id> | \
 user display-name <username> <label> | user email <username> <address> | user role <username> <root|user> | user bandwidth <username|id> | user usage <username|id> | \
 user package <username|id> <package|none> | user overrides <username|id> | \
@@ -50,6 +50,9 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         Some("enable") => disabled(&mut store, args, false),
         Some("start") => transition(&config, &mut store, args, control::UserAction::Start),
         Some("stop") => transition(&config, &mut store, args, control::UserAction::Stop),
+        Some("suspend") => suspend(&config, &mut store, args),
+        Some("resume") => resume(&config, &mut store, args),
+        Some("totp-status") => totp_status(&store, args),
         Some("delete") => {
             if !args.iter().any(|arg| arg == "--yes") {
                 return Err("user delete requires --yes".into());
@@ -311,6 +314,77 @@ fn transition(
         super::print_json(json!({ "id": user.id, "state": user.state }));
     } else {
         println!("user {} state={}", user.id, user.state);
+    }
+    Ok(())
+}
+
+fn suspend(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(
+        store,
+        args.get(1).ok_or("user suspend needs a username or id")?,
+    )?;
+    let mut reason = String::new();
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => index += 1,
+            "--reason" => {
+                reason = required(args, index + 1, "--reason value")?.to_string();
+                index += 2;
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument `{other}`; usage: user suspend <username|id> [--reason TEXT] [--json]"
+                )
+                .into())
+            }
+        }
+    }
+    let user = control::suspend_user(store, config, id, &reason, None, super::now()?)?;
+    output(
+        args,
+        present::user(&user),
+        &format!("user {} state={}", user.id, user.state),
+    )
+}
+
+fn resume(
+    config: &config::Config,
+    store: &mut store::Store,
+    args: &[String],
+) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(
+        store,
+        args.get(1).ok_or("user resume needs a username or id")?,
+    )?;
+    only_json_tail(args, 2, "usage: user resume <username|id> [--json]")?;
+    let user = control::resume_user(store, config, id, None, super::now()?)?;
+    output(
+        args,
+        present::user(&user),
+        &format!("user {} state={}", user.id, user.state),
+    )
+}
+
+fn totp_status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let id = super::resolve_user(
+        store,
+        args.get(1)
+            .ok_or("user totp-status needs a username or id")?,
+    )?;
+    only_json_tail(args, 2, "usage: user totp-status <username|id> [--json]")?;
+    let status = control::totp_status(store, id)?;
+    if super::json_flag(args) {
+        super::print_json(present::totp_status(&status));
+    } else {
+        println!(
+            "user {id} totp_enabled={} pending={} recovery_codes_remaining={}",
+            status.enabled, status.pending, status.recovery_codes_remaining
+        );
     }
     Ok(())
 }

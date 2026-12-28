@@ -77,6 +77,8 @@ pub struct Status {
     pub users_running: usize,
     /// Users in `stopped`.
     pub users_stopped: usize,
+    /// Users in `suspended`.
+    pub users_suspended: usize,
     /// Users in `error`.
     pub users_error: usize,
     /// Disabled users.
@@ -291,6 +293,10 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
         users_total: users.len(),
         users_running: users.iter().filter(|user| user.state == "running").count(),
         users_stopped: users.iter().filter(|user| user.state == "stopped").count(),
+        users_suspended: users
+            .iter()
+            .filter(|user| user.state == "suspended")
+            .count(),
         users_error: users.iter().filter(|user| user.state == "error").count(),
         users_disabled: users.iter().filter(|user| user.disabled).count(),
         users_root: users.iter().filter(|user| user.role == "root").count(),

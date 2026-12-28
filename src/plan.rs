@@ -122,10 +122,20 @@ pub fn database_drop_sql(name: &str) -> String {
     format!("DROP DATABASE IF EXISTS `{name}`;\n")
 }
 
-/// SQL that clears every database-level grant for a user account.
-pub fn database_revoke_all_sql(username: &str) -> String {
-    let user = names::database_user(username);
-    format!("REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{user}'@'localhost';\n")
+/// SQL that revokes every grant from a tenant account and all database
+/// password accounts while the account is suspended.
+pub fn database_suspend_sql(username: &str, databases: &[(String, bool)]) -> String {
+    let mut out = database_revoke_all_sql(username);
+    for (name, password_user) in databases {
+        if *password_user {
+            let account = names::database_password_user(name);
+            let _ = writeln!(
+                out,
+                "REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{account}'@'localhost';"
+            );
+        }
+    }
+    out
 }
 
 /// SQL that removes a user's MariaDB account.
@@ -864,6 +874,8 @@ mod tests {
             quota_mb: 512,
             quota_inodes: 0,
             deleted_at: None,
+            suspended_at: None,
+            suspended_reason: String::new(),
             created_at: 1,
             package_id: None,
         }
@@ -962,6 +974,18 @@ mod tests {
         assert!(revoke.contains("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'shop'@'localhost'"));
         let account = database_account_drop_sql("shop");
         assert!(account.contains("DROP USER IF EXISTS 'shop'@'localhost'"));
+        let suspended = database_suspend_sql(
+            "shop",
+            &[
+                ("shop_one".to_string(), false),
+                ("shop_two".to_string(), true),
+            ],
+        );
+        assert!(suspended.contains("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'shop'@'localhost';"));
+        assert!(suspended.contains(
+            "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'r3panel_db_shop_two'@'localhost';"
+        ));
+        assert!(!suspended.contains("r3panel_db_shop_one"));
     }
 
     #[test]

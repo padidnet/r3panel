@@ -52,6 +52,7 @@ pub mod system;
 pub mod tls;
 pub mod token;
 pub mod tokens;
+pub mod totp;
 pub mod tui;
 pub mod txt;
 pub mod update_job;

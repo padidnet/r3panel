@@ -7,7 +7,8 @@
     "path_params": [],
     "body_params": [
       "username",
-      "password"
+      "password",
+      "totp_code"
     ]
   },
   {
@@ -644,6 +645,72 @@
       "backup_id",
       "archive_path",
       "confirm"
+    ]
+  },
+  {
+    "key": "suspendUser",
+    "operationId": "userAction",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/actions",
+    "path_params": [
+      "user_id"
+    ],
+    "body_params": [
+      "action",
+      "reason"
+    ]
+  },
+  {
+    "key": "resumeUser",
+    "operationId": "userAction",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/actions",
+    "path_params": [
+      "user_id"
+    ],
+    "body_params": [
+      "action",
+      "reason"
+    ]
+  },
+  {
+    "key": "setupTotp",
+    "operationId": "setupTotp",
+    "method": "POST",
+    "path": "/v1/auth/totp/setup",
+    "path_params": [],
+    "body_params": []
+  },
+  {
+    "key": "enableTotp",
+    "operationId": "enableTotp",
+    "method": "POST",
+    "path": "/v1/auth/totp/enable",
+    "path_params": [],
+    "body_params": [
+      "code"
+    ]
+  },
+  {
+    "key": "disableTotp",
+    "operationId": "disableTotp",
+    "method": "POST",
+    "path": "/v1/auth/totp/disable",
+    "path_params": [],
+    "body_params": [
+      "password",
+      "code"
+    ]
+  },
+  {
+    "key": "markNotificationsRead",
+    "operationId": "markNotificationsRead",
+    "method": "POST",
+    "path": "/v1/auth/notifications/read",
+    "path_params": [],
+    "body_params": [
+      "id",
+      "all"
     ]
   }
 ]

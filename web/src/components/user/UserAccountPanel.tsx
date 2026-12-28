@@ -36,6 +36,16 @@ const emailFields: FieldSpec[] = [
   },
 ];
 
+const suspendFields: FieldSpec[] = [
+  {
+    name: "reason",
+    label: "Reason",
+    allowEmpty: true,
+    placeholder: "Suspended by operator",
+    hint: "Optional reason stored in the audit log and shown to the user after resume.",
+  },
+];
+
 const roleFields: FieldSpec[] = [
   {
     name: "role",
@@ -73,6 +83,7 @@ export function UserAccountPanel(props: {
   const [showEmail, setShowEmail] = createSignal(false);
   const [showRole, setShowRole] = createSignal(false);
   const [showRename, setShowRename] = createSignal(false);
+  const [showSuspend, setShowSuspend] = createSignal(false);
 
   async function reloadAll(): Promise<void> {
     await props.onChanged();
@@ -83,6 +94,26 @@ export function UserAccountPanel(props: {
     try {
       await api.post(`/v1/users/${props.user.id}/actions`, { action });
       toast.success(`${action === "start" ? "Start" : "Stop"} requested for ${props.user.username}`);
+      await reloadAll();
+    } catch (failure) {
+      toast.error(apiErrorMessage(failure));
+    }
+  }
+
+  async function suspendUser(values: Record<string, unknown>): Promise<void> {
+    await api.post(`/v1/users/${props.user.id}/actions`, {
+      action: "suspend",
+      reason: String(values.reason ?? ""),
+    });
+    toast.success(`Suspend requested for ${props.user.username}`);
+    setShowSuspend(false);
+    await reloadAll();
+  }
+
+  async function resumeUser(): Promise<void> {
+    try {
+      await api.post(`/v1/users/${props.user.id}/actions`, { action: "resume" });
+      toast.success(`Resume requested for ${props.user.username}`);
       await reloadAll();
     } catch (failure) {
       toast.error(apiErrorMessage(failure));
@@ -152,6 +183,18 @@ export function UserAccountPanel(props: {
               Stop
             </Button>
             <Show when={admin()}>
+              <Show
+                when={props.user.state === "suspended"}
+                fallback={
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setShowSuspend(true)}>
+                    Suspend
+                  </Button>
+                }
+              >
+                <Button type="button" size="sm" variant="secondary" onClick={() => void resumeUser()}>
+                  Resume
+                </Button>
+              </Show>
               <Button type="button" size="sm" variant="secondary" onClick={() => void toggleDisabled()}>
                 {props.user.disabled ? "Enable" : "Disable"}
               </Button>
@@ -171,6 +214,11 @@ export function UserAccountPanel(props: {
               <Show when={props.user.disabled}><Badge tone="danger">disabled</Badge></Show>
             </span>
           </KeyValue>
+          <Show when={props.user.suspended_at !== null}>
+            <KeyValue label="Suspended">
+              {formatDate(props.user.suspended_at)} · {props.user.suspended_reason || "no reason"}
+            </KeyValue>
+          </Show>
           <KeyValue label="Default PHP">{props.user.php}</KeyValue>
           <KeyValue label="Home"><code class="mono">{props.user.root}</code></KeyValue>
           <KeyValue label="Unix user"><code class="mono">{props.user.unix_user}</code></KeyValue>
@@ -256,6 +304,16 @@ export function UserAccountPanel(props: {
           fields={passwordFields}
           onSubmit={savePassword}
           onClose={() => setShowPassword(false)}
+        />
+        <FormModal
+          open={showSuspend()}
+          title={`Suspend ${props.user.username}`}
+          description="Suspension blocks web, cron, PHP, apps, SFTP/files, database grants and panel login until resumed."
+          fields={suspendFields}
+          submitLabel="Suspend account"
+          danger
+          onSubmit={suspendUser}
+          onClose={() => setShowSuspend(false)}
         />
         <FormModal
           open={showRename()}

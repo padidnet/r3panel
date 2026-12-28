@@ -25,11 +25,13 @@ mod backup_handlers;
 mod bandwidth_handlers;
 mod files;
 mod metrics;
+mod notification_handlers;
 mod openapi;
 mod package_handlers;
 mod routes;
 mod system_handlers;
 mod token_handlers;
+mod totp_handlers;
 mod update_handlers;
 mod user_handlers;
 mod users;
@@ -206,6 +208,12 @@ impl App {
             routes::Handler::Logout => self.logout(request),
             routes::Handler::Me => self.me(request),
             routes::Handler::ChangePassword => self.change_password(request),
+            routes::Handler::GetTotpStatus => self.get_totp_status(request),
+            routes::Handler::SetupTotp => self.setup_totp(request),
+            routes::Handler::EnableTotp => self.enable_totp(request),
+            routes::Handler::DisableTotp => self.disable_totp(request),
+            routes::Handler::ListNotifications => self.list_notifications(request),
+            routes::Handler::MarkNotificationsRead => self.mark_notifications_read(request),
             routes::Handler::ListApiTokens => self.list_api_tokens(request),
             routes::Handler::CreateApiToken => self.create_api_token(request),
             routes::Handler::RevokeApiToken => self.revoke_api_token(request, params[0]),
@@ -309,9 +317,13 @@ impl App {
 
     fn login(&mut self, request: &Request) -> Result<Response, ApiError> {
         let body = object(request)?;
-        only(&body, &["username", "password"])?;
+        only(&body, &["username", "password", "totp_code"])?;
         let username = field_str(&body, "username")?;
         let password = field_str(&body, "password")?;
+        let totp_code = match body.get("totp_code") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(field_str_value(value, "totp_code")?.to_string()),
+        };
         let key = login_key(username)?;
         let ip = client_ip(request);
         let now = now();
@@ -332,6 +344,33 @@ impl App {
             }
             PasswordOutcome::Valid(user) => *user,
         };
+        if control::totp_status(&self.store, user.id)
+            .map_err(map_control)?
+            .enabled
+        {
+            let Some(code) = totp_code.filter(|code| !code.trim().is_empty()) else {
+                return Err(ApiError::new(
+                    401,
+                    "totp_required",
+                    "one-time code required",
+                ));
+            };
+            if !control::verify_totp(&mut self.store, &self.config, user.id, &code, now)
+                .map_err(map_control)?
+            {
+                self.store
+                    .login_failed(&key, now, LOGIN_WINDOW)
+                    .map_err(ApiError::internal)?;
+                self.store
+                    .login_ip_failed(&ip, now, LOGIN_WINDOW)
+                    .map_err(ApiError::internal)?;
+                return Err(ApiError::new(
+                    401,
+                    "invalid_credentials",
+                    "invalid username, password or one-time code",
+                ));
+            }
+        }
 
         let existing_primary = match cookie(request, auth::SESSION_COOKIE) {
             Some(existing) => self.session_user_if_valid(existing)?,
@@ -390,7 +429,11 @@ impl App {
             ""
         };
         let valid = match &found {
-            Some((user, hash)) => auth::verify_password(hash, candidate) && !user.disabled,
+            Some((user, hash)) => {
+                auth::verify_password(hash, candidate)
+                    && !user.disabled
+                    && !matches!(user.state.as_str(), "suspended" | "deleting" | "deleted")
+            }
             None => {
                 let _ = auth::verify_password(&self.dummy_hash, candidate);
                 false
@@ -482,7 +525,16 @@ impl App {
             .attempt_password(&key, &password, &ip, now)
             .map_err(|_| ApiError::unauthenticated_basic())?
         {
-            PasswordOutcome::Valid(user) => Ok(*user),
+            PasswordOutcome::Valid(user) => {
+                if control::totp_status(&self.store, user.id)
+                    .map_err(ApiError::internal)?
+                    .enabled
+                {
+                    Err(ApiError::unauthenticated_basic())
+                } else {
+                    Ok(*user)
+                }
+            }
             PasswordOutcome::Invalid | PasswordOutcome::Blocked => {
                 Err(ApiError::unauthenticated_basic())
             }
@@ -578,7 +630,13 @@ impl App {
         else {
             return Err(ApiError::unauthenticated());
         };
-        if session.user.disabled || session.expires_at <= now || session.absolute_expires_at <= now
+        if session.user.disabled
+            || matches!(
+                session.user.state.as_str(),
+                "suspended" | "deleting" | "deleted"
+            )
+            || session.expires_at <= now
+            || session.absolute_expires_at <= now
         {
             let _ = self.store.delete_session(&token_hash);
             return Err(ApiError::unauthenticated());
@@ -612,7 +670,13 @@ impl App {
             return Ok(None);
         };
         let now = now();
-        if session.user.disabled || session.expires_at <= now || session.absolute_expires_at <= now
+        if session.user.disabled
+            || matches!(
+                session.user.state.as_str(),
+                "suspended" | "deleting" | "deleted"
+            )
+            || session.expires_at <= now
+            || session.absolute_expires_at <= now
         {
             return Ok(None);
         }
@@ -702,7 +766,7 @@ impl App {
         let Some(user) = self.store.user(token.user_id).map_err(ApiError::internal)? else {
             return Err(ApiError::unauthenticated());
         };
-        if user.disabled || matches!(user.state.as_str(), "deleted" | "deleting") {
+        if user.disabled || matches!(user.state.as_str(), "suspended" | "deleted" | "deleting") {
             return Err(ApiError::unauthenticated());
         }
         if let Some(expected) = expected_username {
@@ -803,9 +867,8 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         Health | Openapi | Branding | Login | MetricsPrometheus | PhpVersions => {
             RouteAccess::Public
         }
-        Logout | ChangePassword | ListApiTokens | CreateApiToken | RevokeApiToken => {
-            RouteAccess::SessionOnly
-        }
+        Logout | ChangePassword | GetTotpStatus | SetupTotp | EnableTotp | DisableTotp
+        | ListApiTokens | CreateApiToken | RevokeApiToken => RouteAccess::SessionOnly,
         Me
         | GetUser
         | GetUserLimits
@@ -822,7 +885,8 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | GetUserAppLogs
         | GetUserAppDiagnostics
         | ListUserDomainRoutes
-        | ListUserBackups => RouteAccess::Scope(AccountRead),
+        | ListUserBackups
+        | ListNotifications => RouteAccess::Scope(AccountRead),
         UserAction
         | AddUserKey
         | RemoveUserKey
@@ -848,6 +912,7 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | DeleteUserDomainRoute
         | CreateUserBackup
         | RestoreUserBackup
+        | MarkNotificationsRead
         | AdminerAuthorize => RouteAccess::Scope(AccountWrite),
         FilesAuthorize => {
             let method = request
@@ -1081,6 +1146,7 @@ fn map_control(error: control::ControlError) -> ApiError {
         },
         control::ControlError::App(error) => ApiError::bad(error.to_string()),
         control::ControlError::Php(error) => ApiError::bad(error.to_string()),
+        control::ControlError::Totp(message) => ApiError::bad(message),
         control::ControlError::Feature(message) => ApiError::new(403, "forbidden", message),
         control::ControlError::AppInUse(_) => ApiError::new(
             409,

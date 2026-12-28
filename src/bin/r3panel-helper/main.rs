@@ -1604,6 +1604,42 @@ fn reconcile(
     sync_usage(config, store, runner)
 }
 
+fn suspend_runtime(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+    user: &store::User,
+) -> Result<(), String> {
+    remove_ready(config, user)?;
+    bandwidth_tally::remove_marker(config, &user.username)?;
+    remove_all_pools(config, runner, &user.username)?;
+    remove_isolated_php(config, runner, user, true)?;
+    let mut blocked = user_effective_limits(store, user)?;
+    blocked.sftp_enabled = false;
+    blocked.ssh_shell_enabled = false;
+    blocked.max_apps = 0;
+    sync_ssh_access(runner, user, &blocked, false)?;
+    remove_authorized_keys(config, &user.username)?;
+    sync_apps(config, store, runner, user, &blocked, false)?;
+    disable_files_units(runner, &user.username);
+    cleanup_netns(runner, user)?;
+    clear_crontab(config, runner, &user.username)?;
+    let mut databases = Vec::new();
+    for database in store
+        .user_databases(user.id)
+        .map_err(|error| error.to_string())?
+    {
+        if database.state == "active" {
+            let name = databases::validate_stored_name(&user.username, &database.name)
+                .map_err(|error| format!("database {}: {error}", database.id))?;
+            databases.push((name, database.password_user));
+        }
+    }
+    runner.sql(&plan::database_suspend_sql(&user.username, &databases))?;
+    Ok(())
+}
+
+/// Converge one tenant to its desired state. Returns whether routing changed.
 /// Converge one tenant to its desired state. Returns whether routing changed.
 fn converge(
     config: &config::Config,
@@ -1616,6 +1652,10 @@ fn converge(
     match user.state.as_str() {
         "starting" | "running" => {
             provision(config, store, runner, user, &root, &effective)?;
+            Ok(true)
+        }
+        "suspended" => {
+            suspend_runtime(config, store, runner, user)?;
             Ok(true)
         }
         "stopping" | "stopped" => {
@@ -3063,6 +3103,13 @@ fn sync_app_deployments(
                     &format!("job {} app {} {}", job.id, app.id, app.name),
                     now,
                 );
+                let _ = store.add_notification(
+                    user.id,
+                    "deploy",
+                    "info",
+                    &format!("Composer deploy for {} completed.", app.name),
+                    now,
+                );
             }
             Err(failure) => {
                 let output = apps::tail_chars(&failure.output, apps::DEPLOY_OUTPUT_LIMIT);
@@ -3076,6 +3123,13 @@ fn sync_app_deployments(
                     Some(user.id),
                     "app.deploy.failed",
                     &format!("job {} app {} {}: {error}", job.id, app.id, app.name),
+                    now,
+                );
+                let _ = store.add_notification(
+                    user.id,
+                    "deploy",
+                    "error",
+                    &format!("Composer deploy for {} failed: {error}", app.name),
                     now,
                 );
             }
@@ -3722,6 +3776,16 @@ fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result
                     &format!("job {} {} bytes={size} {path}", job.id, job.operation),
                     now,
                 );
+                let _ = store.add_notification(
+                    job.user_id,
+                    "backup",
+                    "info",
+                    &format!(
+                        "Account {} job #{} completed ({} bytes).",
+                        job.operation, job.id, size
+                    ),
+                    now,
+                );
             }
             Err(error) => {
                 let short = tls::short_error(&error, 512);
@@ -3734,6 +3798,13 @@ fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result
                     Some(job.user_id),
                     "backup.failed",
                     &format!("job {} {}: {short}", job.id, job.operation),
+                    now,
+                );
+                let _ = store.add_notification(
+                    job.user_id,
+                    "backup",
+                    "error",
+                    &format!("Account {} job #{} failed: {short}", job.operation, job.id),
                     now,
                 );
             }
@@ -3883,8 +3954,9 @@ FROM information_schema.tables GROUP BY table_schema";
         let previous_over = previous
             .as_ref()
             .is_some_and(|snapshot| snapshot.database_over_quota);
+        let enforce_quota = user.state != "suspended";
         let database_over_quota = over_quota && !active.is_empty();
-        if !active.is_empty() && (database_over_quota || previous_over) {
+        if enforce_quota && !active.is_empty() && (database_over_quota || previous_over) {
             let mut validated = Vec::new();
             for (name, password_user) in &active {
                 let name = databases::validate_stored_name(&user.username, name)
@@ -3897,7 +3969,7 @@ FROM information_schema.tables GROUP BY table_schema";
                 database_over_quota,
             ))?;
         }
-        if database_over_quota != previous_over && !active.is_empty() {
+        if enforce_quota && database_over_quota != previous_over && !active.is_empty() {
             let detail = if database_over_quota {
                 format!(
                     "database writes restricted: total={} quota={}",
@@ -3907,6 +3979,17 @@ FROM information_schema.tables GROUP BY table_schema";
                 "database writes restored after quota change".to_string()
             };
             let _ = store.audit(None, Some(user.id), "quota.database", &detail, now);
+            let _ = store.add_notification(
+                user.id,
+                "quota",
+                if database_over_quota { "warning" } else { "info" },
+                if database_over_quota {
+                    "Account is over its combined disk/database quota; database writes are restricted."
+                } else {
+                    "Account is back under its combined disk/database quota; database writes were restored."
+                },
+                now,
+            );
         }
         store
             .upsert_user_usage(&store::UserUsage {
@@ -4161,6 +4244,12 @@ fn sync_tls(
     verified: &verified::Verified,
 ) -> Result<bool, String> {
     let domains = store.domains().map_err(|error| error.to_string())?;
+    let users: std::collections::HashMap<i64, store::User> = store
+        .users()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|user| (user.id, user))
+        .collect();
     let now = now();
     let renew_seconds = config.acme_renew_days.saturating_mul(86_400);
     let mut changed = false;
@@ -4173,6 +4262,9 @@ fn sync_tls(
             .map_err(|error| format!("{}: {error}", config.tls_domains_dir.display()))?;
     }
     for domain in &domains {
+        let suspended = users
+            .get(&domain.user_id)
+            .is_some_and(|user| user.state == "suspended");
         if domain.tls_mode == "off" {
             if domain.tls_status != "disabled"
                 || domain.tls_expires_at.is_some()
@@ -4184,6 +4276,9 @@ fn sync_tls(
                     .map_err(|error| error.to_string())?;
                 changed = true;
             }
+            continue;
+        }
+        if suspended {
             continue;
         }
         let id = names::tls_domain_id(&domain.host);
@@ -4319,7 +4414,7 @@ fn sync_map(
         .collect();
     let mut limits = std::collections::HashMap::new();
     for user in users.values() {
-        if matches!(user.state.as_str(), "deleted" | "deleting") {
+        if matches!(user.state.as_str(), "deleted" | "deleting" | "suspended") {
             continue;
         }
         limits.insert(user.id, user_effective_limits(store, user)?);
@@ -4346,7 +4441,7 @@ fn sync_map(
         let Some(owner) = users.get(&domain.user_id) else {
             continue;
         };
-        if matches!(owner.state.as_str(), "deleted" | "deleting") {
+        if matches!(owner.state.as_str(), "deleted" | "deleting" | "suspended") {
             continue;
         }
         let Some(limit) = limits.get(&owner.id) else {
@@ -4528,7 +4623,7 @@ fn sync_map(
     }
     let mut adminer = Vec::new();
     for owner in users.values() {
-        if matches!(owner.state.as_str(), "deleted" | "deleting") {
+        if matches!(owner.state.as_str(), "deleted" | "deleting" | "suspended") {
             continue;
         }
         let Some(limit) = limits.get(&owner.id) else {
@@ -4612,7 +4707,9 @@ fn sync_slices(
                 (uid, content, effective.clone()),
             );
         }
-        if effective.webdav_enabled && !matches!(user.state.as_str(), "deleted" | "deleting") {
+        if effective.webdav_enabled
+            && !matches!(user.state.as_str(), "deleted" | "deleting" | "suspended")
+        {
             let content = plan::unit_slice_dropin(uid);
             for unit in [
                 names::dufs_service(&user.username),

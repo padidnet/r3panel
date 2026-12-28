@@ -507,6 +507,8 @@ fn stopped_user_keeps_file_services_and_clears_crontab() {
         .unwrap();
     let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, &user.username);
     fs::write(&key_file, format!("{public_key}\n")).unwrap();
+    let old_unit = fixture.root.join("systemd/r3panel-app-shop-worker.service");
+    fs::write(&old_unit, "old unit").unwrap();
     queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
     let mut runner = Runner::mock();
     reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
@@ -2092,6 +2094,12 @@ fn php_worker_app_sync_and_composer_deploy_update_diagnostics() {
     assert!(audit_actions(&fixture)
         .iter()
         .any(|(action, _)| action == "app.deploy.completed"));
+    assert!(fixture
+        .store
+        .notifications(user.id, 10)
+        .unwrap()
+        .iter()
+        .any(|item| item.category == "deploy"));
 
     let python_app = fixture
         .store
@@ -2130,4 +2138,100 @@ fn php_worker_app_sync_and_composer_deploy_update_diagnostics() {
         .any(|(action, _)| action == "app.deploy.failed"));
     let missing = fixture.store.app_by_id(0).unwrap();
     assert!(missing.is_none());
+}
+
+#[test]
+fn suspended_user_blocks_files_ssh_apps_cron_and_database_grants() {
+    let mut fixture = fixture("suspend-runtime");
+    let user = add(&mut fixture, hosting::State::Suspended);
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                max_apps: Some(2),
+                sftp_enabled: Some(true),
+                webdav_enabled: Some(true),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    let (public_key, fingerprint) = valid_key();
+    fixture
+        .store
+        .add_user_key(user.id, "laptop", &public_key, &fingerprint, 3)
+        .unwrap();
+    fixture
+        .store
+        .add_user_database(user.id, "shop_db", 3)
+        .unwrap();
+    fixture
+        .store
+        .add_cron_job(user.id, "*/5 * * * *", "echo hi", true, 60, 128, 3)
+        .unwrap();
+    fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "worker".to_string(),
+                runtime: "php".to_string(),
+                working_dir: ".".to_string(),
+                command: "php worker.php".to_string(),
+                env_json: "{}".to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    let key_file = names::authorized_keys_file(&fixture.config.authorized_keys_dir, &user.username);
+    fs::write(&key_file, format!("{public_key}\n")).unwrap();
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+
+    assert!(!names::ready(&fixture.config.run_dir, &user.username).exists());
+    assert!(!key_file.exists());
+    assert!(!old_unit.exists());
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("disable --now r3panel-app-shop-worker.service")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'shop'@'localhost'")));
+    assert!(!runner
+        .log
+        .iter()
+        .any(|line| line.contains("GRANT SELECT, INSERT") && line.contains("shop_db")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("disable --now r3panel-dufs@shop.service")));
+    let map = fs::read_to_string(&fixture.config.nginx_map).unwrap();
+    assert!(!map.contains("shop unix:"));
+    assert!(fixture.store.user(user.id).unwrap().unwrap().state == "suspended");
+
+    let resumed = fixture.store.resume_user(user.id, 10).unwrap().unwrap();
+    assert_eq!(resumed.state, "stopped");
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    assert!(key_file.exists());
+    assert!(runner.log.iter().any(|line| {
+        line.contains("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE")
+            && line.contains("ON `shop_db`.* TO 'shop'@'localhost'")
+    }));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("gpasswd -a shop r3panel-sftp")));
 }

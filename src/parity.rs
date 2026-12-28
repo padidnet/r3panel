@@ -294,7 +294,7 @@ impl Operation {
                 "email",
             ],
             RequestRename => &["user_id", "new_username", "confirm"],
-            UserAction => &["user_id", "action", "confirm"],
+            UserAction => &["user_id", "action", "confirm", "reason"],
             AddKey => &["user_id", "name", "public_key"],
             RemoveKey => &["user_id", "key_id"],
             AddDatabase => &["user_id", "name", "password_user"],
@@ -637,6 +637,8 @@ fn sample_data() -> Data {
             quota_mb: 1024,
             quota_inodes: 5000,
             deleted_at: None,
+            suspended_at: None,
+            suspended_reason: String::new(),
             created_at: 1,
             package_id: Some(7),
         }],
@@ -804,9 +806,9 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         | AddBackup
         | RemoveBackup => database,
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
-        StartUser | StopUser | DeleteUser | SetUserPassword | SetUserDisabled | SetUserRole
-        | RenameUser | SetDisplayName | SetEmail | SetUserPackage | SetUserOverrides
-        | CreateAccountBackup | RestoreAccountBackup => user,
+        StartUser | StopUser | SuspendUser | DeleteUser | SetUserPassword | SetUserDisabled
+        | SetUserRole | RenameUser | SetDisplayName | SetEmail | SetUserPackage
+        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup => user,
         SetAuditLimit | CheckUpdate | RequestUpdate => ActionContext::default(),
     }
 }
@@ -847,7 +849,11 @@ fn fill_valid_form(form: &mut FormState) {
                 ActionKind::AddDomainRoute => "app",
                 _ => continue,
             },
-            "action" => "restart",
+            "action" => match form.kind {
+                ActionKind::SuspendUser => "suspend",
+                _ => "restart",
+            },
+            "reason" => "maintenance",
             "path_prefix" => "/api/",
             "app_id" => match form.kind {
                 ActionKind::UpdateApp | ActionKind::DeleteApp | ActionKind::AppAction => "1",
@@ -1024,6 +1030,8 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "getUserLimits" => ("user overrides", "Users detail limits/overrides"),
         "getUserBandwidth" => ("user bandwidth", "Users detail bandwidth"),
         "getUserUsage" => ("user usage", "Users detail resource usage"),
+        "getTotpStatus" => ("user totp-status", "Account security"),
+        "listNotifications" => ("notification list", "Account notifications"),
         "listUserKeys" => ("key list", "Keys screen"),
         "listUserDatabases" => ("database list", "Databases screen"),
         "getUserDatabasePassword" => ("database password", "Databases action Reveal password"),
@@ -1085,7 +1093,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 29);
+    assert_eq!(mapped_reads, 31);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -1150,6 +1158,8 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         include_str!("api/package_handlers.rs"),
         include_str!("api/app_handlers.rs"),
         include_str!("api/token_handlers.rs"),
+        include_str!("api/totp_handlers.rs"),
+        include_str!("api/notification_handlers.rs"),
         include_str!("api/update_handlers.rs"),
     ] {
         actual.extend(extract_only_sets(source));
@@ -1171,7 +1181,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 27);
+    assert_eq!(expected.len(), 31);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {

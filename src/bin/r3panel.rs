@@ -12,6 +12,8 @@ use r3panel::modes::{
 use r3panel::{config, control, domains, hosting, packages, present, secrets, store};
 #[path = "r3panel/apps.rs"]
 mod app_admin;
+#[path = "r3panel/notifications.rs"]
+mod notifications;
 #[path = "r3panel/system.rs"]
 mod sys;
 #[path = "r3panel/tokens.rs"]
@@ -43,7 +45,7 @@ Commands:
   version                         print the version
   serve                           run the unix-socket JSON API
   openapi                         print the generated OpenAPI 3.0 document
-  user add|password|list|disable|enable|start|stop|delete|display-name|bandwidth|package|overrides|override ...
+  user add|password|list|disable|enable|start|stop|suspend|resume|delete|totp-status|display-name|bandwidth|package|overrides|override ...
                                   manage hosting users; passwords are prompted on a
                                   terminal or read from one stdin line
   package list|add|update|remove ...
@@ -77,6 +79,7 @@ Commands:
   cron list|add|remove|enable|disable <user> ...
                                   manage the user's crontab entries
   token list|add|revoke <user> ... manage scoped API tokens (secret shown once)
+  notification list|read <user> ... list or mark per-user notifications read
   update <version>                queue a signed control-plane update job for
                                   the root helper
   update status                   show the latest update job
@@ -172,6 +175,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "backup" => backup(&config_path, &rest[1..]),
         "cron" => cron(&config_path, &rest[1..]),
         "token" => token::run(&config_path, &rest[1..]),
+        "notification" => notifications::run(&config_path, &rest[1..]),
         "update" => update::run(&config_path, &rest[1..]),
         "serve" => {
             no_extra_args(&rest, 1, "usage: r3panel serve")?;

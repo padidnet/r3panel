@@ -434,6 +434,12 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: &["action", "confirm"],
             form_fields: P_NONE,
         },
+        SuspendUser => ActionSpec {
+            operation_id: "userAction",
+            path_params: P_USER,
+            body_params: &["action", "reason"],
+            form_fields: &["user_id", "action", "reason"],
+        },
         RenameUser => ActionSpec {
             operation_id: "requestUserRename",
             path_params: P_USER,
@@ -669,13 +675,14 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 43] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 44] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
     ActionKind::SetUserRole,
     ActionKind::StartUser,
     ActionKind::StopUser,
+    ActionKind::SuspendUser,
     ActionKind::DeleteUser,
     ActionKind::RenameUser,
     ActionKind::SetDisplayName,
@@ -726,6 +733,7 @@ impl ActionKind {
             SetUserRole => "Set user role",
             StartUser => "Start user",
             StopUser => "Stop user",
+            SuspendUser => "Suspend / resume user",
             DeleteUser => "Delete user",
             RenameUser => "Rename user",
             SetDisplayName => "Set display name",
@@ -773,6 +781,7 @@ impl ActionKind {
             self,
             StartUser
                 | StopUser
+                | SuspendUser
                 | DeleteUser
                 | RenameUser
                 | RemovePackage
@@ -824,6 +833,7 @@ pub fn palette_for(
                     (SetUserRole, "Set role"),
                     (StartUser, "Start"),
                     (StopUser, "Stop"),
+                    (SuspendUser, "Suspend / resume"),
                     (DeleteUser, "Delete (soft)"),
                     (RenameUser, "Rename (admin)"),
                     (SetDisplayName, "Set display name"),
@@ -1060,6 +1070,11 @@ fn field_default(
             user.is_some_and(|u| u.disabled),
             "space toggles true/false",
         ),
+        (SuspendUser, "user_id") => text("User", user_default, "username or numeric id"),
+        (SuspendUser, "action") => text("Action", "suspend".to_string(), "suspend or resume"),
+        (SuspendUser, "reason") => {
+            text("Reason", String::new(), "optional reason shown to the user")
+        }
         (SetUserRole, "role") => text(
             "Role",
             user.map(|u| u.role.clone()).unwrap_or_default(),
@@ -1792,6 +1807,20 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 user_id,
                 username,
                 role,
+            })
+        }
+        SuspendUser => {
+            let user_id = parse_user_id(v("user_id"), data)?;
+            let username = data.username(user_id);
+            let action = trim(v("action")).to_string();
+            if !matches!(action.as_str(), "suspend" | "resume") {
+                return Err("`action` must be suspend or resume".to_string());
+            }
+            Ok(Effect::SuspendUser {
+                user_id,
+                username,
+                action,
+                reason: trim(v("reason")).to_string(),
             })
         }
         StartUser | StopUser | DeleteUser => {

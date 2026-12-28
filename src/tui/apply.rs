@@ -117,6 +117,27 @@ fn execute(
             ))?;
             Ok(format!("stop queued for {username}"))
         }
+        Effect::SuspendUser {
+            user_id,
+            username,
+            action,
+            reason,
+        } => {
+            if action == "suspend" {
+                ctrl(control::suspend_user(
+                    store,
+                    config,
+                    *user_id,
+                    reason,
+                    None,
+                    now(),
+                ))?;
+                Ok(format!("suspend queued for {username}"))
+            } else {
+                ctrl(control::resume_user(store, config, *user_id, None, now()))?;
+                Ok(format!("resume queued for {username}"))
+            }
+        }
         Effect::AddUser {
             username,
             display_name,

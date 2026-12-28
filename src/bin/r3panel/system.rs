@@ -39,10 +39,11 @@ pub fn run(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
                 println!("user_root      {}", status.user_root);
                 println!("run_dir        {}", status.run_dir);
                 println!(
-                    "users          total={} running={} stopped={} error={} disabled={} root={}",
+                    "users          total={} running={} stopped={} suspended={} error={} disabled={} root={}",
                     status.users_total,
                     status.users_running,
                     status.users_stopped,
+                    status.users_suspended,
                     status.users_error,
                     status.users_disabled,
                     status.users_root

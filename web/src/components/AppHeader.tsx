@@ -18,6 +18,7 @@ import { roleBase, useRole, type PanelRole } from "../lib/role";
 import { stripBase, withBase } from "../lib/base";
 import { setTheme, theme, type ThemePreference } from "../lib/theme";
 import { Avatar } from "./Avatar";
+import { NotificationBell } from "./NotificationBell";
 import { Logo } from "./Logo";
 import { Badge } from "./ui/Feedback";
 import { FormModal, type FieldSpec } from "./ui/FormModal";
@@ -503,6 +504,7 @@ export function AppHeader(props: { items: NavItem[] }) {
           </div>
         </div>
 
+        <NotificationBell />
         <UserMenu
           open={openMenu() === "user"}
           onToggle={toggleUser}

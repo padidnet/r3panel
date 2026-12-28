@@ -5,7 +5,7 @@ import { ErrorBanner } from "../components/ui/Feedback";
 import { Field, TextInput } from "../components/ui/Inputs";
 import { LoginIcon, UserPlusIcon } from "../components/ui/Icons";
 import { Logo } from "../components/Logo";
-import { apiErrorMessage } from "../lib/api";
+import { ApiError, apiErrorMessage } from "../lib/api";
 import { branding } from "../lib/branding";
 import { roleBase } from "../lib/role";
 import { currentUser, login } from "../lib/session";
@@ -14,6 +14,8 @@ export function LoginPage(props: { addAccount?: boolean }) {
   const navigate = useNavigate();
   const [username, setUsername] = createSignal("");
   const [password, setPassword] = createSignal("");
+  const [totpCode, setTotpCode] = createSignal("");
+  const [needTotp, setNeedTotp] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
 
@@ -23,10 +25,14 @@ export function LoginPage(props: { addAccount?: boolean }) {
       setError("Enter your username and password.");
       return;
     }
+    if (needTotp() && !totpCode().trim()) {
+      setError("Enter the 6-digit code from your authenticator app.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      await login(username().trim(), password());
+      await login(username().trim(), password(), needTotp() ? totpCode().trim() : undefined);
       const account = currentUser();
       if (account) {
         const targetRole = account.role === "root" ? "root" : "user";
@@ -34,7 +40,12 @@ export function LoginPage(props: { addAccount?: boolean }) {
         navigate(`${roleBase(targetRole, account.username)}${suffix}`, { replace: true });
       }
     } catch (failure) {
-      setError(apiErrorMessage(failure));
+      if (failure instanceof ApiError && failure.code === "totp_required") {
+        setNeedTotp(true);
+        setError("Enter the 6-digit code from your authenticator app.");
+      } else {
+        setError(apiErrorMessage(failure));
+      }
     } finally {
       setBusy(false);
     }
@@ -76,6 +87,19 @@ export function LoginPage(props: { addAccount?: boolean }) {
             placeholder="your password"
           />
         </Field>
+        {needTotp() && (
+          <Field label="Authenticator code" required>
+            <TextInput
+              name="totp_code"
+              inputMode="numeric"
+              autocomplete="one-time-code"
+              maxLength={32}
+              value={totpCode()}
+              onInput={(event) => setTotpCode(event.currentTarget.value)}
+              placeholder="123456 or recovery code"
+            />
+          </Field>
+        )}
         {error() && <ErrorBanner message={error()} />}
         <Button
           type="submit"

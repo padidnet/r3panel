@@ -638,9 +638,41 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     fixture.rejects(&["app", "diagnostics", "carol", "worker", "extra"], None);
     fixture.json(&["app", "delete", "carol", "worker", "--json"], None);
 
+    // Account suspension, TOTP status and the notification inbox.
+    let suspended = fixture.json(
+        &[
+            "user",
+            "suspend",
+            "carol",
+            "--reason",
+            "cli probe",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(suspended["state"], json!("suspended"));
+    assert_eq!(suspended["suspended_reason"], json!("cli probe"));
+    let totp = fixture.json(&["user", "totp-status", "carol", "--json"], None);
+    assert_eq!(totp["enabled"], json!(false));
+    assert_eq!(totp["pending"], json!(false));
+    let resumed = fixture.json(&["user", "resume", "carol", "--json"], None);
+    assert_eq!(resumed["state"], json!("stopped"));
+    let notifications = fixture.json(&["notification", "list", "carol", "--json"], None);
+    let notifications = notifications.as_array().unwrap();
+    assert!(notifications.len() >= 2);
+    let notification_id = notifications[0]["id"].as_i64().unwrap().to_string();
+    let read = fixture.json(
+        &["notification", "read", "carol", &notification_id, "--json"],
+        None,
+    );
+    assert_eq!(read["updated"], json!(1));
+    let read_all = fixture.json(&["notification", "read", "carol", "--all", "--json"], None);
+    assert!(read_all["updated"].as_u64().unwrap() >= 1);
+    fixture.rejects(&["notification", "read", "carol", "--json"], None);
+
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(26));
+    assert_eq!(status["schema_version"], json!(27));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture
