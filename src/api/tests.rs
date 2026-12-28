@@ -579,10 +579,10 @@ fn domains_follow_user_scope_and_web_path() {
     let mut fixture = fixture("domains");
     add_user(&mut fixture.app, "admin", "correct horse battery", "root");
     let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
-    let _bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
     let app = &mut fixture.app;
     let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
-    let (alice_cookie, _alice_csrf) = login(app, "alice", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
     let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
     grant_overrides(
         app,
@@ -4197,10 +4197,10 @@ fn suspension_blocks_access_and_notifications_are_scoped_and_markable() {
     let mut fixture = fixture("suspend-notifications");
     let admin = add_user(&mut fixture.app, "admin", "correct horse battery", "root");
     let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
-    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let _bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
     let app = &mut fixture.app;
     let (root_cookie, root_csrf) = login(app, "admin", "correct horse battery");
-    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let (alice_cookie, _alice_csrf) = login(app, "alice", "correct horse battery");
     let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
 
     let forbidden = app.handle(authed(
