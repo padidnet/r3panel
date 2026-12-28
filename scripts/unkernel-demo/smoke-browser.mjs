@@ -204,6 +204,16 @@ try {
   const sourceText = (await sourceLink.innerText().catch(() => "")).trim();
   const sourceIcons = await sourceLink.locator("svg").count();
   log(`banner visible=${bannerVisible} position=${bannerPosition} bgImage=${bannerBackground} dismissables=${bannerDismissables} source=${JSON.stringify(sourceText)}=${sourceHref} icons=${sourceIcons} text=${JSON.stringify(bannerText)}\n`);
+  const updatesCard = page.locator("section.card", { hasText: "r3panel updates" }).first();
+  await updatesCard.waitFor({ state: "visible", timeout: 60_000 });
+  const updatesText = (await updatesCard.innerText()).replace(/\s+/g, " ").trim();
+  log(`updates card=${JSON.stringify(updatesText.slice(0, 500))}\n`);
+  if (!updatesText.includes("Current version") || !updatesText.includes("Latest version") || !updatesText.includes("Check for latest version")) {
+    throw new Error(`root dashboard update card missing expected controls: ${updatesText}`);
+  }
+  if (!updatesText.includes("0.11.0")) {
+    throw new Error(`root dashboard update card missing current version: ${updatesText}`);
+  }
   await page.screenshot({ path: join(outDir, "smoke-dashboard.png") });
 
   // Account switch links are plain anchors and must include the base path.
