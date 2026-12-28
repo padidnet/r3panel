@@ -86,7 +86,7 @@ log "install r3panel with root scripts/install.sh"
 MYSQL_BIN="$(command -v mariadb || command -v mysql)"
 MYSQLDUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
 export MYSQL_BIN MYSQLDUMP_BIN
-if ! "$REPO/scripts/install.sh" --no-packages --bin-dir "$REPO/target/debug" >/tmp/install.out 2>/tmp/install.err; then
+if ! "$REPO/scripts/install.sh" --no-packages --bin-dir "$REPO/target/debug" --tls-port 8444 >/tmp/install.out 2>/tmp/install.err; then
     echo "scripts/install.sh failed; stdout:" >&2
     cat /tmp/install.out >&2 || true
     echo "scripts/install.sh stderr:" >&2
@@ -121,6 +121,8 @@ grep -q '^SystemCallFilter=@system-service @mount$' /etc/systemd/system/r3panel-
 test -f /etc/r3panel/tls/panel.key
 test "$(stat -c %a /etc/r3panel/tls/panel.key)" = "600"
 grep -q '^Include /etc/ssh/r3panel.conf' /etc/ssh/sshd_config
+grep -q '^tls_port *= *8444$' /etc/r3panel/r3panel.conf
+grep -q 'listen 8444 ssl default_server;' /etc/nginx/r3panel/generated/tls.conf
 
 # Test-only DNS TXT responder: answers from the panel's domains table.
 cat > /usr/local/bin/r3panel-test-dig <<'DIG'

@@ -123,6 +123,7 @@ acme_state_dir  = /var/lib/r3panel-acme
 acme_www_dir    = /var/lib/r3panel-acme-www
 tls_domains_dir = /etc/r3panel/tls/domains
 nginx_tls_conf  = /etc/nginx/r3panel/generated/tls.conf
+tls_port        = 443
 acme_renew_days = 30
 openssl_bin     = openssl
 nginx_bandwidth_log = /var/log/nginx/r3panel-bandwidth.log
@@ -465,11 +466,12 @@ acme_state_dir  = /var/lib/r3panel-acme
 acme_www_dir    = /var/lib/r3panel-acme-www
 tls_domains_dir = /etc/r3panel/tls/domains
 nginx_tls_conf  = /etc/nginx/r3panel/generated/tls.conf
+tls_port        = 443
 acme_renew_days = 30
 openssl_bin     = openssl
 ```
 
-Install `lego` root-owned at `/usr/local/bin/lego` (or update `acme_lego_bin`), set `acme_enabled = true` and a valid `acme_email`, then rerun `scripts/install.sh` or ensure the installed nginx config includes `generated/tls.conf`, `generated/tenants.map` carries `$r3panel_https_redirect`, and `locations.conf` has the redirect checks (the installer updates these files). Point the domain's DNS at this host and verify it before enabling TLS; HTTP-01 requires port 80 to reach nginx and wildcard/dns-01 is not supported yet. The helper issues a certificate when verified and either pending or within `acme_renew_days` of expiry, retries failed attempts hourly, installs `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, regenerates `/etc/nginx/r3panel/generated/tls.conf` (default server rejects unknown SNI), and reloads nginx. `tls_mode=redirect` adds HTTP→HTTPS 301 redirects only while a certificate is active; ACME challenges stay reachable over HTTP. Certificates are never placed in user homes or SQLite.
+Install `lego` root-owned at `/usr/local/bin/lego` (or update `acme_lego_bin`), set `acme_enabled = true` and a valid `acme_email`, then rerun `scripts/install.sh` or ensure the installed nginx config includes `generated/tls.conf`, `generated/tenants.map` carries `$r3panel_https_redirect`, and `locations.conf` has the redirect checks (the installer updates these files). Point the domain's DNS at this host and verify it before enabling TLS; HTTP-01 requires port 80 to reach nginx and wildcard/dns-01 is not supported yet. The helper issues a certificate when verified and either pending or within `acme_renew_days` of expiry, retries failed attempts hourly, installs `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, regenerates `/etc/nginx/r3panel/generated/tls.conf` (default server rejects unknown SNI; `tls_port`, default 443 / installer `--tls-port`, selects the listener port for all per-domain HTTPS server blocks), and reloads nginx. `tls_mode=redirect` adds HTTP→HTTPS 301 redirects only while a certificate is active; ACME challenges stay reachable over HTTP. Certificates are never placed in user homes or SQLite.
 
 ### Panel and operator-managed TLS
 

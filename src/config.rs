@@ -111,6 +111,8 @@ pub struct Config {
     pub tls_domains_dir: PathBuf,
     /// Generated nginx include with per-domain HTTPS server blocks.
     pub nginx_tls_conf: PathBuf,
+    /// TCP port for generated per-domain HTTPS server blocks (default 443).
+    pub tls_port: u16,
     /// Renew certificates when fewer than this many days remain.
     pub acme_renew_days: i64,
     /// OpenSSL binary used to validate installed certificates.
@@ -187,6 +189,7 @@ impl Default for Config {
             acme_www_dir: PathBuf::from("/var/lib/r3panel-acme-www"),
             tls_domains_dir: PathBuf::from("/etc/r3panel/tls/domains"),
             nginx_tls_conf: PathBuf::from("/etc/nginx/r3panel/generated/tls.conf"),
+            tls_port: 443,
             acme_renew_days: 30,
             openssl_bin: "openssl".to_string(),
             nginx_bandwidth_log: PathBuf::from("/var/log/nginx/r3panel-bandwidth.log"),
@@ -464,6 +467,18 @@ impl Config {
                 "acme_www_dir" => config.acme_www_dir = absolute(key, value)?,
                 "tls_domains_dir" => config.tls_domains_dir = absolute(key, value)?,
                 "nginx_tls_conf" => config.nginx_tls_conf = absolute(key, value)?,
+                "tls_port" => {
+                    config.tls_port = value.parse().map_err(|_| ConfigError::Syntax {
+                        line: index + 1,
+                        message: "tls_port must be an integer".to_string(),
+                    })?;
+                    if !(1..=65535).contains(&config.tls_port) {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "tls_port must be between 1 and 65535".to_string(),
+                        });
+                    }
+                }
                 "acme_renew_days" => {
                     config.acme_renew_days = value.parse().map_err(|_| ConfigError::Syntax {
                         line: index + 1,
@@ -721,6 +736,15 @@ mod tests {
     fn relative_paths_are_rejected() {
         let error = Config::parse("state_dir = var/lib\n").unwrap_err();
         assert!(matches!(error, ConfigError::RelativePath(_)));
+    }
+
+    #[test]
+    fn tls_port_parses_and_is_bounded() {
+        assert_eq!(Config::default().tls_port, 443);
+        assert_eq!(Config::parse("tls_port = 8444\n").unwrap().tls_port, 8444);
+        assert!(Config::parse("tls_port = 0\n").is_err());
+        assert!(Config::parse("tls_port = 65536\n").is_err());
+        assert!(Config::parse("tls_port = https\n").is_err());
     }
 
     #[test]
