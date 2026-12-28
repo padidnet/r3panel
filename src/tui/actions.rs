@@ -26,6 +26,8 @@ pub enum ActionKind {
     StartUser,
     /// Stop a user.
     StopUser,
+    /// Suspend or resume a user.
+    SuspendUser,
     /// Soft-delete a user.
     DeleteUser,
     /// Request an admin rename maintenance job.

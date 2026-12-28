@@ -122,6 +122,12 @@ pub fn database_drop_sql(name: &str) -> String {
     format!("DROP DATABASE IF EXISTS `{name}`;\n")
 }
 
+/// SQL that clears every database-level grant for a user account.
+pub fn database_revoke_all_sql(username: &str) -> String {
+    let user = names::database_user(username);
+    format!("REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{user}'@'localhost';\n")
+}
+
 /// SQL that revokes every grant from a tenant account and all database
 /// password accounts while the account is suspended.
 pub fn database_suspend_sql(username: &str, databases: &[(String, bool)]) -> String {

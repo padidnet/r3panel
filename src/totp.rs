@@ -21,7 +21,7 @@ const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// Generate a random 160-bit TOTP secret.
 pub fn generate_secret() -> Result<Vec<u8>, String> {
-    token::random_bytes(SECRET_BYTES)
+    token::random_bytes(SECRET_BYTES).map_err(|error| format!("random secret: {error}"))
 }
 
 /// Encode bytes as RFC 4648 base32 without padding.
@@ -206,7 +206,9 @@ pub fn verify(secret: &[u8], code: &str, unix_time: i64, last_step: i64) -> Opti
 
 /// Generate one formatted recovery code (`XXXXX-XXXXX`).
 pub fn generate_recovery_code() -> Result<String, String> {
-    let raw = token::random_hex(5)?.to_ascii_uppercase();
+    let raw = token::random_hex(5)
+        .map_err(|error| format!("random recovery code: {error}"))?
+        .to_ascii_uppercase();
     Ok(format!("{}-{}", &raw[..5], &raw[5..]))
 }
 
