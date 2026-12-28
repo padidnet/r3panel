@@ -167,8 +167,10 @@ UI_CSS="$(grep -oE '/assets/index-[A-Za-z0-9_-]+\.css' /tmp/ui.html | head -1)"
 test -n "$UI_CSS"
 curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_CSS" -o /tmp/ui.css
 grep -Fq 'data-role=root' /tmp/ui.css
-grep -Fq '#f1f4f3' /tmp/ui.css
-grep -Fq '#3f6b8a' /tmp/ui.css
+grep -Fq '#edf2f0' /tmp/ui.css
+grep -Fq '#2f6b8f' /tmp/ui.css
+grep -Fq 'toggle-row' /tmp/ui.css
+grep -Fq 'package-editor' /tmp/ui.css
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" https://127.0.0.1:8443/user-favicon.svg)" = "200"
 curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_ASSET" -o /tmp/ui.js
 grep -Fq 'X-R3Panel-Account' /tmp/ui.js
