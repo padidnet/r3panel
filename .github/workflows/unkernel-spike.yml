@@ -1,0 +1,54 @@
+name: unkernel-spike
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare r3panel release assets and unkernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root=/tmp/unkernel-spike
+          mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/node"
+          gh release download v0.10.10 --repo "${{ github.repository }}" \
+            --pattern 'r3panel-aarch64-unknown-linux-musl' \
+            --pattern 'r3panel-helper-aarch64-unknown-linux-musl' \
+            --pattern 'r3panel-web-0.10.10.tar.gz' \
+            --dir "$root/download"
+          install -m 0755 "$root/download/r3panel-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel"
+          install -m 0755 "$root/download/r3panel-helper-aarch64-unknown-linux-musl" "$root/assets/bin/r3panel-helper"
+          tar -xzf "$root/download/r3panel-web-0.10.10.tar.gz" -C "$root/assets/web"
+          cp -a scripts/. "$root/assets/scripts/"
+          chmod +x "$root/assets/scripts/"*.sh
+          printf '{"name":"unkernel-spike","private":true,"type":"module"}\n' > "$root/node/package.json"
+          cd "$root/node"
+          npm install --no-package-lock unkernel@0.3.0
+      - name: Run minimal unkernel test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ASSETS_DIR: /tmp/unkernel-spike/assets
+          SPIKE_DIR: ${{ github.workspace }}/scripts/unkernel-spike
+          OUT_DIR: ${{ github.workspace }}/spike-out
+        run: |
+          set -euo pipefail
+          cp "$SPIKE_DIR/run.mjs" /tmp/unkernel-spike/node/run.mjs
+          mkdir -p "$OUT_DIR"
+          node /tmp/unkernel-spike/node/run.mjs
+      - name: Upload spike results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unkernel-spike-results
+          path: spike-out/
