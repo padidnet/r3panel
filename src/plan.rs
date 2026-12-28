@@ -1215,7 +1215,7 @@ mod tests {
             command: "php worker.php".to_string(),
             ..app
         };
-        let php_unit = app_unit(&user, &php_app, &cfg).unwrap();
+        let php_unit = crate::plan::app_unit(&user, &php_app, &cfg).unwrap();
         assert!(php_unit.contains("ExecStart=\"/usr/bin/php8.2\" \"worker.php\""));
         assert!(php_unit.contains("Restart=always"));
         assert!(php_unit.contains("RestartSec=3"));

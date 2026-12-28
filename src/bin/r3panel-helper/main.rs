@@ -2868,7 +2868,7 @@ fn deployment_working_dir(
 #[allow(clippy::cognitive_complexity)]
 fn execute_app_deployment(
     config: &config::Config,
-    store: &store::Store,
+    store: &mut store::Store,
     runner: &mut Runner,
     user: &store::User,
     app: &store::App,
