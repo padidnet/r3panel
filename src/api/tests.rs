@@ -2911,14 +2911,8 @@ fn root_update_endpoints_queue_check_and_update_job() {
         403
     );
     assert_eq!(
-        app.handle(authed(
-            "POST",
-            "/v1/update/check",
-            &root_cookie,
-            "",
-            None
-        ))
-        .status,
+        app.handle(authed("POST", "/v1/update/check", &root_cookie, "", None))
+            .status,
         403
     );
     let check = app.handle(authed(
@@ -2961,13 +2955,9 @@ fn root_update_endpoints_queue_check_and_update_job() {
     let now = now();
     let claimed = app.store.claim_update_check(now).unwrap().unwrap();
     assert_eq!(claimed.status, "running");
-    let completed = crate::control::complete_update_check(
-        &mut app.store,
-        &app.config,
-        "99.0.0",
-        now + 1,
-    )
-    .unwrap();
+    let completed =
+        crate::control::complete_update_check(&mut app.store, &app.config, "99.0.0", now + 1)
+            .unwrap();
     assert_eq!(completed.status, "completed");
     assert_eq!(completed.latest_version, "99.0.0");
     assert!(!app.config.run_dir.join("queue/update-check.req").exists());

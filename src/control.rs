@@ -2443,13 +2443,9 @@ pub fn set_update_job_stage(
             "update stage is required".to_string(),
         ));
     }
-    store
-        .set_update_job_stage(id, &stage)?
-        .ok_or_else(|| {
-            ControlError::UpdateInvalid(format!(
-                "update job {id} does not exist or is not active"
-            ))
-        })
+    store.set_update_job_stage(id, &stage)?.ok_or_else(|| {
+        ControlError::UpdateInvalid(format!("update job {id} does not exist or is not active"))
+    })
 }
 
 fn abort_update_check_request(
@@ -2491,12 +2487,7 @@ pub fn request_update_check(
         return Err(abort_update_check_request(store, config, error, now));
     }
     if let Err(error) = queue::request_update_check(&config.run_dir) {
-        return Err(abort_update_check_request(
-            store,
-            config,
-            error.into(),
-            now,
-        ));
+        return Err(abort_update_check_request(store, config, error.into(), now));
     }
     Ok(check)
 }
@@ -2558,10 +2549,7 @@ pub fn fail_update_check(
 }
 
 /// Mark a check left running by an interrupted helper as failed.
-pub fn recover_stale_update_check(
-    store: &mut store::Store,
-    now: i64,
-) -> Result<(), ControlError> {
+pub fn recover_stale_update_check(store: &mut store::Store, now: i64) -> Result<(), ControlError> {
     let detail = "latest-version check was interrupted";
     if let Some(check) = store.fail_stale_update_check(detail, now)? {
         let total = format!(

@@ -43,7 +43,10 @@ pub fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
 
 /// Whether `candidate` is a strictly newer numeric version than `current`.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
-    match (parse_version(candidate.trim()), parse_version(current.trim())) {
+    match (
+        parse_version(candidate.trim()),
+        parse_version(current.trim()),
+    ) {
         (Some(candidate), Some(current)) => candidate > current,
         _ => false,
     }

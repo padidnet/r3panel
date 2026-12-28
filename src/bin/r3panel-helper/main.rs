@@ -248,10 +248,7 @@ fn update_check_failure_detail(output: &std::process::Output) -> String {
 }
 
 /// Run the fixed latest-version check worker and record its result.
-fn run_update_check(
-    config: &config::Config,
-    store: &mut store::Store,
-) -> Result<(), String> {
+fn run_update_check(config: &config::Config, store: &mut store::Store) -> Result<(), String> {
     match Command::new(UPDATE_BIN).arg("--check-latest").output() {
         Ok(output) if output.status.success() => {
             let stdout = String::from_utf8_lossy(&output.stdout);

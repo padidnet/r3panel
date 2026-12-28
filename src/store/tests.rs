@@ -955,10 +955,7 @@ fn update_check_lifecycle_conflicts_and_preserves_last_known_version() {
     assert_eq!(running.status, "running");
     assert_eq!(running.started_at, Some(103));
     assert!(store.claim_update_check(104).unwrap().is_none());
-    let completed = store
-        .complete_update_check("0.12.0", 105)
-        .unwrap()
-        .unwrap();
+    let completed = store.complete_update_check("0.12.0", 105).unwrap().unwrap();
     assert_eq!(completed.status, "completed");
     assert_eq!(completed.latest_version, "0.12.0");
     assert_eq!(completed.checked_at, Some(105));

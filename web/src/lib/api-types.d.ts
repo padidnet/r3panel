@@ -354,6 +354,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Installed/latest r3panel version, latest-version check and update job (root) */
+        get: operations["updateStatus"];
+        put?: never;
+        /** Queue a signed control-plane update job for the root helper (root) */
+        post: operations["requestUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/update/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a helper-backed latest-version check (root) */
+        post: operations["checkUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users": {
         parameters: {
             query?: never;
@@ -1241,6 +1276,11 @@ export interface components {
             confirm: true;
             new_username: string;
         };
+        RequestUpdate: {
+            /** @enum {boolean} */
+            confirm: true;
+            target_version: string;
+        };
         SetUserPackage: {
             package_id: number | null;
         };
@@ -1329,6 +1369,16 @@ export interface components {
             /** @default . */
             working_dir: string;
         };
+        UpdateCheck: {
+            checked_at: number | null;
+            error: string;
+            finished_at: number | null;
+            latest_version: string | null;
+            requested_at: number | null;
+            started_at: number | null;
+            /** @enum {string} */
+            status: "idle" | "pending" | "running" | "completed" | "failed";
+        };
         UpdateCronJob: {
             command?: string;
             enabled?: boolean;
@@ -1349,6 +1399,18 @@ export interface components {
             target_kind: "php" | "static" | "app";
             target_port?: number | null;
             web_path?: string;
+        };
+        UpdateJob: {
+            backup_dir: string;
+            error: string;
+            finished_at: number | null;
+            id: number;
+            requested_at: number;
+            stage: string;
+            started_at: number | null;
+            /** @enum {string} */
+            status: "pending" | "running" | "completed" | "failed";
+            target_version: string;
         };
         UpdatePackage: {
             bandwidth_mb?: number;
@@ -1382,6 +1444,13 @@ export interface components {
             ssh_shell_enabled: boolean;
             /** @default true */
             webdav_enabled: boolean;
+        };
+        UpdateStatus: {
+            check: components["schemas"]["UpdateCheck"];
+            current_version: string;
+            latest_job: components["schemas"]["UpdateJob"] | null;
+            latest_version: string | null;
+            update_available: boolean;
         };
         UpdateUser: {
             disabled?: boolean;
@@ -2232,6 +2301,85 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    updateStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    requestUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestUpdate"];
+            };
+        };
+        responses: {
+            /** @description Queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    checkUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
         };
     };
     listUsers: {

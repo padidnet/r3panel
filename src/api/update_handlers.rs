@@ -23,13 +23,9 @@ impl App {
         let auth = self.authenticate(request)?;
         self.require_root(&auth)?;
         require_csrf(&auth, request)?;
-        let check = control::request_update_check(
-            &mut self.store,
-            &self.config,
-            Some(auth.user.id),
-            now(),
-        )
-        .map_err(map_control)?;
+        let check =
+            control::request_update_check(&mut self.store, &self.config, Some(auth.user.id), now())
+                .map_err(map_control)?;
         Ok(super::Response::json(202, present::update_check(&check)))
     }
 

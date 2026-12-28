@@ -188,10 +188,7 @@ fn info(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn progress(
-    store: &mut store::Store,
-    args: &[String],
-) -> Result<(), Box<dyn Error>> {
+fn progress(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
     let id: i64 = args
         .get(1)
         .ok_or_else(|| format!("update progress needs a job id; {USAGE}"))?

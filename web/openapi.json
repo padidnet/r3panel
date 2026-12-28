@@ -1586,6 +1586,28 @@
         ],
         "type": "object"
       },
+      "RequestUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "target_version": {
+            "maxLength": 32,
+            "minLength": 5,
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_version",
+          "confirm"
+        ],
+        "type": "object"
+      },
       "SetUserPackage": {
         "additionalProperties": false,
         "properties": {
@@ -1928,6 +1950,53 @@
         },
         "type": "object"
       },
+      "UpdateCheck": {
+        "properties": {
+          "checked_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "latest_version": {
+            "nullable": true,
+            "type": "string"
+          },
+          "requested_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "started_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "latest_version",
+          "error",
+          "requested_at",
+          "started_at",
+          "finished_at",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "UpdateCronJob": {
         "additionalProperties": false,
         "properties": {
@@ -1990,6 +2059,57 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpdateJob": {
+        "properties": {
+          "backup_dir": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "requested_at": {
+            "type": "integer"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "started_at": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "target_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "target_version",
+          "status",
+          "stage",
+          "backup_dir",
+          "error",
+          "requested_at",
+          "started_at",
+          "finished_at"
+        ],
         "type": "object"
       },
       "UpdatePackage": {
@@ -2087,6 +2207,39 @@
             "type": "boolean"
           }
         },
+        "type": "object"
+      },
+      "UpdateStatus": {
+        "properties": {
+          "check": {
+            "$ref": "#/components/schemas/UpdateCheck"
+          },
+          "current_version": {
+            "type": "string"
+          },
+          "latest_job": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UpdateJob"
+              }
+            ],
+            "nullable": true
+          },
+          "latest_version": {
+            "nullable": true,
+            "type": "string"
+          },
+          "update_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "current_version",
+          "latest_version",
+          "update_available",
+          "check",
+          "latest_job"
+        ],
         "type": "object"
       },
       "UpdateUser": {
@@ -3625,6 +3778,139 @@
           }
         ],
         "summary": "Aggregate panel status (root)"
+      }
+    },
+    "/v1/update": {
+      "get": {
+        "operationId": "updateStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Installed/latest r3panel version, latest-version check and update job (root)"
+      },
+      "post": {
+        "operationId": "requestUpdate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateJob"
+                }
+              }
+            },
+            "description": "Queued"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Queue a signed control-plane update job for the root helper (root)"
+      }
+    },
+    "/v1/update/check": {
+      "post": {
+        "operationId": "checkUpdate",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateCheck"
+                }
+              }
+            },
+            "description": "Queued"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Queue a helper-backed latest-version check (root)"
       }
     },
     "/v1/users": {
@@ -5840,5 +6126,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 20
+  "x-r3panel-schema-version": 21
 }

@@ -1963,11 +1963,7 @@ fn update_check_is_claimed_from_queue_marker_and_recorded_once() {
     assert!(!queue::update_check_requested(&fixture.config.run_dir).unwrap());
 
     fixture.store.begin_update_check(30).unwrap();
-    assert!(fixture
-        .store
-        .claim_update_check(31)
-        .unwrap()
-        .is_some());
+    assert!(fixture.store.claim_update_check(31).unwrap().is_some());
     control::recover_stale_update_check(&mut fixture.store, 32).unwrap();
     let recovered = fixture.store.update_check().unwrap();
     assert_eq!(recovered.status, "failed");

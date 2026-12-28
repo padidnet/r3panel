@@ -164,9 +164,10 @@ impl UpdateStatus {
     /// Whether a check request or update job is currently active.
     pub fn active(&self) -> bool {
         matches!(self.check.status.as_str(), "pending" | "running")
-            || self.latest_job.as_ref().is_some_and(|job| {
-                matches!(job.status.as_str(), "pending" | "running")
-            })
+            || self
+                .latest_job
+                .as_ref()
+                .is_some_and(|job| matches!(job.status.as_str(), "pending" | "running"))
     }
 }
 

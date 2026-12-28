@@ -656,10 +656,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Latest-version check is queued for the helper and visible via update info.
     let info = fixture.json(&["update", "info", "--json"], None);
-    assert_eq!(
-        info["current_version"],
-        json!(env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(info["current_version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(info["latest_version"], Value::Null);
     assert_eq!(info["check"]["status"], json!("idle"));
     assert_eq!(info["latest_job"]["status"], json!("completed"));
