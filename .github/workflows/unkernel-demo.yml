@@ -223,3 +223,19 @@ jobs:
         id: deployment
         if: ${{ github.event.inputs.deploy != 'false' }}
         uses: actions/deploy-pages@v4
+      - name: Live GitHub Pages browser smoke test
+        if: ${{ github.event.inputs.deploy != 'false' }}
+        env:
+          SMOKE_URL: ${{ steps.deployment.outputs.page_url }}
+          SMOKE_OUT_DIR: ${{ github.workspace }}/smoke-live-out
+        run: |
+          set -euo pipefail
+          mkdir -p "$SMOKE_OUT_DIR"
+          node /tmp/unkernel-demo/browser/smoke-browser.mjs
+      - name: Upload live smoke artifacts
+        if: always() && github.event.inputs.deploy != 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unkernel-demo-live-smoke
+          path: smoke-live-out/
+          if-no-files-found: warn

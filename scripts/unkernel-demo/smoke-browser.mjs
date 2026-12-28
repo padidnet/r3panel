@@ -6,10 +6,13 @@ import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, appen
 import { extname, join, normalize, resolve } from "node:path";
 import { chromium } from "playwright";
 
-const distDir = resolve(process.env.DIST_DIR ?? "");
+const externalUrl = process.env.SMOKE_URL ?? "";
+const distDir = externalUrl ? "" : resolve(process.env.DIST_DIR ?? "");
 const outDir = resolve(process.env.SMOKE_OUT_DIR ?? "");
 const basePath = (process.env.BASE_PATH ?? "/r3panel/").replace(/\/?$/, "/");
-if (!distDir || !existsSync(join(distDir, "index.html"))) throw new Error("DIST_DIR must contain the built demo");
+if (!externalUrl && (!distDir || !existsSync(join(distDir, "index.html")))) {
+  throw new Error("DIST_DIR must contain the built demo (or set SMOKE_URL)");
+}
 if (!outDir) throw new Error("SMOKE_OUT_DIR is required");
 mkdirSync(outDir, { recursive: true });
 const logFile = join(outDir, "browser-smoke.log");
@@ -35,7 +38,7 @@ const mime = {
 
 let requests = 0;
 let imageBytes = 0;
-const server = http.createServer((req, res) => {
+const server = externalUrl ? null : http.createServer((req, res) => {
   try {
     requests += 1;
     const method = req.method ?? "GET";
@@ -118,11 +121,17 @@ const server = http.createServer((req, res) => {
   }
 });
 
-await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-const addr = server.address();
-const port = typeof addr === "object" && addr ? addr.port : 0;
-const url = `http://127.0.0.1:${port}${basePath}`;
-log(`static server: ${url} (dist=${distDir})\n`);
+let url = externalUrl;
+if (server) {
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  url = `http://127.0.0.1:${port}${basePath}`;
+  log(`static server: ${url} (dist=${distDir})\n`);
+} else {
+  log(`live URL: ${url}\n`);
+}
+if (!url.endsWith("/")) url += "/";
 
 let browser;
 let ok = false;
@@ -214,6 +223,6 @@ try {
   for (const line of pageErrors) log(`PAGEERROR ${line}\n`);
   writeFileSync(join(outDir, "console.log"), `${consoleLines.join("\n")}\n`);
   await browser?.close().catch(() => undefined);
-  await new Promise((r) => server.close(r));
+  if (server) await new Promise((r) => server.close(r));
 }
 process.exit(ok ? 0 : 1);
