@@ -10,7 +10,8 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 - Public in-browser demo at <https://padidnet.github.io/r3panel/> running the
   real Debian 13 aarch64 stack (systemd, nginx, PHP 8.4-FPM, MariaDB,
   r3panel/helper) locally in an unkernel VM, with a content-hashed erofs image
-  streamed lazily over HTTP Range requests and resetting on reload.
+  streamed lazily over HTTP Range requests and a persistent IndexedDB data disk
+  so guest changes survive page reloads (one persistent tab at a time).
 - Manual GitHub Actions workflow `unkernel-demo.yml` that builds and verifies
   the demo image (Debian packages, offline r3panel install, seeded `starter`
   package and `siteadmin`/`demo` accounts), builds the base-aware WebUI demo,
@@ -20,13 +21,21 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 - Demo source in `web/demo.html`, `web/demo-src/`, `vite.demo.config.ts` and
   `scripts/unkernel-demo/` (image build, Node SDK verify, Pages assembly,
   browser smoke), with a raw vsock HTTP/1.1 proxy and cookie jar for the
-  browser API.
+  browser API. Mutating API calls sync the guest filesystems/disk before
+  resolving so reloads cannot lose saved state.
+- Shared non-dismissible top demo banner (`browser-demo-banner.js`) used by the
+  r3panel demo and, via the `demoBanner` option added to
+  `php-wasm-static-template`, by the Adminer default and Adminer r3panel-theme
+  browser demos.
 
 ### Changed
 
-- WebUI routing, favicons, role suffix handling and the add-account link are
-  base-path aware via `import.meta.env.BASE_URL`, so the panel runs under
-  `/r3panel/` on GitHub Pages while keeping `/` behavior unchanged.
+- WebUI routing, API fetches, file/adminer/metrics/cron links, favicons, role
+  suffix handling, account-switch links, add-account detection and the
+  add-account link are base-path aware via new `lib/base.ts` helpers, so the
+  panel runs under `/r3panel/` on GitHub Pages (including account links such as
+  `/r3panel/user/<name>/account` instead of `/user/<name>/account`) while
+  keeping `/` behavior unchanged.
 
 ## v0.11.0 — 2026-12-28
 

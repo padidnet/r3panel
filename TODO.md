@@ -830,27 +830,53 @@ each item is a concrete change, not a framework.
   image in the Node unkernel SDK.
 - [x] Added browser demo frontend (`web/demo.html`, `web/demo-src/`,
   `vite.demo.config.ts`, `tsconfig.demo.json`) with loader stages, unkernel
-  boot (inline single CPU, 2048 MiB with 1536/1024 fallbacks, offline net, no
-  persistent data disk), raw vsock HTTP/1.1 proxy + cookie jar, auto-login as
-  `siteadmin`, and guarded Files/Adminer/Prometheus/add-account links.
-- [x] Made WebUI Router, branding favicons, RoleLayout suffix and add-account
-  link base-path aware for `/r3panel/`; `prepare-site.mjs` writes hashed
-  `demo.json`/image/kernel assets plus `index.html`/`404.html` SPA fallback and
-  `.nojekyll`.
+  boot (inline single CPU, 2048 MiB with 1536/1024 fallbacks, offline net,
+  persistent IndexedDB data disk `kwdisk:r3panel-demo-v1` with a one-tab Web
+  Lock and snapshot fallback for extra tabs), raw vsock HTTP/1.1 proxy + cookie
+  jar, auto-login as `siteadmin`, and guarded Files/Adminer/Prometheus/
+  add-account links. Mutation responses wait for `vm.sync()` before resolving.
+- [x] Made WebUI Router, API fetches, file/adminer/metrics/cron links, branding
+  favicons, RoleLayout suffix, account-switch anchors, add-account detection
+  and add-account link base-path aware via `web/src/lib/base.ts`. Account switch
+  links now stay under `/r3panel/` (for example
+  `/r3panel/user/siteadmin/account`, fixing `/user/siteadmin/account`);
+  `prepare-site.mjs` writes hashed `demo.json`/image/kernel assets plus
+  `index.html`/`404.html` SPA fallback and `.nojekyll`.
+- [x] Added the shared non-dismissible fixed top demo banner (blue DEMO badge,
+  title, persistence message, green saved-state pill) on the loader and app for
+  r3panel, Adminer default demo and Adminer r3panel-theme demo. Template
+  `php-wasm-static-template` gained the optional `demoBanner` config and
+  `runtime/browser-demo-banner.js`; both Adminer demos enable it and their
+  deployed `index.html`/`demo-shim.js` carry it. Remote theme layout offsets
+  account for the 40px banner; theme visual tests hide the banner as chrome.
 - [x] Enabled GitHub Pages (`build_type=workflow`) and deployed the demo at
-  <https://padidnet.github.io/r3panel/>. Full fresh-image pipeline run
-  `52249416445` passed end-to-end: image build + Node verify 6m54s, Pages
-  deploy + static/live Playwright smoke 2m42s; live image
-  `r3panel-demo-5827212b238ccd58.erofs` (198,041,600 bytes, sha256
-  `5827212b238ccd58221e8004c1ff393baa1e4aa01485cc0a4e1c1e8681d6cdb9`), live
-  app loaded ~18.5s cold, panel healthy in 7.8s, login cookie captured, PHP
-  toggle PATCH succeeded, deep-link reload worked.
+  <https://padidnet.github.io/r3panel/>. Full fresh-image build run
+  `52258490948` baked `/usr/lib/kw-distro`=`r3panel` and a build-specific
+  `/usr/lib/kw-image` id (`r3panel-demo-<run>-<attempt>`) so the attached data
+  disk keeps root changes under `/data/distros/r3panel`; live deploy/smoke run
+  `52260132247` passed with live image
+  `r3panel-demo-c6269edd2037a580.erofs` (198,041,600 bytes, sha256
+  `c6269edd2037a580e82bb2a5847a9050cb1adc07f88ae6bcb476f7b785863f0f`).
+  Live smoke verified: banner visible on loader and app, fixed, zero dismiss
+  controls; dashboard URL `/r3panel/root/siteadmin/dashboard`; account switch
+  hrefs `/r3panel/root/siteadmin/dashboard` and
+  `/r3panel/user/siteadmin/account`; PHP toggle PATCH off, `vm.sync()` flushed
+  true, and after deep-link reload the PHP toggle was still off; local smoke
+  on the fresh image also passed persistence and base-path assertions.
 - [x] Workflow inputs `image_run_id` (reuse image artifact, ~2–3m deploy) and
   `deploy=false` (skip Pages publication) verified; static and live Playwright
   smoke artifacts uploaded.
+- [x] Persistent state verified across reloads in r3panel (guest MariaDB/root
+  overlay on the IndexedDB data disk; browser storage persistence requested via
+  `navigator.storage.persist()`), and in the Adminer theme demo smoke test
+  (inline-edited SQLite row survived page reload; both Adminer demos seed
+  SQLite into `/persist/demo.sqlite` in IndexedDB via the template).
 - [x] Notes/limits: requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+,
-  Safari 27+ desktop); single CPU inline, all mutations reset on reload; no
-  guest network. GitHub Pages returns HTTP 404 with `404.html` for SPA deep
-  links (benign console error, handled by smoke). Follow-ups: worker/COI/SMP or
-  snapshot boot to cut load time, richer image download progress, optional
-  Files/Adminer proxying.
+  Safari 27+ desktop); single CPU inline; state is per-browser and survives
+  reloads (clear site data to reset; a second tab gets a temporary snapshot);
+  no guest network. GitHub Pages returns HTTP 404 with `404.html` for SPA deep
+  links (benign console error, handled by smoke). The Adminer demos use
+  IndexedDB for SQLite state (localStorage is too small for binary databases
+  and VM disks). Follow-ups: worker/COI/SMP or snapshot boot to cut load time,
+  richer image download progress, optional Files/Adminer proxying, and a
+  demo-reset action.
