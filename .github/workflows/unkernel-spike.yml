@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           root=/tmp/unkernel-spike
-          mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/node"
+          mkdir -p "$root/download" "$root/assets/bin" "$root/assets/scripts" "$root/assets/web" "$root/assets/offline" "$root/node"
           gh release download v0.10.10 --repo "${{ github.repository }}" \
             --pattern 'r3panel-aarch64-unknown-linux-musl' \
             --pattern 'r3panel-helper-aarch64-unknown-linux-musl' \
@@ -32,6 +32,23 @@ jobs:
           tar -xzf "$root/download/r3panel-web-0.10.10.tar.gz" -C "$root/assets/web"
           cp -a scripts/. "$root/assets/scripts/"
           chmod +x "$root/assets/scripts/"*.sh
+          # Pre-fetch Dufs/Adminer/theme on the host so the guest install is
+          # deterministic and does not need GitHub API access from the VM.
+          dufs_tag=$(gh api repos/sigoden/dufs/releases/latest --jq .tag_name)
+          dufs_version=${dufs_tag#v}
+          gh release download "$dufs_tag" --repo sigoden/dufs \
+            --pattern "dufs-v${dufs_version}-aarch64-unknown-linux-musl.tar.gz" --dir "$root/download"
+          tar -xzf "$root/download/dufs-v${dufs_version}-aarch64-unknown-linux-musl.tar.gz" -C "$root/download" dufs
+          install -m 0755 "$root/download/dufs" "$root/assets/offline/dufs"
+          adminer_tag=$(gh api repos/vrana/adminer/releases/latest --jq .tag_name)
+          adminer_version=${adminer_tag#v}
+          gh release download "$adminer_tag" --repo vrana/adminer \
+            --pattern "adminer-${adminer_version}.php" --dir "$root/download"
+          cp "$root/download/adminer-${adminer_version}.php" "$root/assets/offline/adminer.php"
+          gh api -H 'Accept: application/vnd.github.raw' \
+            repos/padidnet/adminer-r3panel-theme/contents/adminer.js > "$root/assets/offline/adminer.js"
+          gh api -H 'Accept: application/vnd.github.raw' \
+            repos/padidnet/adminer-r3panel-theme/contents/adminer.css > "$root/assets/offline/adminer.css"
           printf '{"name":"unkernel-spike","private":true,"type":"module"}\n' > "$root/node/package.json"
           cd "$root/node"
           npm install --no-package-lock unkernel@0.3.0-261211-8c60aa6

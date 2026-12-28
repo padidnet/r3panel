@@ -25,16 +25,8 @@ done
 ip -4 addr show eth0 || true
 cat /etc/resolv.conf || true
 /usr/lib/kw/net wait || true
-echo "-- github resolution/connectivity --"
-for host in api.github.com github.com raw.githubusercontent.com; do
-    printf '%s -> ' "$host"
-    getent ahostsv4 "$host" | head -1 || true
-done
-for i in $(seq 1 15); do
-    if curl -sS --max-time 10 -o /dev/null https://api.github.com/ 2>/dev/null; then break; fi
-    echo "waiting for GitHub API connectivity ($i)"
-    sleep 2
-done
+echo "-- offline asset cache --"
+ls -l /mnt/assets/offline || true
 
 # Ensure services are up if their enablement did not take.
 systemctl start kw-layer kw-net kwtty || true
@@ -48,7 +40,7 @@ done
 
 echo "== install r3panel (scripts/install.sh --no-packages) =="
 chmod +x /mnt/assets/scripts/install.sh /mnt/assets/scripts/uninstall.sh 2>/dev/null || true
-if /mnt/assets/scripts/install.sh --no-packages --bin-dir /mnt/assets/bin --web-dir /mnt/assets/web >/tmp/install.out 2>/tmp/install.err; then
+if R3PANEL_OFFLINE_ASSETS=/mnt/assets/offline /mnt/assets/scripts/install.sh --no-packages --bin-dir /mnt/assets/bin --web-dir /mnt/assets/web >/tmp/install.out 2>/tmp/install.err; then
     echo "install.sh OK"
 else
     rc=$?

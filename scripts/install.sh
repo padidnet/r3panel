@@ -385,63 +385,89 @@ release_asset_digest() {
     '
 }
 
-DUFS_RELEASE_JSON="$DL_TMP/dufs-release.json"
-download "https://api.github.com/repos/sigoden/dufs/releases/latest" "$DUFS_RELEASE_JSON"
-DUFS_TAG=$(release_tag "$DUFS_RELEASE_JSON") || DUFS_TAG=
-[ -n "$DUFS_TAG" ] || fail "could not resolve the latest Dufs release"
-DUFS_VERSION=${DUFS_TAG#v}
-case "$(uname -m)" in
-    x86_64)
-        DUFS_ASSET="dufs-v${DUFS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-        ;;
-    aarch64|arm64)
-        DUFS_ASSET="dufs-v${DUFS_VERSION}-aarch64-unknown-linux-musl.tar.gz"
-        ;;
-    *) fail "unsupported architecture $(uname -m)" ;;
-esac
-DUFS_TAR_SHA=$(release_asset_digest "$DUFS_RELEASE_JSON" "$DUFS_ASSET") || DUFS_TAR_SHA=
-[ -n "$DUFS_TAR_SHA" ] || fail "latest Dufs release $DUFS_TAG has no SHA-256 digest for $DUFS_ASSET"
-download "https://github.com/sigoden/dufs/releases/download/${DUFS_TAG}/${DUFS_ASSET}" "$DL_TMP/$DUFS_ASSET"
-verify_sha "$DUFS_TAR_SHA" "$DL_TMP/$DUFS_ASSET"
-mkdir "$DL_TMP/dufs"
-tar --no-same-owner -xzf "$DL_TMP/$DUFS_ASSET" -C "$DL_TMP/dufs" dufs
-[ -f "$DL_TMP/dufs/dufs" ] && [ ! -L "$DL_TMP/dufs/dufs" ] || fail "Dufs archive did not contain a regular binary"
-[ -s "$DL_TMP/dufs/dufs" ] || fail "Dufs binary is empty"
-"$DL_TMP/dufs/dufs" --version >/dev/null 2>&1 || fail "downloaded Dufs binary cannot run on this host"
-install -m 0755 "$DL_TMP/dufs/dufs" /usr/bin/dufs
+if [ -n "${R3PANEL_OFFLINE_ASSETS:-}" ]; then
+    DUFS_OFFLINE="$R3PANEL_OFFLINE_ASSETS/dufs"
+    [ -f "$DUFS_OFFLINE" ] && [ ! -L "$DUFS_OFFLINE" ] || fail "offline Dufs binary $DUFS_OFFLINE is missing"
+    [ -s "$DUFS_OFFLINE" ] || fail "offline Dufs binary is empty"
+    "$DUFS_OFFLINE" --version >/dev/null 2>&1 || fail "offline Dufs binary cannot run on this host"
+    install -m 0755 "$DUFS_OFFLINE" /usr/bin/dufs
+else
+    DUFS_RELEASE_JSON="$DL_TMP/dufs-release.json"
+    download "https://api.github.com/repos/sigoden/dufs/releases/latest" "$DUFS_RELEASE_JSON"
+    DUFS_TAG=$(release_tag "$DUFS_RELEASE_JSON") || DUFS_TAG=
+    [ -n "$DUFS_TAG" ] || fail "could not resolve the latest Dufs release"
+    DUFS_VERSION=${DUFS_TAG#v}
+    case "$(uname -m)" in
+        x86_64)
+            DUFS_ASSET="dufs-v${DUFS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+            ;;
+        aarch64|arm64)
+            DUFS_ASSET="dufs-v${DUFS_VERSION}-aarch64-unknown-linux-musl.tar.gz"
+            ;;
+        *) fail "unsupported architecture $(uname -m)" ;;
+    esac
+    DUFS_TAR_SHA=$(release_asset_digest "$DUFS_RELEASE_JSON" "$DUFS_ASSET") || DUFS_TAR_SHA=
+    [ -n "$DUFS_TAR_SHA" ] || fail "latest Dufs release $DUFS_TAG has no SHA-256 digest for $DUFS_ASSET"
+    download "https://github.com/sigoden/dufs/releases/download/${DUFS_TAG}/${DUFS_ASSET}" "$DL_TMP/$DUFS_ASSET"
+    verify_sha "$DUFS_TAR_SHA" "$DL_TMP/$DUFS_ASSET"
+    mkdir "$DL_TMP/dufs"
+    tar --no-same-owner -xzf "$DL_TMP/$DUFS_ASSET" -C "$DL_TMP/dufs" dufs
+    [ -f "$DL_TMP/dufs/dufs" ] && [ ! -L "$DL_TMP/dufs/dufs" ] || fail "Dufs archive did not contain a regular binary"
+    [ -s "$DL_TMP/dufs/dufs" ] || fail "Dufs binary is empty"
+    "$DL_TMP/dufs/dufs" --version >/dev/null 2>&1 || fail "downloaded Dufs binary cannot run on this host"
+    install -m 0755 "$DL_TMP/dufs/dufs" /usr/bin/dufs
+fi
 record file /usr/bin/dufs
 
-ADMINER_RELEASE_JSON="$DL_TMP/adminer-release.json"
-download "https://api.github.com/repos/vrana/adminer/releases/latest" "$ADMINER_RELEASE_JSON"
-ADMINER_TAG=$(release_tag "$ADMINER_RELEASE_JSON") || ADMINER_TAG=
-[ -n "$ADMINER_TAG" ] || fail "could not resolve the latest Adminer release"
-ADMINER_VERSION=${ADMINER_TAG#v}
-ADMINER_ASSET="adminer-${ADMINER_VERSION}.php"
-ADMINER_SHA=$(release_asset_digest "$ADMINER_RELEASE_JSON" "$ADMINER_ASSET") || ADMINER_SHA=
-[ -n "$ADMINER_SHA" ] || fail "latest Adminer release $ADMINER_TAG has no SHA-256 digest for $ADMINER_ASSET"
-download "https://github.com/vrana/adminer/releases/download/${ADMINER_TAG}/${ADMINER_ASSET}" "$DL_TMP/adminer.php"
-verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
-[ -s "$DL_TMP/adminer.php" ] || fail "downloaded Adminer file is empty"
-grep -q 'Adminer' "$DL_TMP/adminer.php" || fail "downloaded Adminer file is invalid"
-install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
+if [ -n "${R3PANEL_OFFLINE_ASSETS:-}" ]; then
+    ADMINER_OFFLINE="$R3PANEL_OFFLINE_ASSETS/adminer.php"
+    [ -s "$ADMINER_OFFLINE" ] || fail "offline Adminer file $ADMINER_OFFLINE is missing or empty"
+    grep -q 'Adminer' "$ADMINER_OFFLINE" || fail "offline Adminer file is invalid"
+    install -m 0644 "$ADMINER_OFFLINE" /usr/share/r3panel/adminer.php
+else
+    ADMINER_RELEASE_JSON="$DL_TMP/adminer-release.json"
+    download "https://api.github.com/repos/vrana/adminer/releases/latest" "$ADMINER_RELEASE_JSON"
+    ADMINER_TAG=$(release_tag "$ADMINER_RELEASE_JSON") || ADMINER_TAG=
+    [ -n "$ADMINER_TAG" ] || fail "could not resolve the latest Adminer release"
+    ADMINER_VERSION=${ADMINER_TAG#v}
+    ADMINER_ASSET="adminer-${ADMINER_VERSION}.php"
+    ADMINER_SHA=$(release_asset_digest "$ADMINER_RELEASE_JSON" "$ADMINER_ASSET") || ADMINER_SHA=
+    [ -n "$ADMINER_SHA" ] || fail "latest Adminer release $ADMINER_TAG has no SHA-256 digest for $ADMINER_ASSET"
+    download "https://github.com/vrana/adminer/releases/download/${ADMINER_TAG}/${ADMINER_ASSET}" "$DL_TMP/adminer.php"
+    verify_sha "$ADMINER_SHA" "$DL_TMP/adminer.php"
+    [ -s "$DL_TMP/adminer.php" ] || fail "downloaded Adminer file is empty"
+    grep -q 'Adminer' "$DL_TMP/adminer.php" || fail "downloaded Adminer file is invalid"
+    install -m 0644 "$DL_TMP/adminer.php" /usr/share/r3panel/adminer.php
+fi
 record file /usr/share/r3panel/adminer.php
 install -m 0644 -o root -g root "$SCRIPT_DIR/adminer-wrapper.php" /usr/share/r3panel/index.php
 record file /usr/share/r3panel/index.php
 
 # The isolated public theme repo rebuilds and validates its root adminer.js /
 # adminer.css on main (no GitHub releases); r3panel tracks the latest main.
-ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme
-ADMINER_THEME_BRANCH=main
-ADMINER_THEME_BASE_URL="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}"
-download "$ADMINER_THEME_BASE_URL/adminer.js" "$DL_TMP/adminer-theme.js"
-[ -s "$DL_TMP/adminer-theme.js" ] || fail "downloaded Adminer theme JS is empty"
-download "$ADMINER_THEME_BASE_URL/adminer.css" "$DL_TMP/adminer-theme.css"
-[ -s "$DL_TMP/adminer-theme.css" ] || fail "downloaded Adminer theme CSS is empty"
-grep -q 'at-adminer-header' "$DL_TMP/adminer-theme.js" || fail "downloaded Adminer theme JS is invalid"
-grep -q 'at-adminer-root' "$DL_TMP/adminer-theme.css" || fail "downloaded Adminer theme CSS is invalid"
-install -m 0644 -o root -g root "$DL_TMP/adminer-theme.js" /usr/share/r3panel/adminer.js
+if [ -n "${R3PANEL_OFFLINE_ASSETS:-}" ]; then
+    THEME_JS="$R3PANEL_OFFLINE_ASSETS/adminer.js"
+    THEME_CSS="$R3PANEL_OFFLINE_ASSETS/adminer.css"
+    [ -s "$THEME_JS" ] || fail "offline Adminer theme JS is missing or empty"
+    [ -s "$THEME_CSS" ] || fail "offline Adminer theme CSS is missing or empty"
+    grep -q 'at-adminer-header' "$THEME_JS" || fail "offline Adminer theme JS is invalid"
+    grep -q 'at-adminer-root' "$THEME_CSS" || fail "offline Adminer theme CSS is invalid"
+    install -m 0644 -o root -g root "$THEME_JS" /usr/share/r3panel/adminer.js
+    install -m 0644 -o root -g root "$THEME_CSS" /usr/share/r3panel/adminer.css
+else
+    ADMINER_THEME_REPO=padidnet/adminer-r3panel-theme
+    ADMINER_THEME_BRANCH=main
+    ADMINER_THEME_BASE_URL="https://raw.githubusercontent.com/${ADMINER_THEME_REPO}/${ADMINER_THEME_BRANCH}"
+    download "$ADMINER_THEME_BASE_URL/adminer.js" "$DL_TMP/adminer-theme.js"
+    [ -s "$DL_TMP/adminer-theme.js" ] || fail "downloaded Adminer theme JS is empty"
+    download "$ADMINER_THEME_BASE_URL/adminer.css" "$DL_TMP/adminer-theme.css"
+    [ -s "$DL_TMP/adminer-theme.css" ] || fail "downloaded Adminer theme CSS is empty"
+    grep -q 'at-adminer-header' "$DL_TMP/adminer-theme.js" || fail "downloaded Adminer theme JS is invalid"
+    grep -q 'at-adminer-root' "$DL_TMP/adminer-theme.css" || fail "downloaded Adminer theme CSS is invalid"
+    install -m 0644 -o root -g root "$DL_TMP/adminer-theme.js" /usr/share/r3panel/adminer.js
+    install -m 0644 -o root -g root "$DL_TMP/adminer-theme.css" /usr/share/r3panel/adminer.css
+fi
 record file /usr/share/r3panel/adminer.js
-install -m 0644 -o root -g root "$DL_TMP/adminer-theme.css" /usr/share/r3panel/adminer.css
 record file /usr/share/r3panel/adminer.css
 
 # Static WebUI assets are built in CI/release and copied root-owned for nginx.
