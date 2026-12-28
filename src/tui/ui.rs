@@ -201,8 +201,8 @@ fn render_dashboard(frame: &mut Frame, area: Rect, state: &TuiState) {
                 state.data.update.check.status,
                 match &state.data.update.latest_job {
                     Some(job) => format!(
-                        "#{} v{} {} stage {}",
-                        job.id, job.target_version, job.status, job.stage
+                        "#{} v{} {} {}% stage {}",
+                        job.id, job.target_version, job.status, job.percent, job.stage
                     ),
                     None => "none".to_string(),
                 }

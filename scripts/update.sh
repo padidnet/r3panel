@@ -83,15 +83,18 @@ ROLLBACK_OK=0
 JOB_RECORDED=0
 JOB_ERROR=
 JOB_STAGE=failed
+JOB_PERCENT=0
 
 fail() {
     JOB_ERROR=$*
+    record_log "ERROR: $*"
     echo "r3panel-update: $*" >&2
     exit 1
 }
 
 stage() {
     echo "== r3panel-update: $*" >&2
+    record_log "$*"
 }
 
 is_version() {
@@ -464,10 +467,27 @@ record_job_result() {
 }
 
 record_stage() {
+    stage_name=$1
+    percent=$2
+    message=${3:-}
     [ -n "$HELPER_JOB_ID" ] || return 0
-    JOB_STAGE=$1
-    "$BIN_PATH" --config "$CONFIG_PATH" update progress "$HELPER_JOB_ID" "$1" \
-        >/dev/null 2>&1 || true
+    JOB_STAGE=$stage_name
+    JOB_PERCENT=$percent
+    if [ -n "$message" ]; then
+        "$BIN_PATH" --config "$CONFIG_PATH" update progress "$HELPER_JOB_ID" \
+            "$stage_name" --percent "$percent" --message "$message" >/dev/null 2>&1 || true
+    else
+        "$BIN_PATH" --config "$CONFIG_PATH" update progress "$HELPER_JOB_ID" \
+            "$stage_name" --percent "$percent" >/dev/null 2>&1 || true
+    fi
+}
+
+record_log() {
+    [ -n "$HELPER_JOB_ID" ] || return 0
+    stage_name=${JOB_STAGE:-preparing}
+    percent=${JOB_PERCENT:-0}
+    "$BIN_PATH" --config "$CONFIG_PATH" update progress "$HELPER_JOB_ID" \
+        "$stage_name" --percent "$percent" --message "$1" >/dev/null 2>&1 || true
 }
 
 load_environment() {
@@ -531,12 +551,13 @@ select_release_target() {
 }
 
 stage_release_inputs() {
-    record_stage downloading
+    record_stage downloading 10 "Preparing release package"
     STAGE=$(mktemp -d /var/tmp/r3panel-update.XXXXXX) || fail "cannot create staging directory"
     chmod 0755 "$STAGE" || fail "cannot set staging directory mode"
     fetch_dir="$STAGE/fetch"
     install -d -m 0755 -o root -g root "$fetch_dir" || fail "cannot create fetch directory"
     if [ -n "$PACKAGE_PATH" ]; then
+        stage "staging local release package"
         [ -f "$PACKAGE_PATH" ] || fail "package $PACKAGE_PATH not found"
         [ ! -L "$PACKAGE_PATH" ] || fail "package must not be a symlink"
         PKG_BASENAME=$(basename "$PACKAGE_PATH")
@@ -560,6 +581,7 @@ stage_release_inputs() {
         *) fail "--base-url must use https://" ;;
     esac
     release_url="${release_base%/}/v${TARGET_VERSION}"
+    stage "downloading release $TARGET_VERSION artifacts"
     CHECKSUMS_PATH="$fetch_dir/SHA256SUMS"
     SIGNATURE_PATH="$fetch_dir/SHA256SUMS.sig"
     download_file "$release_url/SHA256SUMS" "$CHECKSUMS_PATH"
@@ -568,7 +590,8 @@ stage_release_inputs() {
 }
 
 verify_release_artifacts() {
-    record_stage verifying
+    record_stage verifying 22
+    stage "verifying release signature and SHA-256 checksums"
     [ -n "$TRUSTED_KEY_PATH" ] || TRUSTED_KEY_PATH=$TRUSTED_KEY
     root_owned_regular "$TRUSTED_KEY_PATH" \
         || fail "trusted release key $TRUSTED_KEY_PATH must be root-owned, non-symlink and not group/world writable"
@@ -589,10 +612,12 @@ verify_release_artifacts() {
     printf '%s' "$expected_sha" | grep -Eq '^[0-9a-f]{64}$' || fail "malformed checksum for $PKG_BASENAME"
     PKG_SHA=$(sha256sum "$PKG_FILE" | awk '{print $1}')
     [ "$PKG_SHA" = "$expected_sha" ] || fail "SHA-256 mismatch for $PKG_BASENAME"
+    stage "signed release artifacts verified"
 }
 
 extract_release_package() {
-    record_stage extracting
+    record_stage extracting 32
+    stage "extracting release package"
     entries="$STAGE/archive.entries"
     tar -tzf "$PKG_FILE" > "$entries" || fail "package is not a valid tar.gz archive"
     [ -s "$entries" ] || fail "package archive is empty"
@@ -631,7 +656,7 @@ extract_release_package() {
 }
 
 prepare_adminer_theme() {
-    record_stage preparing_assets
+    record_stage preparing_assets 42
     stage "downloading latest Adminer theme from main"
     ADMINER_THEME_DIR="$STAGE/adminer-theme"
     install -d -m 0755 -o root -g root "$ADMINER_THEME_DIR" \
@@ -648,7 +673,7 @@ prepare_adminer_theme() {
 }
 
 prepare_upstream_assets() {
-    record_stage preparing_assets
+    record_stage preparing_assets 48
     stage "downloading latest Adminer and Dufs releases"
     UPSTREAM_DIR="$STAGE/upstream"
     install -d -m 0700 -o root -g root "$UPSTREAM_DIR" \
@@ -696,7 +721,8 @@ prepare_upstream_assets() {
 }
 
 validate_staged_release() {
-    record_stage validating
+    record_stage validating 55
+    stage "validating staged r3panel and helper versions"
     new_line=$("$NEW_ROOT/r3panel" version 2>/dev/null) || fail "staged r3panel binary cannot run on this host"
     NEW_VERSION=${new_line#r3panel }
     [ "$new_line" = "r3panel $NEW_VERSION" ] && is_version "$NEW_VERSION" \
@@ -710,6 +736,7 @@ validate_staged_release() {
     if ! version_ge "$NEW_VERSION" "$OLD_VERSION" && [ "$ALLOW_DOWNGRADE" -ne 1 ]; then
         fail "refusing downgrade from $OLD_VERSION to $NEW_VERSION (use --allow-downgrade)"
     fi
+    stage "staged release version $NEW_VERSION validated"
 }
 
 prepare_release() {
@@ -724,7 +751,7 @@ prepare_release() {
 
 stop_control_plane() {
     drain=$1
-    record_stage quiescing
+    record_stage quiescing 60
     stage "quiescing only the r3panel control-plane units"
     UNIT_STOPPED=1
     systemctl stop r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
@@ -821,13 +848,14 @@ copy_backup_state_files() {
 }
 
 create_backup() {
-    record_stage backing_up
+    record_stage backing_up 68
     stage "creating a root-only update backup"
     prepare_backup_directory
     copy_backup_control_files
     copy_backup_state_files
     META_STATUS=prepared
     write_meta || fail "cannot write backup metadata"
+    stage "backup stored at $BACKUP_DIR"
 }
 
 prepare_preflight_tree() {
@@ -890,12 +918,13 @@ preflight_init() {
 }
 
 preflight_migration() {
-    record_stage preflighting
+    record_stage preflighting 75
     stage "preflighting database migration against a copy of panel state"
     prepare_preflight_tree
     render_preflight_config
     preflight_init
     write_meta || fail "cannot update backup metadata"
+    stage "preflight migration passed (schema $SCHEMA_AFTER)"
 }
 
 validate_restore_inputs() {
@@ -1027,7 +1056,7 @@ verify_panel_health() {
 
 perform_rollback() {
     ROLLBACK_OK=0
-    record_stage rolling_back
+    record_stage rolling_back 90
     stage "activation failed; rolling back to r3panel $OLD_VERSION"
     systemctl stop r3panel-queue.path r3panel-helper.timer r3panel.service \
         >/dev/null 2>&1 || true
@@ -1038,15 +1067,15 @@ perform_rollback() {
         SWITCHED=0
         resume_services
         if verify_panel_health "$OLD_VERSION"; then
-            echo "r3panel-update: rolled back to r3panel $OLD_VERSION; backup retained at $BACKUP_DIR" >&2
+            stage "rolled back to r3panel $OLD_VERSION; backup retained at $BACKUP_DIR"
             ROLLBACK_OK=1
             JOB_STAGE=rolled_back
         else
-            echo "r3panel-update: CRITICAL restore finished but old panel health check failed; backup at $BACKUP_DIR" >&2
+            stage "CRITICAL restore finished but old panel health check failed; backup at $BACKUP_DIR"
             JOB_STAGE=rollback_failed
         fi
     else
-        echo "r3panel-update: CRITICAL rollback failed; backup at $BACKUP_DIR" >&2
+        stage "CRITICAL rollback failed; backup at $BACKUP_DIR"
         JOB_STAGE=rollback_failed
     fi
     }
@@ -1094,6 +1123,7 @@ on_exit() {
             if [ -z "$JOB_ERROR" ]; then
                 JOB_ERROR="update failed (exit $rc)"
             fi
+            record_log "update failed at stage $JOB_STAGE (exit $rc): $JOB_ERROR"
             if ! record_job_result failed "$JOB_STAGE" "${BACKUP_DIR:-}" "$JOB_ERROR"; then
                 echo "r3panel-update: CRITICAL could not record failed status for update job $HELPER_JOB_ID" >&2
                 rc=1
@@ -1152,7 +1182,7 @@ select_backup() {
 }
 
 activate_release_files() {
-    record_stage activating
+    record_stage activating 82
     stage "activating r3panel $NEW_VERSION"
     SWITCHED=1
     install -d -m 0755 -o root -g root /usr/local/sbin || fail "cannot prepare /usr/local/sbin"
@@ -1172,10 +1202,12 @@ activate_release_files() {
     update_manifest || fail "cannot update install manifest"
     installed_line=$("$BIN_PATH" version 2>/dev/null) || fail "installed r3panel binary cannot run"
     [ "$installed_line" = "r3panel $NEW_VERSION" ] || fail "installed version does not match package"
+    stage "release files installed; installed version is $NEW_VERSION"
 }
 
 apply_live_migration() {
-    record_stage migrating
+    record_stage migrating 88
+    stage "applying live database migration"
     if ! "$BIN_PATH" --config "$CONFIG_PATH" init --json \
         > "$STAGE/init.json" 2> "$STAGE/init.err"; then
         cat "$STAGE/init.err" >&2 || true
@@ -1184,10 +1216,12 @@ apply_live_migration() {
     SCHEMA_AFTER=$(sed -n 's/.*"schema":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$STAGE/init.json" | head -n 1)
     [ -n "$SCHEMA_AFTER" ] || fail "r3panel init returned no schema version"
     write_meta || fail "cannot write backup metadata"
+    stage "database migration passed (schema $SCHEMA_AFTER)"
 }
 
 start_updated_services() {
-    record_stage starting_services
+    record_stage starting_services 94
+    stage "starting updated panel services and checking health"
     systemctl reset-failed r3panel.service r3panel-helper.service \
         r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
     systemctl start r3panel.service || fail "could not start r3panel.service"
@@ -1203,10 +1237,13 @@ start_updated_services() {
         systemctl start r3panel-helper.timer || fail "could not start r3panel-helper.timer"
         systemctl is-active --quiet r3panel-helper.timer || fail "r3panel-helper.timer is not active"
     fi
+    stage "health check passed for r3panel $NEW_VERSION"
 }
 
 finish_update_commit() {
     if [ "$FROM_HELPER" -eq 1 ]; then
+        record_stage completed 100 "Update completed: r3panel $OLD_VERSION -> $NEW_VERSION"
+        record_log "backup retained at $BACKUP_DIR"
         record_job_result completed completed "$BACKUP_DIR" "" \
             || fail "could not record update job result"
     fi
@@ -1246,7 +1283,7 @@ main_check_latest() {
 main_update() {
     load_environment
     load_current_release
-    record_stage preparing
+    record_stage preparing 6 "Preparing update from r3panel $OLD_VERSION"
     prepare_release
     if [ "$DRY_RUN" -eq 1 ]; then
         echo "r3panel-update dry run"

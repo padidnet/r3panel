@@ -301,7 +301,10 @@ that user's database. That is the isolation boundary.
     `update_jobs` row (schema v18), audits and writes an empty
     `/run/r3panel/queue/update.req` trigger marker; `update check` (or
     root-only `POST /v1/update/check`) sets the singleton `update_check` row
-    (schema v21) pending and writes an empty `update-check.req` marker. Only
+    (schema v21) pending and writes an empty `update-check.req` marker.
+    Updater progress percentages and bounded terminal log lines (schema v22
+    `update_jobs.percent` / `update_job_logs`) are root-worker-written
+    single-line values capped per job. Only
     one job/check may be active; the root panel API remains root/CSRF/token
     scoped and has no network. The root helper validates stored state,
     atomically claims one pending check/job, removes the marker, drops its

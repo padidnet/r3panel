@@ -1586,6 +1586,9 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "--check-latest",
         "update progress",
         "record_stage",
+        "record_log",
+        "--percent",
+        "--message",
     ] {
         assert!(
             update.contains(needle),
@@ -1617,6 +1620,8 @@ fn update_script_is_wired_for_signed_safe_updates() {
         "update check",
         "update info",
         "update progress",
+        "--percent",
+        "--message",
         "present::update_status",
     ] {
         assert!(

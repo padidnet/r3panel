@@ -29,6 +29,7 @@ export type Status = Schemas["Status"];
 export type AuditEntry = Schemas["AuditEntry"];
 export type Jobs = Schemas["Jobs"];
 export type UpdateJob = Schemas["UpdateJob"];
+export type UpdateLog = Schemas["UpdateLog"];
 export type UpdateCheck = Schemas["UpdateCheck"];
 export type UpdateStatus = Schemas["UpdateStatus"];
 export type ApiToken = Schemas["ApiToken"];

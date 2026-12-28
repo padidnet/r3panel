@@ -587,7 +587,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
 
     // Read-oriented system commands and OpenAPI export.
     let status = fixture.json(&["status", "--json"], None);
-    assert_eq!(status["schema_version"], json!(21));
+    assert_eq!(status["schema_version"], json!(22));
     fixture.json(&["audit", "5", "--json"], None);
     fixture.json(&["metrics", "--json"], None);
     assert!(fixture
@@ -632,10 +632,21 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     let next_update = fixture.json(&["update", "0.9.1", "--json"], None);
     let next_id = next_update["id"].as_i64().unwrap().to_string();
     let progress = fixture.json(
-        &["update", "progress", &next_id, "verifying", "--json"],
+        &[
+            "update",
+            "progress",
+            &next_id,
+            "verifying",
+            "--percent",
+            "22",
+            "--message",
+            "Verifying release signature",
+            "--json",
+        ],
         None,
     );
     assert_eq!(progress["stage"], json!("verifying"));
+    assert_eq!(progress["percent"], json!(22));
     assert_eq!(progress["status"], json!("pending"));
     let completed = fixture.json(
         &[
@@ -652,6 +663,7 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         None,
     );
     assert_eq!(completed["status"], json!("completed"));
+    assert_eq!(completed["percent"], json!(100));
     fixture.json(&["update", "status", "--json"], None);
 
     // Latest-version check is queued for the helper and visible via update info.
@@ -660,6 +672,8 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
     assert_eq!(info["latest_version"], Value::Null);
     assert_eq!(info["check"]["status"], json!("idle"));
     assert_eq!(info["latest_job"]["status"], json!("completed"));
+    assert_eq!(info["latest_job"]["percent"], json!(100));
+    assert_eq!(info["logs"][0]["message"], json!("Verifying release signature"));
     let check = fixture.json(&["update", "check", "--json"], None);
     assert_eq!(check["status"], json!("pending"));
     assert!(fixture.root.join("run/queue/update-check.req").exists());
@@ -718,6 +732,9 @@ fn cli_commands_accept_documented_flags_and_reject_unknown_options() {
         vec!["update", "progress", "1"],
         vec!["update", "progress", "1", ""],
         vec!["update", "progress", "1", "verifying", "extra"],
+        vec!["update", "progress", "1", "verifying", "--percent", "101"],
+        vec!["update", "progress", "1", "verifying", "--percent", "abc"],
+        vec!["update", "progress", "1", "verifying", "--message"],
         vec!["update", "record", "abc", "completed"],
         vec!["update", "record", "1", "pending"],
         vec![

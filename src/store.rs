@@ -38,7 +38,8 @@ const SCHEMA_V18: &str = include_str!("../migrations/0018.sql");
 const SCHEMA_V19: &str = include_str!("../migrations/0019.sql");
 const SCHEMA_V20: &str = include_str!("../migrations/0020.sql");
 const SCHEMA_V21: &str = include_str!("../migrations/0021.sql");
-const SCHEMA_VERSION: i64 = 21;
+const SCHEMA_V22: &str = include_str!("../migrations/0022.sql");
+const SCHEMA_VERSION: i64 = 22;
 
 /// A hosting user as stored in the panel database (without password material).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +294,8 @@ pub struct UpdateJob {
     pub status: String,
     /// Progress marker updated by the updater.
     pub stage: String,
+    /// Recorded progress percentage (0-100).
+    pub percent: i64,
     /// Root-only backup directory retained by the updater.
     pub backup_dir: String,
     /// Failure detail when the job failed/rolled back.
@@ -303,6 +306,21 @@ pub struct UpdateJob {
     pub started_at: Option<i64>,
     /// When the job finished or failed.
     pub finished_at: Option<i64>,
+}
+
+/// One bounded terminal-style log line recorded for an update job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateJobLog {
+    /// Immutable log row id.
+    pub id: i64,
+    /// Owning update job id.
+    pub job_id: i64,
+    /// When the line was recorded.
+    pub ts: i64,
+    /// Update stage active when the line was recorded.
+    pub stage: String,
+    /// Bounded single-line message.
+    pub message: String,
 }
 
 /// Helper-backed latest-version check state for the root dashboard.
@@ -576,6 +594,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V19)?;
             self.conn.execute_batch(SCHEMA_V20)?;
             self.conn.execute_batch(SCHEMA_V21)?;
+            self.conn.execute_batch(SCHEMA_V22)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -656,6 +675,10 @@ impl Store {
         }
         if version == 20 {
             self.conn.execute_batch(SCHEMA_V21)?;
+            version = 21;
+        }
+        if version == 21 {
+            self.conn.execute_batch(SCHEMA_V22)?;
         }
         self.schema_version()
     }
@@ -1934,6 +1957,7 @@ impl Store {
             target_version: target_version.to_string(),
             status: "pending".to_string(),
             stage: String::new(),
+            percent: 0,
             backup_dir: String::new(),
             error: String::new(),
             requested_at: now,
@@ -1947,7 +1971,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, target_version, status, stage, backup_dir, error,
+                "SELECT id, target_version, status, stage, percent, backup_dir, error,
                         requested_at, started_at, finished_at
                    FROM update_jobs ORDER BY id DESC LIMIT 1",
                 [],
@@ -1961,7 +1985,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, target_version, status, stage, backup_dir, error,
+                "SELECT id, target_version, status, stage, percent, backup_dir, error,
                         requested_at, started_at, finished_at
                    FROM update_jobs
                   WHERE status IN ('pending', 'running')
@@ -1978,9 +2002,10 @@ impl Store {
             .conn
             .query_row(
                 "UPDATE update_jobs
-                    SET status = 'running', stage = 'claimed', started_at = ?1
+                    SET status = 'running', stage = 'claimed', percent = 5,
+                        started_at = ?1
                   WHERE id = ?2 AND status = 'pending'
-              RETURNING id, target_version, status, stage, backup_dir, error,
+              RETURNING id, target_version, status, stage, percent, backup_dir, error,
                         requested_at, started_at, finished_at",
                 params![now, id],
                 row_to_update_job,
@@ -2004,9 +2029,10 @@ impl Store {
             .query_row(
                 "UPDATE update_jobs
                     SET status = ?1, stage = ?2, backup_dir = ?3, error = ?4,
-                        finished_at = ?5
+                        finished_at = ?5,
+                        percent = CASE WHEN ?1 = 'completed' THEN 100 ELSE percent END
                   WHERE id = ?6 AND status IN ('pending', 'running')
-              RETURNING id, target_version, status, stage, backup_dir, error,
+              RETURNING id, target_version, status, stage, percent, backup_dir, error,
                         requested_at, started_at, finished_at",
                 params![status, stage, backup_dir, error, now, id],
                 row_to_update_job,
@@ -2014,24 +2040,79 @@ impl Store {
             .optional()?)
     }
 
-    /// Update the progress stage of an active update job.
-    pub fn set_update_job_stage(
+    /// Update progress for an active update job and optionally append a log line.
+    pub fn set_update_job_progress(
         &mut self,
         id: i64,
         stage: &str,
+        percent: Option<i64>,
+        message: Option<&str>,
+        now: i64,
     ) -> Result<Option<UpdateJob>, StoreError> {
-        Ok(self
-            .conn
+        let tx = self.conn.transaction()?;
+        let job = tx
             .query_row(
                 "UPDATE update_jobs
-                    SET stage = ?1
-                  WHERE id = ?2 AND status IN ('pending', 'running')
-              RETURNING id, target_version, status, stage, backup_dir, error,
+                    SET stage = ?1, percent = COALESCE(?2, percent)
+                  WHERE id = ?3 AND status IN ('pending', 'running')
+              RETURNING id, target_version, status, stage, percent, backup_dir, error,
                         requested_at, started_at, finished_at",
-                params![stage, id],
+                params![stage, percent, id],
                 row_to_update_job,
             )
-            .optional()?)
+            .optional()?;
+        if let Some(job) = &job {
+            if let Some(message) = message {
+                tx.execute(
+                    "INSERT INTO update_job_logs (job_id, ts, stage, message)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, now, job.stage, message],
+                )?;
+                tx.execute(
+                    "DELETE FROM update_job_logs
+                      WHERE job_id = ?1
+                        AND id NOT IN (
+                            SELECT id FROM update_job_logs
+                             WHERE job_id = ?1 ORDER BY id DESC LIMIT 200
+                        )",
+                    params![id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(job)
+    }
+
+    /// Latest bounded terminal log lines for one update job, oldest first.
+    pub fn update_job_logs(
+        &self,
+        job_id: i64,
+        limit: u32,
+    ) -> Result<Vec<UpdateJobLog>, StoreError> {
+        let limit = i64::from(limit.clamp(1, 500));
+        let mut statement = self.conn.prepare(
+            "SELECT id, job_id, ts, stage, message FROM (
+                 SELECT id, job_id, ts, stage, message
+                   FROM update_job_logs
+                  WHERE job_id = ?1
+                  ORDER BY id DESC
+                  LIMIT ?2
+             ) ORDER BY id ASC",
+        )?;
+        let rows = statement.query_map(params![job_id, limit], |row| {
+            Ok(UpdateJobLog {
+                id: row.get(0)?,
+                job_id: row.get(1)?,
+                ts: row.get(2)?,
+                stage: row.get(3)?,
+                message: row.get(4)?,
+            })
+        })?;
+        let mut logs = Vec::new();
+        for row in rows {
+            logs.push(row?);
+        }
+        Ok(logs)
     }
 
     /// Current latest-version check state (singleton row).
@@ -3114,11 +3195,12 @@ fn row_to_update_job(row: &Row<'_>) -> rusqlite::Result<UpdateJob> {
         target_version: row.get(1)?,
         status: row.get(2)?,
         stage: row.get(3)?,
-        backup_dir: row.get(4)?,
-        error: row.get(5)?,
-        requested_at: row.get(6)?,
-        started_at: row.get(7)?,
-        finished_at: row.get(8)?,
+        percent: row.get(4)?,
+        backup_dir: row.get(5)?,
+        error: row.get(6)?,
+        requested_at: row.get(7)?,
+        started_at: row.get(8)?,
+        finished_at: row.get(9)?,
     })
 }
 

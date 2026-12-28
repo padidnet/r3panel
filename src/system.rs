@@ -147,6 +147,8 @@ pub struct UpdateStatus {
     pub check: store::UpdateCheck,
     /// Most recent update job, if any.
     pub latest_job: Option<store::UpdateJob>,
+    /// Latest bounded terminal log lines for the most recent update job.
+    pub latest_logs: Vec<store::UpdateJobLog>,
 }
 
 impl UpdateStatus {
@@ -283,10 +285,16 @@ pub fn status(store: &store::Store, config: &config::Config) -> Result<Status, S
 
 /// Read installed/latest version state and the latest update job/check.
 pub fn update_status(store: &store::Store) -> Result<UpdateStatus, SystemError> {
+    let latest_job = store.latest_update_job()?;
+    let latest_logs = match &latest_job {
+        Some(job) => store.update_job_logs(job.id, update_job::MAX_LOG_LINES)?,
+        None => Vec::new(),
+    };
     Ok(UpdateStatus {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         check: store.update_check()?,
-        latest_job: store.latest_update_job()?,
+        latest_job,
+        latest_logs,
     })
 }
 

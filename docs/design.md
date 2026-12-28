@@ -1393,8 +1393,9 @@ and never performs GitHub lookups itself. `GET /v1/update` and the WebUI root
 Dashboard card show current version, latest version/last check, and the latest
 job stage/status (polling while active); CLI `update status`/`update info` and
 the TUI Dashboard expose the same shared read model and mutation actions.
-`update progress <id> <stage>` records bounded worker progress stages without
-changing terminal state.
+`update progress <id> <stage> [--percent N] [--message TEXT]` records bounded
+worker progress stages/percentages and terminal log lines without changing
+terminal state.
 
 The existing `r3panel-queue.path` unit triggers the root helper. `reconcile`
 first drains normal tenant/rename work, recovers interrupted `running` checks,
@@ -1446,7 +1447,9 @@ replacement/rollback.
 
 The root dashboard (`web/src/pages/DashboardPage.tsx`) shows the running
 version, last known latest published release, check state, update availability
-and the latest update job with a stage progress bar. Mutations use root-only
+and the latest update job with explicit percentage, stage progress bar and a
+persisted terminal-style log console (schema v22 `percent` and bounded
+`update_job_logs`). Mutations use root-only
 API/CLI/TUI parity operations: `POST /v1/update/check` (`checkUpdate`) queues a
 helper check and `POST /v1/update` (`requestUpdate`, explicit
 `target_version` + `confirm:true`) queues a signed update job; `GET /v1/update`

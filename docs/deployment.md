@@ -919,9 +919,11 @@ hashed scoped API tokens (`api_tokens`), with optional expiry and last-used
 metadata. Schema v17 adds package/override resource-isolation columns
 (`cpu_quota_percent`, `memory_limit_mb`, `io_weight`, `max_processes`,
 `bandwidth_rate_kbps`) and the persistent `helper_state` observability row.
-Schema v18 adds local `update_jobs` consumed by the root helper; schema v21 adds
-the singleton `update_check` row for dashboard latest-version checks; schema v19
-adds the optional normalized user `email` field.
+Schema v18 adds local `update_jobs` consumed by the root helper; schema v19
+adds the optional normalized user `email` field; schema v20 adds modular
+feature gates/apps/routes; schema v21 adds the singleton `update_check` row for
+dashboard latest-version checks; schema v22 adds `update_jobs.percent` and
+bounded `update_job_logs` terminal output rows.
 Upgrading older RC data requires recreating/migrating accounts.
 
 ## 10. Adminer
@@ -1636,9 +1638,12 @@ r3panel update info --json
 
 The root dashboard card (`GET /v1/update`, `POST /v1/update/check` and
 `POST /v1/update` with `target_version` + `confirm:true`) uses the same
-root-only control/service layer and polls while a check or update job is
-active. The panel never reaches the network itself: checks and updates are
-unprivileged intent rows plus empty queue markers for the root helper.
+root-only control/service layer and polls once per second while a check or
+update job is active. It shows the numeric progress percentage, stage label,
+progress bar and a persisted terminal-style log console (schema v22
+`update_jobs.percent` + bounded `update_job_logs` rows with timestamp, stage
+and message). The panel never reaches the network itself: checks and updates
+are unprivileged intent rows plus empty queue markers for the root helper.
 
 `r3panel update` runs as the unprivileged `r3panel` state owner (root CLI
 invocations drop privileges like other local commands). It validates `X.Y.Z`,
@@ -1664,13 +1669,15 @@ highest published numeric version; the helper validates it as `X.Y.Z` and
 records it (plus `checked_at` or bounded error text) with
 `update.check.complete`/`update.check.failed`. For updates the helper drops
 its database handle before spawning the worker. The worker verifies the signed
-release, records progress stages through `r3panel update progress` (download,
-verify, extract, quiesce, backup, preflight, activate, migrate, restart),
-takes a root-only backup, preflights migrations, activates, health-checks and
-automatically rolls back on failure, then records the terminal job result via
-`r3panel update record` (stage, backup directory, error) and audits. Markers
-contain no command, URL or path; only validated state is read from SQLite, and
-the worker verifies artifacts against the pinned release key.
+release, records progress stages, percentages and terminal log lines through
+`r3panel update progress <id> <stage> [--percent N] [--message TEXT]`
+(download, verify, extract, prepare assets, validate, quiesce, backup,
+preflight, activate, migrate, restart), takes a root-only backup, preflights
+migrations, activates, health-checks and automatically rolls back on failure,
+then records the terminal job result via `r3panel update record` (stage,
+backup directory, error) and audits. Markers contain no command, URL or path;
+only validated state is read from SQLite, and the worker verifies artifacts
+against the pinned release key.
 
 The worker replaces only the control-plane artifacts:
 

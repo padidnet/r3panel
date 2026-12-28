@@ -11,7 +11,7 @@ use super::{json_flag, now, print_json};
 const USAGE: &str = "usage: update <version> [--json] | update status [--json] | \\
 update check [--json] | update info [--json] | \\
 update record <job-id> <completed|failed> [--stage STAGE] [--backup-dir DIR] [--error TEXT] [--json] | \\
-update progress <job-id> <stage> [--json]";
+update progress <job-id> <stage> [--percent N] [--message TEXT] [--json]";
 
 fn required<'a>(args: &'a [String], index: usize, what: &str) -> Result<&'a str, Box<dyn Error>> {
     args.get(index)
@@ -88,10 +88,11 @@ fn status(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
         print_json(present::update_job(&job));
     } else {
         println!(
-            "update job {} version={} status={} stage={} backup={} error={}",
+            "update job {} version={} status={} percent={}% stage={} backup={} error={}",
             job.id,
             job.target_version,
             job.status,
+            job.percent,
             job.stage,
             if job.backup_dir.is_empty() {
                 "-"
@@ -166,10 +167,11 @@ fn info(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
         );
         match &status.latest_job {
             Some(job) => println!(
-                "update job     id={} target={} status={} stage={} backup={} error={}",
+                "update job     id={} target={} status={} percent={}% stage={} backup={} error={}",
                 job.id,
                 job.target_version,
                 job.status,
+                job.percent,
                 job.stage,
                 if job.backup_dir.is_empty() {
                     "-"
@@ -184,6 +186,12 @@ fn info(store: &store::Store, args: &[String]) -> Result<(), Box<dyn Error>> {
             ),
             None => println!("update job     none"),
         }
+        if !status.latest_logs.is_empty() {
+            println!("logs:");
+            for log in &status.latest_logs {
+                println!("  {} [{}] {}", log.ts, log.stage, log.message);
+            }
+        }
     }
     Ok(())
 }
@@ -195,20 +203,46 @@ fn progress(store: &mut store::Store, args: &[String]) -> Result<(), Box<dyn Err
         .parse()
         .map_err(|_| "update job id must be a positive number")?;
     let stage = required(args, 2, "update stage")?;
+    let mut percent = None;
+    let mut message = None;
     let mut json = false;
-    for argument in args.iter().skip(3) {
-        match argument.as_str() {
-            "--json" => json = true,
+    let mut index = 3;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--percent" => {
+                let value = required(args, index + 1, "--percent value")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|value| *value <= 100)
+                    .ok_or("--percent must be between 0 and 100")?;
+                percent = Some(value);
+                index += 2;
+            }
+            "--message" => {
+                message = Some(required(args, index + 1, "--message value")?.to_string());
+                index += 2;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
             other => return Err(format!("unexpected argument `{other}`; {USAGE}").into()),
         }
     }
-    let job = control::set_update_job_stage(store, id, stage)?;
+    let job = control::set_update_job_progress(
+        store,
+        id,
+        stage,
+        percent,
+        message.as_deref(),
+        now()?,
+    )?;
     if json {
         print_json(present::update_job(&job));
     } else {
         println!(
-            "update job {} version={} status={} stage={}",
-            job.id, job.target_version, job.status, job.stage
+            "update job {} version={} status={} percent={}% stage={}",
+            job.id, job.target_version, job.status, job.percent, job.stage
         );
     }
     Ok(())
@@ -264,8 +298,8 @@ fn record(
         print_json(present::update_job(&job));
     } else {
         println!(
-            "update job {} version={} status={} stage={}",
-            job.id, job.target_version, job.status, job.stage
+            "update job {} version={} status={} percent={}% stage={}",
+            job.id, job.target_version, job.status, job.percent, job.stage
         );
     }
     Ok(())

@@ -64,6 +64,22 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   `/r3panel/user/<name>/account` instead of `/user/<name>/account`) while
   keeping `/` behavior unchanged.
 
+## v0.13.0 — 2026-12-28
+
+### Added
+
+- Root dashboard update observability: update jobs now record an explicit
+  numeric progress percentage (0–100) and a bounded terminal-style log stream
+  (`update_job_logs`, schema v22) with timestamps, stage and message. The
+  dashboard polls once per second while a check/update is active, displays the
+  live percentage text alongside the stage and progress bar, and renders the
+  persisted terminal log console so fast updates remain fully inspectable
+  after completion. `r3panel update progress` accepts `--percent` and
+  `--message`; `GET /v1/update` and `r3panel update info` expose `percent` and
+  `logs`; the updater logs signed-verification, extraction, asset download,
+  backup, preflight, activation, migration, health-check, rollback and failure
+  events.
+
 ## v0.12.0 — 2026-12-28
 
 ### Changed

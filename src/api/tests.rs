@@ -2788,7 +2788,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(21));
+    assert_eq!(status_value["schema_version"], json!(22));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -2898,6 +2898,7 @@ fn root_update_endpoints_queue_check_and_update_job() {
     assert_eq!(initial_value["check"]["status"], json!("idle"));
     assert_eq!(initial_value["check"]["latest_version"], Value::Null);
     assert_eq!(initial_value["latest_job"], Value::Null);
+    assert_eq!(initial_value["logs"], json!([]));
 
     assert_eq!(
         app.handle(authed(
@@ -3035,12 +3036,26 @@ fn root_update_endpoints_queue_check_and_update_job() {
         check_during_update.body
     );
 
-    crate::control::set_update_job_stage(&mut app.store, job_id, "verifying").unwrap();
+    crate::control::set_update_job_progress(
+        &mut app.store,
+        job_id,
+        "verifying",
+        Some(22),
+        Some("Verifying release signature"),
+        now + 3,
+    )
+    .unwrap();
     let progress = app.handle(authed("GET", "/v1/update", &root_cookie, "", None));
     let progress_value = value(&progress);
     assert_eq!(progress_value["latest_job"]["id"], json!(job_id));
     assert_eq!(progress_value["latest_job"]["stage"], json!("verifying"));
+    assert_eq!(progress_value["latest_job"]["percent"], json!(22));
     assert_eq!(progress_value["latest_job"]["status"], json!("pending"));
+    assert_eq!(progress_value["logs"][0]["stage"], json!("verifying"));
+    assert_eq!(
+        progress_value["logs"][0]["message"],
+        json!("Verifying release signature")
+    );
 }
 
 #[test]
@@ -3048,7 +3063,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(21));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(22));
     for path in [
         "/v1/health",
         "/v1/openapi.json",

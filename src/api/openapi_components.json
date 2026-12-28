@@ -2075,6 +2075,11 @@
         "id": {
           "type": "integer"
         },
+        "percent": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
         "requested_at": {
           "type": "integer"
         },
@@ -2099,15 +2104,43 @@
         }
       },
       "required": [
-        "id",
-        "target_version",
-        "status",
-        "stage",
         "backup_dir",
         "error",
+        "finished_at",
+        "id",
+        "percent",
         "requested_at",
+        "stage",
         "started_at",
-        "finished_at"
+        "status",
+        "target_version"
+      ],
+      "type": "object"
+    },
+    "UpdateLog": {
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "job_id": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "ts": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "job_id",
+        "ts",
+        "stage",
+        "message"
       ],
       "type": "object"
     },
@@ -2228,16 +2261,23 @@
           "nullable": true,
           "type": "string"
         },
+        "logs": {
+          "items": {
+            "$ref": "#/components/schemas/UpdateLog"
+          },
+          "type": "array"
+        },
         "update_available": {
           "type": "boolean"
         }
       },
       "required": [
-        "current_version",
-        "latest_version",
-        "update_available",
         "check",
-        "latest_job"
+        "current_version",
+        "latest_job",
+        "latest_version",
+        "logs",
+        "update_available"
       ],
       "type": "object"
     },

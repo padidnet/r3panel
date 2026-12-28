@@ -2965,6 +2965,27 @@ code,
   opacity: 1;
 }
 
+.update-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-console-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-console {
+  max-height: 280px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Misc */
 .action-grid {
   display: flex;

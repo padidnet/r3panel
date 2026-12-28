@@ -8,6 +8,10 @@ pub const MAX_STAGE_LEN: usize = 64;
 pub const MAX_ERROR_LEN: usize = 512;
 /// Maximum backup directory path length stored on a job.
 pub const MAX_BACKUP_LEN: usize = 512;
+/// Maximum terminal log message length stored on a job.
+pub const MAX_LOG_LEN: usize = 400;
+/// Maximum terminal log lines returned for a job.
+pub const MAX_LOG_LINES: u32 = 200;
 
 /// Validate a release version (`X.Y.Z`, numeric components only).
 pub fn validate_version(value: &str) -> Result<String, String> {

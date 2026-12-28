@@ -2306,6 +2306,20 @@ pub fn fail_update_job(
     remove_marker: bool,
 ) -> Result<(), String> {
     let detail = update_job::single_line(detail, update_job::MAX_ERROR_LEN);
+    let log_stage = if stage.trim().is_empty() {
+        "failed"
+    } else {
+        stage
+    };
+    let log_stage = update_job::single_line(log_stage, update_job::MAX_STAGE_LEN);
+    let log_message = update_job::single_line(&detail, update_job::MAX_LOG_LEN);
+    let _ = store.set_update_job_progress(
+        job.id,
+        &log_stage,
+        None,
+        (!log_message.is_empty()).then_some(log_message.as_str()),
+        now,
+    );
     let mut problems = Vec::new();
     let finished = match store.finish_update_job(job.id, "failed", stage, "", &detail, now) {
         Ok(Some(_)) => true,
@@ -2425,12 +2439,15 @@ pub fn request_update(
     Ok(job)
 }
 
-/// Record an in-progress stage for an active update job without changing its
-/// status or audit trail. Used by the updater worker while it runs.
-pub fn set_update_job_stage(
+/// Record in-progress stage/percentage and optional terminal log line for an
+/// active update job without changing its status or audit trail.
+pub fn set_update_job_progress(
     store: &mut store::Store,
     id: i64,
     stage: &str,
+    percent: Option<u8>,
+    message: Option<&str>,
+    now: i64,
 ) -> Result<store::UpdateJob, ControlError> {
     if id <= 0 {
         return Err(ControlError::UpdateInvalid(
@@ -2443,9 +2460,22 @@ pub fn set_update_job_stage(
             "update stage is required".to_string(),
         ));
     }
-    store.set_update_job_stage(id, &stage)?.ok_or_else(|| {
-        ControlError::UpdateInvalid(format!("update job {id} does not exist or is not active"))
-    })
+    if percent.is_some_and(|value| value > 100) {
+        return Err(ControlError::UpdateInvalid(
+            "update percent must be between 0 and 100".to_string(),
+        ));
+    }
+    let percent = percent.map(i64::from);
+    let message = message
+        .map(|value| update_job::single_line(value, update_job::MAX_LOG_LEN))
+        .filter(|value| !value.is_empty());
+    store
+        .set_update_job_progress(id, &stage, percent, message.as_deref(), now)?
+        .ok_or_else(|| {
+            ControlError::UpdateInvalid(format!(
+                "update job {id} does not exist or is not active"
+            ))
+        })
 }
 
 fn abort_update_check_request(

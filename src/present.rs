@@ -341,6 +341,7 @@ pub fn update_job(job: &store::UpdateJob) -> Value {
         "target_version": job.target_version,
         "status": job.status,
         "stage": job.stage,
+        "percent": job.percent,
         "backup_dir": job.backup_dir,
         "error": job.error,
         "requested_at": job.requested_at,
@@ -367,6 +368,17 @@ pub fn update_check(check: &store::UpdateCheck) -> Value {
     })
 }
 
+/// One bounded terminal log line for an update job.
+pub fn update_log(log: &store::UpdateJobLog) -> Value {
+    json!({
+        "id": log.id,
+        "job_id": log.job_id,
+        "ts": log.ts,
+        "stage": log.stage,
+        "message": log.message,
+    })
+}
+
 /// Combined current/latest version, check state and latest update job.
 pub fn update_status(status: &crate::system::UpdateStatus) -> Value {
     json!({
@@ -375,6 +387,7 @@ pub fn update_status(status: &crate::system::UpdateStatus) -> Value {
         "update_available": status.update_available(),
         "check": update_check(&status.check),
         "latest_job": status.latest_job.as_ref().map(update_job),
+        "logs": status.latest_logs.iter().map(update_log).collect::<Vec<_>>(),
     })
 }
 

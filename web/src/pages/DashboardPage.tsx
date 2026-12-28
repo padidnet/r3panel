@@ -7,23 +7,23 @@ import { toast } from "../components/ui/Toast";
 import { api, apiErrorMessage } from "../lib/api";
 import { formatBytes, formatDate, stateTone } from "../lib/format";
 import { useRole } from "../lib/role";
-import type { Jobs, Status, ThrottleMetrics, UpdateCheck, UpdateJob, UpdateStatus } from "../lib/types";
+import type { Jobs, Status, ThrottleMetrics, UpdateCheck, UpdateJob, UpdateLog, UpdateStatus } from "../lib/types";
 
 const UPDATE_STAGES: Record<string, { label: string; percent: number }> = {
-  pending: { label: "Queued for helper", percent: 5 },
-  claimed: { label: "Claimed by helper", percent: 10 },
-  preparing: { label: "Preparing update", percent: 15 },
-  downloading: { label: "Downloading release", percent: 25 },
-  verifying: { label: "Verifying signature", percent: 35 },
-  extracting: { label: "Extracting release", percent: 45 },
-  preparing_assets: { label: "Preparing Adminer and Dufs assets", percent: 50 },
+  pending: { label: "Queued for helper", percent: 0 },
+  claimed: { label: "Claimed by helper", percent: 5 },
+  preparing: { label: "Preparing update", percent: 6 },
+  downloading: { label: "Downloading release", percent: 10 },
+  verifying: { label: "Verifying release signature", percent: 22 },
+  extracting: { label: "Extracting release", percent: 32 },
+  preparing_assets: { label: "Preparing Adminer and Dufs assets", percent: 45 },
   validating: { label: "Validating staged release", percent: 55 },
   quiescing: { label: "Quiescing panel services", percent: 60 },
-  backing_up: { label: "Backing up panel state", percent: 70 },
-  preflighting: { label: "Preflighting database migration", percent: 78 },
-  activating: { label: "Activating release", percent: 84 },
-  migrating: { label: "Migrating panel state", percent: 90 },
-  starting_services: { label: "Restarting panel services", percent: 95 },
+  backing_up: { label: "Backing up panel state", percent: 68 },
+  preflighting: { label: "Preflighting database migration", percent: 75 },
+  activating: { label: "Activating release files", percent: 82 },
+  migrating: { label: "Migrating panel state", percent: 88 },
+  starting_services: { label: "Restarting services and health check", percent: 94 },
   rolling_back: { label: "Rolling back release", percent: 90 },
   rolled_back: { label: "Rolled back", percent: 100 },
   completed: { label: "Completed", percent: 100 },
@@ -41,6 +41,17 @@ function updateStage(job: UpdateJob): { label: string; percent: number } {
     label: key.replaceAll("_", " "),
     percent: job.status === "completed" || job.status === "failed" ? 100 : 50,
   };
+}
+
+function updatePercent(job: UpdateJob): number {
+  const recorded = Number.isFinite(job.percent) ? Math.min(100, Math.max(0, job.percent)) : 0;
+  if (recorded > 0 || job.status === "pending" || job.status === "completed") return recorded;
+  return updateStage(job).percent;
+}
+
+function updateLogLine(log: UpdateLog): string {
+  const time = new Date(log.ts * 1000).toLocaleTimeString();
+  return `${time} [${log.stage}] ${log.message}`;
 }
 
 function updateActive(data: UpdateStatus | undefined): boolean {
@@ -91,6 +102,7 @@ export function DashboardPage() {
   const [polling, setPolling] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
   const [confirmUpdate, setConfirmUpdate] = createSignal(false);
+  let logEl: HTMLPreElement | undefined;
 
   function refresh(): void {
     void Promise.all([
@@ -124,8 +136,15 @@ export function DashboardPage() {
     if (!polling()) return;
     const timer = window.setInterval(() => {
       void refreshUpdate();
-    }, 2000);
+    }, 1000);
     onCleanup(() => window.clearInterval(timer));
+  });
+
+  createEffect(() => {
+    const count = update()?.logs.length ?? 0;
+    if (logEl && count > 0) {
+      logEl.scrollTop = logEl.scrollHeight;
+    }
   });
 
   async function checkLatest(): Promise<void> {
@@ -293,7 +312,7 @@ export function DashboardPage() {
                   value={data().latest_job ? `#${data().latest_job?.id} ${data().latest_job?.status}` : "None"}
                   hint={
                     data().latest_job
-                      ? updateStage(data().latest_job as UpdateJob).label
+                      ? `${updatePercent(data().latest_job as UpdateJob)}% · ${updateStage(data().latest_job as UpdateJob).label}`
                       : "No job requested"
                   }
                   tone={data().latest_job ? stateTone(data().latest_job?.status ?? "") : undefined}
@@ -373,6 +392,7 @@ export function DashboardPage() {
               >
                 {(job) => {
                   const progress = () => updateStage(job());
+                  const percent = () => updatePercent(job());
                   return (
                     <div class="notice">
                       <div>
@@ -381,22 +401,25 @@ export function DashboardPage() {
                         </strong>{" "}
                         <Badge tone={stateTone(job().status)}>{job().status}</Badge>
                       </div>
+                      <div class="update-progress-header">
+                        <span>
+                          {progress().label}
+                          {job().stage ? ` · stage ${job().stage}` : ""}
+                        </span>
+                        <strong>{percent()}%</strong>
+                      </div>
                       <div
                         class="progress"
                         role="progressbar"
                         aria-valuemin="0"
                         aria-valuemax="100"
-                        aria-valuenow={progress().percent}
+                        aria-valuenow={percent()}
                       >
                         <span
                           class={job().status === "failed" ? "is-danger" : ""}
-                          style={{ width: `${progress().percent}%` }}
+                          style={{ width: `${percent()}%` }}
                         />
                       </div>
-                      <span>
-                        {progress().label}
-                        {job().stage ? ` · stage ${job().stage}` : ""}
-                      </span>
                       <KeyValueGrid>
                         <KeyValue label="Requested">{formatDate(job().requested_at)}</KeyValue>
                         <KeyValue label="Started">{formatDate(job().started_at)}</KeyValue>
@@ -412,6 +435,15 @@ export function DashboardPage() {
                   );
                 }}
               </Show>
+
+              <div class="update-console-block">
+                <strong>Terminal logs</strong>
+                <pre class="code-block update-console" ref={logEl}>
+                  {data().logs.length > 0
+                    ? data().logs.map(updateLogLine).join("\n")
+                    : "No terminal output recorded yet."}
+                </pre>
+              </div>
 
               <p class="hint">
                 The helper verifies release signatures and preflights migrations before activating an
