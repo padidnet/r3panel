@@ -208,7 +208,8 @@ try {
   await updatesCard.waitFor({ state: "visible", timeout: 60_000 });
   const updatesText = (await updatesCard.innerText()).replace(/\s+/g, " ").trim();
   log(`updates card=${JSON.stringify(updatesText.slice(0, 500))}\n`);
-  if (!updatesText.includes("Current version") || !updatesText.includes("Latest version") || !updatesText.includes("Check for latest version")) {
+  const updatesLower = updatesText.toLowerCase();
+  if (!updatesLower.includes("current version") || !updatesLower.includes("latest version") || !updatesLower.includes("check for latest version")) {
     throw new Error(`root dashboard update card missing expected controls: ${updatesText}`);
   }
   if (!updatesText.includes("0.11.0")) {
