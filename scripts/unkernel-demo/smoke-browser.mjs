@@ -161,7 +161,33 @@ try {
   log(`navigating ${url}\n`);
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60_000 });
   const bannerEarly = await page.locator("#browser-demo-banner").isVisible().catch(() => false);
-  await page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
+  const loadedPromise = page.waitForSelector("main.content .page-header h1", { timeout: 300_000 });
+  let maxBootPercent = 0;
+  let lastBootSample = "";
+  for (;;) {
+    const done = await Promise.race([
+      loadedPromise.then(() => true),
+      page.waitForTimeout(500).then(() => false),
+    ]);
+    if (done) break;
+    const sample = await page
+      .evaluate(() => ({
+        status: document.getElementById("demo-status")?.textContent || "",
+        percent: document.getElementById("demo-percent")?.textContent || "",
+        hidden: document.getElementById("demo-loader")?.hasAttribute("hidden") || false,
+      }))
+      .catch(() => null);
+    if (!sample || sample.hidden) continue;
+    if (sample.status.includes("Booting Debian") && sample.percent) {
+      const value = Number.parseFloat(sample.percent);
+      if (Number.isFinite(value)) {
+        maxBootPercent = Math.max(maxBootPercent, value);
+        lastBootSample = `${sample.percent} ${sample.status}`;
+      }
+    }
+  }
+  await loadedPromise;
+  log(`boot progress peak=${maxBootPercent}% last=${JSON.stringify(lastBootSample)}\n`);
   const title = await page.locator("main.content .page-header h1").first().innerText();
   const dashboardUrl = new URL(page.url());
   log(`app loaded after ${Date.now() - started}ms: title=${JSON.stringify(title)} url=${dashboardUrl.pathname}\n`);
@@ -171,8 +197,13 @@ try {
   const bannerVisible = await banner.isVisible();
   const bannerText = (await banner.innerText()).replace(/\s+/g, " ").trim();
   const bannerPosition = await banner.evaluate((el) => getComputedStyle(el).position);
+  const bannerBackground = await banner.evaluate((el) => getComputedStyle(el).backgroundImage);
   const bannerDismissables = await banner.locator("button, [role=button], [aria-label*='close' i]").count();
-  log(`banner visible=${bannerVisible} position=${bannerPosition} dismissables=${bannerDismissables} text=${JSON.stringify(bannerText)}\n`);
+  const sourceLink = banner.locator("a.bdb-source");
+  const sourceHref = await sourceLink.getAttribute("href").catch(() => null);
+  const sourceText = (await sourceLink.innerText().catch(() => "")).trim();
+  const sourceIcons = await sourceLink.locator("svg").count();
+  log(`banner visible=${bannerVisible} position=${bannerPosition} bgImage=${bannerBackground} dismissables=${bannerDismissables} source=${JSON.stringify(sourceText)}=${sourceHref} icons=${sourceIcons} text=${JSON.stringify(bannerText)}\n`);
   await page.screenshot({ path: join(outDir, "smoke-dashboard.png") });
 
   // Account switch links are plain anchors and must include the base path.
@@ -226,9 +257,12 @@ try {
   if (!bannerEarly || !bannerVisible || !bannerAfterReload) throw new Error("demo banner was not persistently visible");
   if (bannerPosition !== "fixed") throw new Error(`demo banner should be fixed, got ${bannerPosition}`);
   if (bannerDismissables !== 0) throw new Error("demo banner must be non-dismissible");
-  if (!bannerText.includes("r3panel browser demo") || !bannerText.includes("Saved in this browser")) {
-    throw new Error(`unexpected banner text: ${bannerText}`);
-  }
+  if (!bannerText.includes("r3panel browser demo")) throw new Error(`unexpected banner text: ${bannerText}`);
+  if (bannerText.includes("Saved in this browser")) throw new Error("banner still shows saved state");
+  if (bannerBackground !== "none") throw new Error(`banner background should be flat, got ${bannerBackground}`);
+  if (sourceText !== "Source Code" || sourceIcons !== 1) throw new Error("banner source link is missing its GitHub icon/label");
+  if (sourceHref !== "https://github.com/padidnet/r3panel") throw new Error(`banner source link wrong: ${sourceHref}`);
+  if (maxBootPercent < 60 || maxBootPercent > 90) throw new Error(`boot progress did not ease smoothly: ${maxBootPercent}`);
   if (!dashboardUrl.pathname.startsWith(basePath) || !dashboardUrl.pathname.endsWith("/root/siteadmin/dashboard")) {
     throw new Error(`UI URL lost base path after login: ${dashboardUrl.pathname}`);
   }

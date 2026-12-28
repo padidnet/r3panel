@@ -22,18 +22,6 @@ function stripBase(pathname: string): string {
   return pathname;
 }
 
-interface BannerApi {
-  setState(text: string, tone?: "ok" | "warn"): void;
-}
-
-function bannerApi(): BannerApi | null {
-  return (window as unknown as { BrowserDemoBanner?: BannerApi }).BrowserDemoBanner ?? null;
-}
-
-function setBannerState(text: string, tone: "ok" | "warn" = "ok"): void {
-  bannerApi()?.setState(text, tone);
-}
-
 interface DemoDiskLock {
   held: boolean;
 }
@@ -238,11 +226,14 @@ async function waitForPanel(vm: KernelHandle, ui: LoaderUi, timeoutMs: number): 
       lastLogged = elapsed;
       console.info(`[r3panel-demo] waiting for panel health ${elapsed}s: ${lastError}`);
     }
-    const percent = Math.min(91, 55 + (elapsed / (timeoutMs / 1000)) * 35);
+    // Ease towards 90% while services come up; a typical ~8s boot lands in the
+    // mid 80s instead of holding at 55% and then jumping straight to 100%.
+    const bootSeconds = (Date.now() - started) / 1000;
+    const percent = Math.min(90, 52 + 38 * (1 - Math.exp(-bootSeconds / 5)));
     setStage(
       ui,
-      "Booting Debian 13 services…",
-      `Waiting for systemd, nginx, PHP 8.4-FPM, MariaDB and r3panel (${elapsed}s)${lastError ? ` · ${lastError}` : ""}`,
+      `Booting Debian 13 aarch64… (${elapsed}s)`,
+      `Waiting for systemd, nginx, PHP 8.4-FPM, MariaDB and r3panel${lastError ? ` · ${lastError}` : ""}`,
       percent,
     );
     await sleep(700);
@@ -536,10 +527,6 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
     );
 
     const diskLock = await acquireDemoDiskLock();
-    setBannerState(
-      diskLock.held ? "Saved in this browser" : "Temporary tab session",
-      diskLock.held ? "ok" : "warn",
-    );
     if (!diskLock.held) {
       console.info("[r3panel-demo] another tab owns the persistent demo disk; this tab uses a temporary snapshot");
     }
@@ -582,17 +569,17 @@ export async function startDemo(): Promise<{ vm: KernelHandle; manifest: DemoMan
       ui,
       "Booting Debian 13 aarch64…",
       "The demo image is streamed lazily over HTTP Range requests; systemd is starting nginx, PHP 8.4-FPM, MariaDB and r3panel.",
-      55,
+      52,
     );
     await waitForPanel(vm, ui, 180_000);
 
     const jar = new CookieJar();
-    setStage(ui, "Signing into r3panel demo…", `Auto-login as demo root ${manifest.accounts.root.username}…`, 94);
+    setStage(ui, "Signing into r3panel demo…", `Auto-login as demo root ${manifest.accounts.root.username}…`, 91);
     await login(vm, jar, manifest.accounts.root.username, manifest.accounts.root.password);
     installProxyFetch(vm, jar);
     installLinkGuard();
     (window as unknown as { __R3PANEL_DEMO__?: unknown }).__R3PANEL_DEMO__ = { vm, manifest };
-    setStage(ui, "Opening r3panel…", "Connected to the real panel API inside the browser VM.", 100);
+    setStage(ui, "Opening r3panel…", "Connected to the real panel API inside the browser VM.", 97);
     return { vm, manifest };
   } catch (error) {
     showError(ui, error);

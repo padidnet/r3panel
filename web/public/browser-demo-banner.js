@@ -6,6 +6,7 @@
   if (!config || config.enabled === false) return;
   var BANNER_ID = "browser-demo-banner";
   var BANNER_HEIGHT = 40;
+  var GITHUB_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.91 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222 0 1.606-.015 2.898-.015 3.293 0 .322.216.694.825.576C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>';
   var CSS = [
     "html.has-browser-demo-banner { --browser-demo-banner-height: 40px; }",
     "html.has-browser-demo-banner body { padding-top: var(--browser-demo-banner-height) !important; }",
@@ -27,35 +28,34 @@
     "#" + BANNER_ID + " {",
     "  position: fixed; top: 0; left: 0; right: 0; height: " + BANNER_HEIGHT + "px; z-index: 2147483647;",
     "  display: flex; align-items: center; gap: 10px; padding: 0 14px; margin: 0; box-sizing: border-box;",
-    "  background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%);",
-    "  border-bottom: 1px solid rgba(148, 163, 184, 0.45);",
-    "  box-shadow: 0 2px 14px rgba(2, 6, 23, 0.45);",
+    "  background: #111827; border-bottom: 1px solid #334155;",
     "  color: #e2e8f0; text-align: left; white-space: nowrap; overflow: hidden;",
     "  font: 600 12.5px/1.2 ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;",
     "  -webkit-font-smoothing: antialiased;",
     "}",
     "#" + BANNER_ID + " * { box-sizing: border-box; }",
     "#" + BANNER_ID + " .bdb-badge {",
-    "  flex: 0 0 auto; padding: 3px 7px; border-radius: 999px; background: #38bdf8; color: #082f49;",
+    "  flex: 0 0 auto; padding: 3px 7px; border-radius: 4px; background: #38bdf8; color: #082f49;",
     "  font-size: 10px; font-weight: 800; letter-spacing: 0.08em; line-height: 1.2; text-transform: uppercase;",
     "}",
-    "#" + BANNER_ID + " .bdb-title { flex: 0 0 auto; color: #f8fafc; font-weight: 750; }",
+    "#" + BANNER_ID + " .bdb-title { flex: 0 0 auto; color: #f8fafc; font-weight: 700; }",
     "#" + BANNER_ID + " .bdb-sep { flex: 0 0 auto; color: #64748b; }",
     "#" + BANNER_ID + " .bdb-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #cbd5e1; font-weight: 500; }",
-    "#" + BANNER_ID + " .bdb-state {",
+    "#" + BANNER_ID + " .bdb-source {",
     "  margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;",
-    "  color: #86efac; font-size: 11.5px; font-weight: 650;",
+    "  padding: 5px 9px; border: 1px solid #334155; border-radius: 6px; background: #1f2937;",
+    "  color: #f8fafc; font-size: 11.5px; font-weight: 650; text-decoration: none; cursor: pointer;",
     "}",
-    "#" + BANNER_ID + " .bdb-state::before {",
-    "  content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor;",
-    "  box-shadow: 0 0 0 3px rgba(134, 239, 172, 0.2);",
+    "#" + BANNER_ID + " .bdb-source:hover, #" + BANNER_ID + " .bdb-source:focus-visible {",
+    "  background: #334155; border-color: #475569; color: #ffffff; text-decoration: none; outline: none;",
     "}",
-    "#" + BANNER_ID + " .bdb-state[data-tone='warn'] { color: #fbbf24; }",
-    "#" + BANNER_ID + " .bdb-state[data-tone='warn']::before { box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.2); }",
+    "#" + BANNER_ID + " .bdb-source:focus-visible { box-shadow: 0 0 0 2px #38bdf8; }",
+    "#" + BANNER_ID + " .bdb-source svg { width: 14px; height: 14px; flex: 0 0 14px; display: block; }",
     "@media (max-width: 720px) {",
     "  #" + BANNER_ID + " { padding: 0 10px; gap: 7px; font-size: 11.5px; }",
-    "  #" + BANNER_ID + " .bdb-text { display: none; }",
-    "  #" + BANNER_ID + " .bdb-state { font-size: 10.5px; }",
+    "  #" + BANNER_ID + " .bdb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }",
+    "  #" + BANNER_ID + " .bdb-sep, #" + BANNER_ID + " .bdb-text { display: none; }",
+    "  #" + BANNER_ID + " .bdb-source { padding: 4px 7px; font-size: 11px; }",
     "}",
   ].join("\n");
 
@@ -96,11 +96,15 @@
     text.textContent = config.text || "Runs locally in your browser \u2014 changes persist across reloads.";
     el.appendChild(text);
 
-    var state = document.createElement("span");
-    state.className = "bdb-state";
-    state.id = BANNER_ID + "-state";
-    state.textContent = config.state || "Saved in this browser";
-    el.appendChild(state);
+    var source = document.createElement("a");
+    source.className = "bdb-source";
+    source.id = BANNER_ID + "-source";
+    source.href = config.repoUrl || "https://github.com";
+    source.target = "_blank";
+    source.rel = "noopener noreferrer";
+    source.setAttribute("aria-label", "View source code on GitHub");
+    source.innerHTML = GITHUB_ICON + "<span>Source Code</span>";
+    el.appendChild(source);
 
     document.body.appendChild(el);
     document.documentElement.classList.add("has-browser-demo-banner");
@@ -114,19 +118,7 @@
     return el;
   }
 
-  function setState(text, tone) {
-    var state = document.getElementById(BANNER_ID + "-state");
-    if (state) {
-      state.textContent = text;
-      state.setAttribute("data-tone", tone === "warn" ? "warn" : "ok");
-    }
-  }
-
-  window.BrowserDemoBanner = {
-    ensure: ensureMounted,
-    setState: setState,
-  };
-
+  window.BrowserDemoBanner = { ensure: ensureMounted };
   if (document.body) ensureMounted();
   else document.addEventListener("DOMContentLoaded", ensureMounted, { once: true });
 })();
