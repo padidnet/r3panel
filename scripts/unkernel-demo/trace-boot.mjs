@@ -22,6 +22,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const base = new FileDisk(image, { readOnly: true });
 const trace = [];
+const decoder = new TextDecoder();
+let consoleTail = "";
 let reads = 0;
 let bytes = 0;
 let maxEnd = 0;
@@ -56,11 +58,15 @@ const vm = await createKernel({
   memoryFallbackMiB: [1536, 1024],
   disks: [{ kind: "file", path: dataPath }],
   log: () => {},
-  onOutput: () => {},
+  onOutput: (bytes) => {
+    consoleTail = (consoleTail + decoder.decode(bytes, { stream: true })).slice(-12000);
+  },
 });
 
+const timeoutMs = Number(process.env.TRACE_TIMEOUT_MS || 180000);
+const started = Date.now();
 let healthy = false;
-for (let i = 0; i < 120; i += 1) {
+while (Date.now() - started < timeoutMs) {
   try {
     const response = await vm.fetch("http://panel.test:8080/v1/health");
     if (response.ok) {
@@ -75,9 +81,11 @@ for (let i = 0; i < 120; i += 1) {
   await sleep(500);
 }
 if (!healthy) {
+  console.error(`--- guest console tail ---\n${consoleTail}\n--- end guest console ---`);
   try { await vm.stop?.({ reason: "trace health timeout" }); } catch {}
-  throw new Error("trace boot did not become healthy");
+  throw new Error(`trace boot did not become healthy within ${timeoutMs}ms`);
 }
+console.log(`trace boot healthy after ${Date.now() - started}ms`);
 
 const login = await vm.fetch("http://panel.test:8080/v1/auth/login", {
   method: "POST",

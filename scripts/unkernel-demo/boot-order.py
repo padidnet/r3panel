@@ -46,15 +46,16 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
                 others.append(rel)
 
 others.sort(key=os.fsencode)
-ordered = dirs + [os.path.join(p) for p in boot_paths] + others
-# de-duplicate while keeping order
+ordered = ["."] + [entry for entry in dirs if entry != "."] + boot_paths + others
+# de-duplicate while keeping order, and match the "./path" member names used
+# by the guest rootfs tar and unkernel's mktree.py.
 final = []
 seen = set()
 for entry in ordered:
     if entry in seen:
         continue
     seen.add(entry)
-    final.append(entry)
+    final.append("." if entry == "." else "./" + entry)
 with open(out_list, "wb") as handle:
     for entry in final:
         handle.write(os.fsencode(entry) + b"\0")

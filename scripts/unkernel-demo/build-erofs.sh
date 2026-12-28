@@ -35,7 +35,13 @@ python3 "$SCRIPT_DIR/boot-order.py" "$ROOTFS_DIR" "$OUT_DIR/boot-files" "$OUT_DI
 N=$(cat "$OUT_DIR/boot-count.txt")
 sudo tar -cf "$OUT_DIR/rootfs-ordered.tar" --numeric-owner --xattrs --xattrs-include='*' --acls \
   --no-recursion --null -C "$ROOTFS_DIR" -T "$OUT_DIR/tar-list.nul"
-log "rootfs-ordered.tar: $(sudo stat -c %s "$OUT_DIR/rootfs-ordered.tar") bytes, $N boot files first"
+EXPECTED=$(sudo find "$ROOTFS_DIR" | wc -l)
+ACTUAL=$(python3 -c 'import sys; print(open(sys.argv[1], "rb").read().count(b"\0"))' "$OUT_DIR/tar-list.nul")
+if [ "$EXPECTED" != "$ACTUAL" ]; then
+  echo "tar entry count mismatch: rootfs=$EXPECTED list=$ACTUAL" >&2
+  exit 1
+fi
+log "rootfs-ordered.tar: $(sudo stat -c %s "$OUT_DIR/rootfs-ordered.tar") bytes, $N boot files first, $ACTUAL entries"
 
 IMG="$OUT_DIR/r3panel-demo.erofs"
 sudo rm -f "$IMG"
@@ -48,7 +54,7 @@ run_mkfs() {
     "$IMG" "$OUT_DIR/rootfs-ordered.tar" 2>"$OUT_DIR/mkfs.log"
 }
 log "building optimized erofs image"
-if ! run_mkfs 1; then
+if ! run_mkfs 512; then
   MZ=$(sed -n 's/.*the metazone needs \([0-9]*\) blocks.*/\1/p' "$OUT_DIR/mkfs.log" | tail -1)
   if [ -z "$MZ" ]; then
     cat "$OUT_DIR/mkfs.log" >&2
@@ -59,6 +65,7 @@ if ! run_mkfs 1; then
   run_mkfs "$MZ" || { cat "$OUT_DIR/mkfs.log" >&2; exit 1; }
 fi
 sudo chown "$(id -u):$(id -g)" "$IMG"
+sudo "$EROFS_BIN/fsck.erofs" "$IMG" >/dev/null || { echo "fsck.erofs failed" >&2; exit 1; }
 log "image before header: $(stat -c %s "$IMG") bytes"
 
 log "tracing boot of final image for prefetch extent"
