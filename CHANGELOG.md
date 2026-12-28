@@ -43,6 +43,9 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
 - Demo boot progress now eases smoothly from 52% toward 90% while systemd
   services start (instead of holding at 55% and jumping to 100%), followed by
   the login/opening stages.
+- The demo manifest now includes the unkernel kernel size, and the loader
+  shows `unkernel: 12.7 MiB` from it instead of relying on partial download
+  progress totals.
 - WebUI routing, API fetches, file/adminer/metrics/cron links, favicons, role
   suffix handling, account-switch links, add-account detection and the
   add-account link are base-path aware via new `lib/base.ts` helpers, so the
