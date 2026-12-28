@@ -826,8 +826,9 @@ each item is a concrete change, not a framework.
   systemd PID1 setup, Boot 2 offline r3panel install, `quota_backend=none`,
   `domain_verify_interval=0`, seeded package `starter` and accounts `siteadmin`
   + `demo`, HTTP 8080→8443 nginx bridge), exports the root tar, builds
-  `r3panel-demo.erofs` with `mkfs.erofs -zlz4hc -L kwroot`, and verifies the
-  image in the Node unkernel SDK.
+  `r3panel-demo.erofs` (now with the patched unkernel mkfs.erofs: zstd level
+  15, 128 KiB pclusters, fragments, metadata/boot-file layout and a traced
+  `KWDISTRO` prefetch header), and verifies the image in the Node unkernel SDK.
 - [x] Added browser demo frontend (`web/demo.html`, `web/demo-src/`,
   `vite.demo.config.ts`, `tsconfig.demo.json`) with loader stages, unkernel
   boot (inline single CPU, 2048 MiB with 1536/1024 fallbacks, offline net,
@@ -859,14 +860,29 @@ each item is a concrete change, not a framework.
   `/usr/lib/kw-image` id (`r3panel-demo-<run>-<attempt>`) so the attached data
   disk keeps root changes under `/data/distros/r3panel`; live deploy/smoke run
   `52260132247` passed with live image
-  `r3panel-demo-c6269edd2037a580.erofs` (198,041,600 bytes, sha256
-  `c6269edd2037a580e82bb2a5847a9050cb1adc07f88ae6bcb476f7b785863f0f`).
-  Live smoke verified: banner visible on loader and app, fixed, zero dismiss
-  controls; dashboard URL `/r3panel/root/siteadmin/dashboard`; account switch
-  hrefs `/r3panel/root/siteadmin/dashboard` and
+  Earlier image `r3panel-demo-c6269edd2037a580.erofs` (198,041,600 bytes) was
+  superseded by the optimized image `r3panel-demo-a0ebd33e7db1512f.erofs`
+  (120,242,176 bytes, sha256
+  `a0ebd33e7db1512f3fd4adf46489e25b27d5445fce4b91ceea5cbffa07c28eba`) from
+  run `52280668569`:
+  - Erofs image built with patched unkernel `mkfs.erofs` (zstd level 15,
+    128 KiB pclusters, fragments, `--sort=tar`, `--MZ-front`, boot files
+    first); boot trace reduced image reads from 217 MB to 29 MB and the
+    `KWDISTRO` header prefetches 31,457,280 bytes.
+  - Masked `modprobe@`, `ssh`, `systemd-logind`, `systemd-user-sessions`, `dbus`
+    and removed locale/i18n docs; MariaDB buffer pool tuned to 32M/doublewrite
+    off. Node verify health after 7.9s; systemd blame still shows
+    `r3panel-helper-boot` ~2.0s, nginx ~1.6s, php-fpm ~1.3s.
+  - Local browser smoke: app loaded 6.7s (was ~12.7s), image bytes requested
+    62,914,560 (was ~161 MB), panel healthy 5.7s, boot progress peak 76%.
+  - Live Pages smoke: app loaded 9.5s (was ~14.2s), panel healthy 5.9s;
+    banner/source link, base-path URLs, PHP toggle persistence and deep-link
+    reload all pass. `demo.json` points at the new image.
+  Earlier live smoke also verified: banner visible on loader and app, fixed,
+  zero dismiss controls; dashboard URL `/r3panel/root/siteadmin/dashboard`;
+  account switch hrefs `/r3panel/root/siteadmin/dashboard` and
   `/r3panel/user/siteadmin/account`; PHP toggle PATCH off, `vm.sync()` flushed
-  true, and after deep-link reload the PHP toggle was still off; local smoke
-  on the fresh image also passed persistence and base-path assertions.
+  true, and after deep-link reload the PHP toggle was still off.
 - [x] Workflow inputs `image_run_id` (reuse image artifact, ~2–3m deploy) and
   `deploy=false` (skip Pages publication) verified; static and live Playwright
   smoke artifacts uploaded.
@@ -875,6 +891,14 @@ each item is a concrete change, not a framework.
   `navigator.storage.persist()`), and in the Adminer theme demo smoke test
   (inline-edited SQLite row survived page reload; both Adminer demos seed
   SQLite into `/persist/demo.sqlite` in IndexedDB via the template).
+- [x] Adminer default demo and Adminer r3panel-theme demo now deploy
+  identically to r3panel via GitHub Actions Pages artifacts
+  (`actions/configure-pages`, `actions/upload-pages-artifact`,
+  `actions/deploy-pages`), with Pages `build_type` set to `workflow` and the
+  orphan `gh-pages` branches deleted from both repos. README docs updated; the
+  theme screenshots workflow no longer publishes to `gh-pages`. The shared
+  template repo still hosts the shared PHP-WASM runtime from its own Pages
+  deployment.
 - [x] Notes/limits: requires WebAssembly JSPI (Chrome/Edge 137+, Firefox 153+,
   Safari 27+ desktop); single CPU inline; state is per-browser and survives
   reloads (clear site data to reset; a second tab gets a temporary snapshot);

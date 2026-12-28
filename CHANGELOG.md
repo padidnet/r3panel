@@ -18,6 +18,14 @@ tags without `.rc.` suffixes and marked as GitHub pre-releases.
   runs Playwright smoke tests against both the static build and live GitHub
   Pages, deploys Pages, and supports reusing an existing image artifact via
   `image_run_id` or skipping deployment via `deploy`.
+- Fast demo image pipeline: builds with the patched unkernel `mkfs.erofs`
+  (zstd level 15, 128 KiB pclusters, fragments, metadata zone and traced boot
+  files at the front), traces the Node boot to map boot files and writes the
+  `KWDISTRO` prefetch header (30 MiB front of a 115 MiB image instead of the
+  old 189 MiB lazy image), tunes MariaDB for the single-CPU VM, removes locale
+  docs and masks login/dbus/sshd/modprobe boot costs. Local load dropped from
+  ~12.7s to ~6.7s (image bytes requested 161 MiB -> 63 MiB) and live Pages
+  load from ~14.2s to ~9.5s (health wait ~5.8s).
 - Demo source in `web/demo.html`, `web/demo-src/`, `vite.demo.config.ts` and
   `scripts/unkernel-demo/` (image build, Node SDK verify, Pages assembly,
   browser smoke), with a raw vsock HTTP/1.1 proxy and cookie jar for the
