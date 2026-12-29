@@ -1551,7 +1551,30 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
 }
 
 /// Drain the queue, converge every requested tenant, then purge expired ones.
+/// Requests that arrive while a pass is running are drained in follow-up
+/// passes so path-unit trigger coalescing cannot leave a request behind.
 fn reconcile(
+    config: &config::Config,
+    store: &mut store::Store,
+    runner: &mut Runner,
+) -> Result<(), String> {
+    for _ in 0..8 {
+        reconcile_once(config, store, runner)?;
+        let more = !queue::pending(&config.run_dir)
+            .map_err(|error| error.to_string())?
+            .is_empty()
+            || !queue::file_operation_requests(&config.run_dir)
+                .map_err(|error| error.to_string())?
+                .is_empty()
+            || queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())?;
+        if !more {
+            return Ok(());
+        }
+    }
+    Err("helper reconcile left pending requests after 8 passes".to_string())
+}
+
+fn reconcile_once(
     config: &config::Config,
     store: &mut store::Store,
     runner: &mut Runner,
@@ -5365,6 +5388,7 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::cognitive_complexity)]
 fn process_php_reload(config: &config::Config, runner: &mut Runner) -> Result<(), String> {
     if !queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())? {
         return Ok(());
@@ -5466,6 +5490,7 @@ fn tenant_command_output(
 /// private queue spool. Every operation is revalidated here and runs either
 /// through anchored no-follow file descriptors (chmod) or as the tenant uid
 /// (tar/unzip), never as root on tenant-controlled paths.
+#[allow(clippy::cognitive_complexity)]
 fn process_file_operations(config: &config::Config, store: &store::Store) -> Result<(), String> {
     let queue_path = queue::dir(&config.run_dir);
     if !queue_path.is_dir() {

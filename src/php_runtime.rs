@@ -184,13 +184,6 @@ pub fn eol_info(version: &str, now: i64) -> EolInfo {
     }
 }
 
-fn read_small(path: &str) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    file.by_ref().take(4096).read_to_end(&mut bytes).ok()?;
-    String::from_utf8(bytes).ok()
-}
-
 fn read_pid(path: &Path) -> Option<u32> {
     let text = fs::read_to_string(path).ok()?;
     let pid: u32 = text.trim().parse().ok()?;
@@ -286,13 +279,7 @@ fn scan_processes() -> BTreeMap<u32, ProcEntry> {
             .join(" ");
         let pool = cmdline
             .split_once("php-fpm: pool ")
-            .map(|(_, rest)| {
-                rest.trim()
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            })
+            .map(|(_, rest)| rest.split_whitespace().next().unwrap_or("").to_string())
             .filter(|value| !value.is_empty());
         entries.insert(
             pid,
@@ -366,6 +353,7 @@ fn effective_for(
 }
 
 /// Build a read-only PHP runtime snapshot.
+#[allow(clippy::cognitive_complexity)]
 pub fn runtime(store: &store::Store, config: &Config, now: i64) -> Result<RuntimeInfo, StoreError> {
     let processes = scan_processes();
     let users = store.users()?;

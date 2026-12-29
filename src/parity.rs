@@ -223,7 +223,7 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "restoreUserBackup" => RestoreUserBackup,
         "checkUpdate" => CheckUpdate,
         "requestUpdate" => RequestUpdate,
-        "requestFileOperation" => RequestFileOperation,
+        "requestFileOperation" => FileOperation,
         "phpReload" => PhpReload,
         _ => return None,
     };
@@ -266,7 +266,7 @@ enum Operation {
     RestoreUserBackup,
     CheckUpdate,
     RequestUpdate,
-    RequestFileOperation,
+    FileOperation,
     PhpReload,
 }
 
@@ -476,7 +476,7 @@ impl Operation {
             RestoreUserBackup => &["user_id", "backup_id", "archive_path", "confirm"],
             CheckUpdate => &[],
             RequestUpdate => &["target_version", "confirm"],
-            RequestFileOperation => &["user_id", "kind", "path", "mode"],
+            FileOperation => &["user_id", "kind", "path", "mode"],
             PhpReload => &[],
         }
     }
