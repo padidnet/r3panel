@@ -425,13 +425,11 @@ fn app_log_and_env_symlinks_are_rejected_without_following() {
     assert_eq!(fs::read(&target).unwrap(), b"untouched");
 
     fs::remove_file(fixture.config.app_log_dir.join("shop/bot.log")).unwrap();
+    let env_dir = names::run_dir(&fixture.config.run_dir, &user.username).join("env");
+    fs::remove_dir_all(&env_dir).unwrap();
     let env_target = fixture.root.join("env-target");
     fs::create_dir_all(&env_target).unwrap();
-    std::os::unix::fs::symlink(
-        &env_target,
-        names::run_dir(&fixture.config.run_dir, &user.username).join("env"),
-    )
-    .unwrap();
+    std::os::unix::fs::symlink(&env_target, &env_dir).unwrap();
     let error = converge(
         &fixture.config,
         &mut fixture.store,
