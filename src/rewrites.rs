@@ -97,8 +97,9 @@ pub fn parse(input: &str) -> RewritePolicy {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let directive = line.split_whitespace().next().unwrap_or("");
-        match directive.to_ascii_lowercase().as_str() {
+        let raw_directive = line.split_whitespace().next().unwrap_or("");
+        let directive = raw_directive.to_ascii_lowercase();
+        match directive.as_str() {
             "rewriteengine" => {
                 let value = line
                     .split_whitespace()
@@ -135,7 +136,7 @@ pub fn parse(input: &str) -> RewritePolicy {
                     conditions.clear();
                     continue;
                 }
-                let rest = line[directive.len()..].trim();
+                let rest = line[raw_directive.len()..].trim();
                 let lower = rest.to_ascii_lowercase();
                 let normalized = lower.split_whitespace().collect::<Vec<_>>().join(" ");
                 let supported = normalized == "%{request_filename} !-f"
@@ -152,12 +153,15 @@ pub fn parse(input: &str) -> RewritePolicy {
                 }
             }
             "rewriterule" => {
-                let rest = line[directive.len()..].trim();
+                let rest = line[raw_directive.len()..].trim();
                 let mut parts = rest.split_whitespace();
                 let pattern = parts.next().unwrap_or("");
                 let target = parts.next().unwrap_or("");
                 let flags = parts.next().unwrap_or("");
                 let bad_conditions = condition_bad;
+                let https_condition = conditions
+                    .iter()
+                    .any(|condition| condition.starts_with("%{https}"));
                 conditions.clear();
                 condition_bad = false;
                 if !engine_on {
@@ -180,12 +184,6 @@ pub fn parse(input: &str) -> RewritePolicy {
                     .and_then(|value| value.strip_suffix(']'))
                     .unwrap_or("");
                 let mut unsupported_flag = false;
-                let mut https_condition = false;
-                for condition in &conditions {
-                    if condition.starts_with("%{https}") {
-                        https_condition = true;
-                    }
-                }
                 for flag in flags.split(',').filter(|flag| !flag.trim().is_empty()) {
                     let key = flag
                         .trim()
@@ -282,8 +280,8 @@ pub fn parse(input: &str) -> RewritePolicy {
                     );
                 }
             }
-            other => {
-                let name: String = other
+            _ => {
+                let name: String = raw_directive
                     .chars()
                     .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
                     .take(32)
