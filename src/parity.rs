@@ -1333,7 +1333,7 @@ fn nginx_map_and_bandwidth_log_match_rust_generators() {
     let install = include_str!("../scripts/install.sh");
     let placeholder = between(
         install,
-        "write_file /etc/nginx/r3panel/generated/tenants.map 0644 root:root <<'__R3PANEL_EOF__'",
+        "write_generated_default /etc/nginx/r3panel/generated/tenants.map <<'__R3PANEL_EOF__'",
         "__R3PANEL_EOF__",
     );
     let placeholder_vars: BTreeSet<String> = placeholder
