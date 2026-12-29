@@ -237,6 +237,45 @@ pub fn file_operation_requests(run_dir: &Path) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
+/// Empty marker requesting a PHP-FPM config test and reload.
+pub const PHP_RELOAD_REQUEST: &str = "php-reload.req";
+/// Bounded result file written by the helper for a PHP-FPM reload request.
+pub const PHP_RELOAD_RESULT: &str = "php-reload.result";
+
+/// Request a helper-run PHP-FPM config test and reload.
+pub fn request_php_reload(run_dir: &Path) -> io::Result<()> {
+    write_marker(run_dir, PHP_RELOAD_REQUEST, "php-reload")
+}
+
+/// Whether a PHP-FPM reload marker is pending.
+pub fn php_reload_requested(run_dir: &Path) -> io::Result<bool> {
+    marker_requested(run_dir, PHP_RELOAD_REQUEST)
+}
+
+/// Remove the PHP-FPM reload marker.
+pub fn remove_php_reload_request(run_dir: &Path) -> io::Result<()> {
+    remove_marker(run_dir, PHP_RELOAD_REQUEST)
+}
+
+/// Read and remove the bounded PHP-FPM reload result, ignoring non-files.
+pub fn take_php_reload_result(run_dir: &Path) -> io::Result<Option<String>> {
+    let path = dir(run_dir).join(PHP_RELOAD_RESULT);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() || metadata.len() > 4096 {
+        let _ = fs::remove_file(&path);
+        return Ok(None);
+    }
+    let bytes = fs::read(&path)?;
+    let _ = fs::remove_file(&path);
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "php reload result"))
+}
+
 /// Parse a request file name, returning a validated tenant id.
 ///
 /// This is the only place the file-name grammar lives, and it is fuzzed.

@@ -323,6 +323,11 @@ fn php_pool_section(
         )
     };
     let max_children = pool_max_children(limits);
+    let run = names::run_dir(&config.run_dir, &account.username)
+        .display()
+        .to_string();
+    let slowlog = format!("{run}/php-fpm-{php}-slow.log");
+    let error_log = format!("{run}/php-fpm-{php}-error.log");
     let disable_functions = if config.php_shell_exec {
         "pcntl_exec,dl"
     } else {
@@ -340,10 +345,16 @@ fn php_pool_section(
          pm.max_children = {max_children}\n\
          pm.process_idle_timeout = 10s\n\
          pm.max_requests = 500\n\
+         request_slowlog_timeout = 5s\n\
+         slowlog = {slowlog}\n\
+         catch_workers_output = yes\n\
+         decorate_workers_output = no\n\
          chdir = {root}\n\
          php_admin_value[open_basedir] = {root}:/tmp:/usr/share/zoneinfo:{ADMINER_DIR}\n\
          php_admin_value[disable_functions] = {disable_functions}\n\
          php_admin_value[auto_prepend_file] =\n\
+         php_admin_value[error_log] = {error_log}\n\
+         php_admin_flag[log_errors] = on\n\
          env[PATH] = /usr/local/bin:/usr/bin:/bin\n\
          {extension}php_admin_value[upload_tmp_dir] = {root}/tmp\n\
          php_admin_value[session.save_path] = {root}/tmp\n\

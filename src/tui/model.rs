@@ -417,6 +417,8 @@ pub enum Effect {
     },
     /// Queue a helper-backed latest-version check.
     CheckUpdate,
+    /// Test and reload active PHP-FPM services.
+    PhpReload,
     /// Queue a signed control-plane update job.
     RequestUpdate {
         /// Target release version (`X.Y.Z`).

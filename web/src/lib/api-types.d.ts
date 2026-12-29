@@ -422,6 +422,40 @@ export interface paths {
         patch: operations["updatePackage"];
         trace?: never;
     };
+    "/v1/php/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test and reload active PHP-FPM services via the helper (root) */
+        post: operations["phpReload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/php/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** PHP-FPM versions, pool health, logs and EOL status (root) */
+        get: operations["phpRuntime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/php/versions": {
         parameters: {
             query?: never;
@@ -1550,6 +1584,55 @@ export interface components {
         PasswordChanged: {
             ok: boolean;
             sessions_revoked: number;
+        };
+        PhpReloadOutcome: {
+            message: string;
+            /** @enum {string} */
+            status: "pending" | "completed";
+        };
+        PhpRuntime: {
+            generated_at: number;
+            pools: components["schemas"]["PhpRuntimePool"][];
+            versions: components["schemas"]["PhpRuntimeVersion"][];
+        };
+        PhpRuntimePool: {
+            active_children: number;
+            config_exists: boolean;
+            config_path: string;
+            error_log_path: string;
+            error_log_tail: string[];
+            failed: boolean;
+            master_pid: number | null;
+            max_children: number;
+            memory_bytes: number;
+            /** @enum {string} */
+            mode: "shared" | "isolated";
+            php: string;
+            running: boolean;
+            slowlog_path: string;
+            slowlog_tail: string[];
+            unit: string;
+            user_id: number;
+            username: string;
+        };
+        PhpRuntimeVersion: {
+            active_children: number;
+            active_end: string;
+            binary: string;
+            binary_exists: boolean;
+            /** @enum {string} */
+            eol_status: "active" | "security" | "eol" | "unknown";
+            error_log_path: string;
+            failed_pools: number;
+            installed_extensions: string[];
+            master_pid: number | null;
+            memory_bytes: number;
+            missing_baseline: string[];
+            pool_count: number;
+            running: boolean;
+            security_end: string;
+            service: string;
+            version: string;
         };
         PhpVersion: {
             approved_extensions: string[];
@@ -2806,6 +2889,55 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    phpReload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhpReloadOutcome"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    phpRuntime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhpRuntime"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     phpVersions: {

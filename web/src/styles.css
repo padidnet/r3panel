@@ -3466,3 +3466,21 @@ code,
 .notification-unread {
   border-left: 3px solid var(--primary);
 }
+
+.php-log-tail {
+  display: grid;
+  gap: 6px;
+  min-width: 260px;
+  max-width: 560px;
+}
+.php-log-tail pre {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

@@ -59,6 +59,8 @@ Commands:
                                   queue chmod/compress/extract helper file operations
   php versions [--json]           list installed PHP versions and actual enabled extensions
   php inventory [--json]          host PHP binary/service/pool/module inventory
+  php status [--json]             PHP-FPM runtime, pool health, logs and EOL status
+  php reload [--json]             test and reload active PHP-FPM services via helper
   status                          print panel status and resource counts
   audit [limit]                   list recent audit records (default 100, max 1000)
   metrics                         print login throttle metrics (Prometheus text)
@@ -1603,6 +1605,71 @@ fn php_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>
                 }
             }
         }
+        Some("status") => {
+            if args.len() > 1 {
+                return Err("usage: php status [--json]".into());
+            }
+            let database = config.state_dir.join("state.db");
+            let mut store = store::Store::open(&database)?;
+            store.migrate()?;
+            let runtime = r3panel::php_runtime::runtime(&store, &config, now()?)?;
+            if json {
+                print_json(r3panel::php_runtime::runtime_json(&runtime));
+            } else {
+                println!("{}", r3panel::php_runtime::runtime_summary(&runtime));
+                for version in &runtime.versions {
+                    println!(
+                        "php {} service={} running={} eol={} active_until={} security_until={} failed_pools={} active_children={}",
+                        version.version,
+                        version.service,
+                        version.running,
+                        version.eol_status,
+                        version.active_end,
+                        version.security_end,
+                        version.failed_pools,
+                        version.active_children
+                    );
+                }
+                for pool in &runtime.pools {
+                    println!(
+                        "pool user={} php={} mode={} running={} failed={} max_children={} active_children={} memory_bytes={} slowlog={} error_log={}",
+                        pool.username,
+                        pool.php,
+                        pool.mode,
+                        pool.running,
+                        pool.failed,
+                        pool.max_children,
+                        pool.active_children,
+                        pool.memory_bytes,
+                        pool.slowlog_path,
+                        pool.error_log_path
+                    );
+                }
+            }
+        }
+        Some("reload") => {
+            if args.len() > 1 {
+                return Err("usage: php reload [--json]".into());
+            }
+            let database = config.state_dir.join("state.db");
+            let mut store = store::Store::open(&database)?;
+            store.migrate()?;
+            let outcome = control::request_php_reload(
+                &mut store,
+                &config,
+                None,
+                30_000,
+                now()?,
+            )?;
+            if json {
+                print_json(json!({
+                    "status": outcome.status,
+                    "message": outcome.message,
+                }));
+            } else {
+                println!("{} ({})", outcome.message, outcome.status);
+            }
+        }
         Some("inventory") => {
             if args.len() > 1 {
                 return Err("usage: php inventory [--json]".into());
@@ -1703,7 +1770,12 @@ fn php_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>
                 }
             }
         }
-        _ => return Err("usage: php versions [--json] | php inventory [--json]".into()),
+        _ => {
+            return Err(
+                "usage: php versions [--json] | php inventory [--json] | php status [--json] | php reload [--json]"
+                    .into(),
+            )
+        }
     }
     Ok(())
 }

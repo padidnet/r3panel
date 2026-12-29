@@ -282,6 +282,19 @@ test "${#DB_PASSWORD}" = 64
 wait_for "password database user created" sh -c '
   MYSQL_PWD="$DB_PASSWORD" "$MYSQL_BIN" --protocol=socket -u"$DB_PASSWORD_USER" \
     -e "USE shop_shopdb" >/dev/null 2>&1'
+log "PHP-FPM runtime inventory, logs and reload operation"
+r3panel --config "$CONFIG" php status --json >/tmp/php-status.json
+jq -e --arg user "$SHOP_USER" '
+  (.versions | length >= 1) and
+  any(.versions[]; .version == "8.2" and .binary_exists == true and (.eol_status | IN("active","security","eol","unknown"))) and
+  any(.pools[]; .username == $user and .php == "8.2" and .config_exists == true and .max_children >= 1)
+' /tmp/php-status.json >/dev/null
+test -f "/run/r3panel/$SHOP_USER/php-fpm-8.2-slow.log"
+test -f "/run/r3panel/$SHOP_USER/php-fpm-8.2-error.log"
+test "$(stat -c %a "/run/r3panel/$SHOP_USER/php-fpm-8.2-error.log")" = "640"
+r3panel --config "$CONFIG" php reload --json >/tmp/php-reload.json
+cat /tmp/php-reload.json
+jq -e '.status == "completed" and (.message | contains("reloaded"))' /tmp/php-reload.json >/dev/null
 wait_for "root cron dispatcher include installed" sh -c '
   grep -q -- "--unit=r3panel-cron-$SHOP_ID-$JOB_ID" /etc/cron.d/r3panel &&
   grep -q "/run/r3panel/$SHOP_USER/cron/$JOB_ID" /etc/cron.d/r3panel'

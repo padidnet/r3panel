@@ -70,6 +70,16 @@ fn execute(
 ) -> Result<String, String> {
     match effect {
         Effect::Refresh | Effect::SetAuditLimit { .. } => unreachable!(),
+        Effect::PhpReload => {
+            let outcome = ctrl(control::request_php_reload(
+                store,
+                config,
+                None,
+                30_000,
+                now(),
+            ))?;
+            Ok(format!("{} ({})", outcome.message, outcome.status))
+        }
         Effect::CheckUpdate => {
             let check = ctrl(control::request_update_check(store, config, None, now()))?;
             Ok(format!(

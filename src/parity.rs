@@ -224,6 +224,7 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "checkUpdate" => CheckUpdate,
         "requestUpdate" => RequestUpdate,
         "requestFileOperation" => RequestFileOperation,
+        "phpReload" => PhpReload,
         _ => return None,
     };
     Some(operation.params())
@@ -266,6 +267,7 @@ enum Operation {
     CheckUpdate,
     RequestUpdate,
     RequestFileOperation,
+    PhpReload,
 }
 
 impl Operation {
@@ -475,6 +477,7 @@ impl Operation {
             CheckUpdate => &[],
             RequestUpdate => &["target_version", "confirm"],
             RequestFileOperation => &["user_id", "kind", "path", "mode"],
+            PhpReload => &[],
         }
     }
 }
@@ -1056,6 +1059,7 @@ fn read_surface(operation_id: &str) -> Option<(&'static str, &'static str)> {
         "listUserDomains" => ("domain list", "Domains screen"),
         "getUserDomain" => ("domain list", "Domains detail"),
         "phpVersions" => ("php versions", "Dashboard PHP baseline"),
+        "phpRuntime" => ("php status", "Packages PHP runtime/pools"),
         "listUserApps" => ("app list", "Users detail apps"),
         "getUserApp" => ("app list", "Users detail apps"),
         "getUserAppLogs" => ("app logs", "Users detail app logs"),
@@ -1109,7 +1113,7 @@ fn read_operations_and_exclusions_are_intentional_and_mapped() {
         assert_eq!(operation.method, "get", "{id} read mapping expects GET");
         mapped_reads += 1;
     }
-    assert_eq!(mapped_reads, 31);
+    assert_eq!(mapped_reads, 32);
     // TUI actions used by the read map must exist.
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::SetAuditLimit));
     assert!(ALL_ACTION_KINDS.contains(&ActionKind::RevealDatabasePassword));
@@ -1177,6 +1181,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         include_str!("api/totp_handlers.rs"),
         include_str!("api/notification_handlers.rs"),
         include_str!("api/update_handlers.rs"),
+        include_str!("api/files.rs"),
     ] {
         actual.extend(extract_only_sets(source));
     }
@@ -1197,7 +1202,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 32);
+    assert_eq!(expected.len(), 33);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {

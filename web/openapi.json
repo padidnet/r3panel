@@ -1808,6 +1808,220 @@
         ],
         "type": "object"
       },
+      "PhpReloadOutcome": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "completed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "message"
+        ],
+        "type": "object"
+      },
+      "PhpRuntime": {
+        "properties": {
+          "generated_at": {
+            "type": "integer"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/components/schemas/PhpRuntimePool"
+            },
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/PhpRuntimeVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "versions",
+          "pools"
+        ],
+        "type": "object"
+      },
+      "PhpRuntimePool": {
+        "properties": {
+          "active_children": {
+            "type": "integer"
+          },
+          "config_exists": {
+            "type": "boolean"
+          },
+          "config_path": {
+            "type": "string"
+          },
+          "error_log_path": {
+            "type": "string"
+          },
+          "error_log_tail": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "master_pid": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "max_children": {
+            "type": "integer"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "shared",
+              "isolated"
+            ],
+            "type": "string"
+          },
+          "php": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "slowlog_path": {
+            "type": "string"
+          },
+          "slowlog_tail": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "php",
+          "mode",
+          "max_children",
+          "config_path",
+          "config_exists",
+          "unit",
+          "master_pid",
+          "running",
+          "active_children",
+          "memory_bytes",
+          "failed",
+          "slowlog_path",
+          "error_log_path",
+          "slowlog_tail",
+          "error_log_tail"
+        ],
+        "type": "object"
+      },
+      "PhpRuntimeVersion": {
+        "properties": {
+          "active_children": {
+            "type": "integer"
+          },
+          "active_end": {
+            "type": "string"
+          },
+          "binary": {
+            "type": "string"
+          },
+          "binary_exists": {
+            "type": "boolean"
+          },
+          "eol_status": {
+            "enum": [
+              "active",
+              "security",
+              "eol",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "error_log_path": {
+            "type": "string"
+          },
+          "failed_pools": {
+            "type": "integer"
+          },
+          "installed_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "master_pid": {
+            "nullable": true,
+            "type": "integer"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "missing_baseline": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pool_count": {
+            "type": "integer"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "security_end": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "binary",
+          "binary_exists",
+          "service",
+          "master_pid",
+          "running",
+          "installed_extensions",
+          "missing_baseline",
+          "eol_status",
+          "active_end",
+          "security_end",
+          "pool_count",
+          "failed_pools",
+          "active_children",
+          "memory_bytes",
+          "error_log_path"
+        ],
+        "type": "object"
+      },
       "PhpVersion": {
         "properties": {
           "approved_extensions": {
@@ -4713,6 +4927,86 @@
           }
         ],
         "summary": "Update a hosting package (root)"
+      }
+    },
+    "/v1/php/reload": {
+      "post": {
+        "operationId": "phpReload",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhpReloadOutcome"
+                }
+              }
+            },
+            "description": "Queued"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Test and reload active PHP-FPM services via the helper (root)"
+      }
+    },
+    "/v1/php/runtime": {
+      "get": {
+        "operationId": "phpRuntime",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhpRuntime"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "PHP-FPM versions, pool health, logs and EOL status (root)"
       }
     },
     "/v1/php/versions": {

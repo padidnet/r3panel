@@ -1560,6 +1560,7 @@ fn reconcile(
     let _ = store.prune_audit(retain_after);
     let _ = store.prune_notifications_read(retain_after);
     process_file_operations(config, store)?;
+    process_php_reload(config, runner)?;
     let mut verified = verified::Verified::open(&config.verified_db)?;
     let mut routing_changed = process_renames(config, store, runner)?;
     sync_slices(config, store, runner)?;
@@ -2130,6 +2131,11 @@ fn ensure_run_dir(
         None
     };
     dir.ensure_child("cron-submit", 0o700, submit_owner)?;
+    let log_owner = web_gid.map(|gid| (user.id as u32, gid));
+    for version in &config.php_versions {
+        dir.ensure_file(&format!("php-fpm-{version}-slow.log"), 0o640, log_owner)?;
+        dir.ensure_file(&format!("php-fpm-{version}-error.log"), 0o640, log_owner)?;
+    }
     Ok(())
 }
 
@@ -5356,6 +5362,51 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
     fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn process_php_reload(config: &config::Config, runner: &mut Runner) -> Result<(), String> {
+    if !queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    queue::remove_php_reload_request(&config.run_dir).map_err(|error| error.to_string())?;
+    let outcome = (|| -> Result<String, String> {
+        for version in &config.php_versions {
+            let binary = config.php_fpm_bin.replace("{version}", version);
+            if !runner.is_mock() && !Path::new(&binary).is_file() {
+                return Err(format!("PHP {version} FPM binary {binary} is missing"));
+            }
+            runner.exec(&binary, &["-t".into()])?;
+        }
+        let mut reloaded = 0usize;
+        for version in &config.php_versions {
+            let service = config.php_fpm_service.replace("{version}", version);
+            let active = runner
+                .output("systemctl", &["is-active".into(), service.clone()])?
+                .is_some_and(|output| output.trim() == "active");
+            if active || runner.is_mock() {
+                runner.exec("systemctl", &["reload".into(), service])?;
+                reloaded += 1;
+            }
+        }
+        Ok(format!(
+            "tested {} PHP version(s); reloaded {} active FPM service(s)",
+            config.php_versions.len(),
+            reloaded
+        ))
+    })();
+    let message = match outcome {
+        Ok(message) => format!("ok: {message}"),
+        Err(error) => format!("error: {}", tls::short_error(&error, 300)),
+    };
+    let queue_path = queue::dir(&config.run_dir);
+    let queue_dir = Dir::open(&queue_path)?;
+    let root_owner = if cfg!(test) { None } else { Some((0, 0)) };
+    let result = queue::PHP_RELOAD_RESULT;
+    let temporary = ".php-reload.result.tmp";
+    let _ = queue_dir.remove_file(result);
+    let _ = queue_dir.write(temporary, message.as_bytes(), 0o644, root_owner);
+    queue_dir.rename(temporary, result)?;
     Ok(())
 }
 

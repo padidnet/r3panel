@@ -630,6 +630,28 @@ fn cron_wrapper_spool_replaces_jobs_and_publishes_current() {
 }
 
 #[test]
+fn php_reload_marker_tests_and_reloads_configured_services() {
+    let mut fixture = fixture("php-reload");
+    let mut runner = Runner::mock();
+    queue::request_php_reload(&fixture.config.run_dir).unwrap();
+    process_php_reload(&fixture.config, &mut runner).unwrap();
+    let result = queue::take_php_reload_result(&fixture.config.run_dir)
+        .unwrap()
+        .expect("reload result");
+    assert!(result.starts_with("ok:"), "{result}");
+    assert!(result.contains("reloaded"));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("php-fpm8.2") && line.ends_with("-t")));
+    assert!(runner
+        .log
+        .iter()
+        .any(|line| line.contains("systemctl reload php8.2-fpm")));
+    assert!(!queue::php_reload_requested(&fixture.config.run_dir).unwrap());
+}
+
+#[test]
 fn provision_syncs_keys_databases_and_crontab() {
     let mut fixture = fixture("provision-extras");
     let user = add(&mut fixture, hosting::State::Starting);

@@ -740,5 +740,13 @@
       "path",
       "mode"
     ]
+  },
+  {
+    "key": "phpReload",
+    "operationId": "phpReload",
+    "method": "POST",
+    "path": "/v1/php/reload",
+    "path_params": [],
+    "body_params": []
   }
 ]

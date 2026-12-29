@@ -28,6 +28,7 @@ mod metrics;
 mod notification_handlers;
 mod openapi;
 mod package_handlers;
+mod php_handlers;
 mod routes;
 mod system_handlers;
 mod token_handlers;
@@ -298,6 +299,8 @@ impl App {
                 self.delete_user_domain(request, params[0], params[1])
             }
             routes::Handler::PhpVersions => self.php_versions(),
+            routes::Handler::PhpRuntime => self.php_runtime(request),
+            routes::Handler::PhpReload => self.php_reload(request),
             routes::Handler::ListUserApps => self.list_user_apps(request, params[0]),
             routes::Handler::CreateApp => self.create_user_app(request, params[0]),
             routes::Handler::GetUserApp => self.get_user_app(request, params[0], params[1]),
@@ -936,11 +939,10 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
             }
         }
         Metrics | Status | Audit | AuditLimit | Jobs | UpdateStatus | ListPackages | GetPackage
-        | ListUsers | GetUserRename => RouteAccess::Scope(AdminRead),
+        | ListUsers | GetUserRename | PhpRuntime => RouteAccess::Scope(AdminRead),
         CreateUser | UpdateUser | RequestUserRename | AddPackage | UpdatePackage
-        | RemovePackage | SetUserPackage | UpdateUserLimits | CheckUpdate | RequestUpdate => {
-            RouteAccess::Scope(AdminWrite)
-        }
+        | RemovePackage | SetUserPackage | UpdateUserLimits | CheckUpdate | RequestUpdate
+        | PhpReload => RouteAccess::Scope(AdminWrite),
     }
 }
 
@@ -1158,6 +1160,7 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Totp(message) => ApiError::bad(message),
         control::ControlError::Feature(message) => ApiError::new(403, "forbidden", message),
         control::ControlError::File(message) => ApiError::bad(message),
+        control::ControlError::PhpRuntime(message) => ApiError::bad(message),
         control::ControlError::AppInUse(_) => ApiError::new(
             409,
             "conflict",

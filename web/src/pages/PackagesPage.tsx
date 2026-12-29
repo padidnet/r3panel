@@ -8,7 +8,7 @@ import { PackageIcon, PlusIcon } from "../components/ui/Icons";
 import { PackageEditorModal } from "../components/packages/PackageEditorModal";
 import { api, apiErrorMessage } from "../lib/api";
 import { isRoot } from "../lib/session";
-import type { Package, PhpVersion } from "../lib/types";
+import type { Package, PhpReloadOutcome, PhpRuntime, PhpVersion } from "../lib/types";
 
 type FeatureKey =
   | "php_enabled"
@@ -80,6 +80,10 @@ function limitText(value: number, unit: string): string {
 export function PackagesPage() {
   const [packages, packagesActions] = createResource(() => api.get<Package[]>("/v1/packages"));
   const [phpVersions] = createResource(() => api.get<PhpVersion[]>("/v1/php/versions"));
+  const [phpRuntime, phpRuntimeActions] = createResource(() =>
+    isRoot() ? api.get<PhpRuntime>("/v1/php/runtime") : Promise.resolve(null),
+  );
+  const [reloadingPhp, setReloadingPhp] = createSignal(false);
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editing, setEditing] = createSignal<Package | null>(null);
   const [removing, setRemoving] = createSignal<Package | null>(null);
@@ -144,6 +148,37 @@ export function PackagesPage() {
     }
   }
 
+  async function reloadPhpFpm(): Promise<void> {
+    if (reloadingPhp()) return;
+    setReloadingPhp(true);
+    try {
+      const result = await api.post<PhpReloadOutcome>("/v1/php/reload");
+      toast.success(result.message);
+      await phpRuntimeActions.refetch();
+      if (result.status === "pending") {
+        window.setTimeout(() => void phpRuntimeActions.refetch(), 1500);
+      }
+    } catch (failure) {
+      toast.error(apiErrorMessage(failure));
+    } finally {
+      setReloadingPhp(false);
+    }
+  }
+
+  function eolTone(status: string): "good" | "warn" | "danger" | "neutral" {
+    if (status === "active") return "good";
+    if (status === "security") return "warn";
+    if (status === "eol") return "danger";
+    return "neutral";
+  }
+
+  function formatBytes(value: number): string {
+    if (value <= 0) return "0 B";
+    const sizes = ["B", "KiB", "MiB", "GiB"];
+    const index = Math.min(sizes.length - 1, Math.floor(Math.log(value) / Math.log(1024)));
+    return `${(value / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${sizes[index]}`;
+  }
+
   async function removePackage(): Promise<void> {
     const target = removing();
     if (!target) return;
@@ -171,9 +206,19 @@ export function PackagesPage() {
         title="Hosting packages"
         subtitle="Feature switches, quotas and resource ceilings assigned to hosting accounts. Toggle a service directly on a card or open the full policy editor."
         actions={
-          <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={openCreate}>
-            Create package
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={reloadingPhp()}
+              onClick={() => void reloadPhpFpm()}
+            >
+              {reloadingPhp() ? "Testing PHP-FPM…" : "Test & reload PHP-FPM"}
+            </Button>
+            <Button type="button" variant="primary" icon={<PlusIcon class="btn-icon" />} onClick={openCreate}>
+              Create package
+            </Button>
+          </>
         }
       />
 
@@ -213,6 +258,135 @@ export function PackagesPage() {
           </div>
         </div>
       </Show>
+
+      <Card>
+        <div class="card-header">
+          <div>
+            <h3>PHP-FPM runtime</h3>
+            <p class="card-subtitle">
+              Live host versions, EOL status, per-user pool limits, active children and bounded slow/error log tails.
+            </p>
+          </div>
+        </div>
+        <div class="card-body stack">
+          <Show when={phpRuntime.error}>
+            <ErrorBanner message={apiErrorMessage(phpRuntime.error)} />
+          </Show>
+          <Show when={phpRuntime()} fallback={<div class="loading">Loading PHP runtime…</div>}>
+            {(runtime) => (
+              <>
+                <div class="table-container">
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Version</th>
+                          <th scope="col">Service</th>
+                          <th scope="col">EOL</th>
+                          <th scope="col">Pools</th>
+                          <th scope="col">Active children</th>
+                          <th scope="col">Memory</th>
+                          <th scope="col">Extensions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <For each={runtime().versions}>
+                          {(version) => (
+                            <tr>
+                              <td data-label="Version">
+                                <strong>PHP {version.version}</strong>
+                                <small>{version.binary_exists ? version.binary : "CLI binary missing"}</small>
+                              </td>
+                              <td data-label="Service">
+                                <Badge tone={version.running ? "good" : "danger"}>
+                                  {version.running ? `running` : "down"}
+                                </Badge>
+                                <small>{version.service}</small>
+                              </td>
+                              <td data-label="EOL">
+                                <Badge tone={eolTone(version.eol_status)}>{version.eol_status}</Badge>
+                                <small>security until {version.security_end || "unknown"}</small>
+                              </td>
+                              <td data-label="Pools">
+                                {version.pool_count}
+                                <Show when={version.failed_pools > 0}>
+                                  <Badge tone="danger">{version.failed_pools} failed</Badge>
+                                </Show>
+                              </td>
+                              <td data-label="Active children">{version.active_children}</td>
+                              <td data-label="Memory">{formatBytes(version.memory_bytes)}</td>
+                              <td data-label="Extensions">
+                                {version.installed_extensions.join(", ") || "none"}
+                                <Show when={version.missing_baseline.length > 0}>
+                                  <small>missing: {version.missing_baseline.join(", ")}</small>
+                                </Show>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <Show
+                  when={runtime().pools.length > 0}
+                  fallback={<EmptyState title="No PHP pools yet">Provisioned PHP users will appear here with their pool limits and live child counts.</EmptyState>}
+                >
+                  <div class="table-container">
+                    <div class="table-wrap">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">User / pool</th>
+                            <th scope="col">Mode</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Max children</th>
+                            <th scope="col">Active</th>
+                            <th scope="col">Memory</th>
+                            <th scope="col">Logs</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={runtime().pools}>
+                            {(pool) => (
+                              <tr>
+                                <td data-label="User / pool">
+                                  <strong>{pool.username}</strong>
+                                  <small>PHP {pool.php} · {pool.config_exists ? "config present" : "config missing"}</small>
+                                </td>
+                                <td data-label="Mode">{pool.mode}</td>
+                                <td data-label="Status">
+                                  <Badge tone={pool.failed ? "danger" : pool.running ? "good" : "neutral"}>
+                                    {pool.failed ? "failed" : pool.running ? "running" : "stopped"}
+                                  </Badge>
+                                </td>
+                                <td data-label="Max children">{pool.max_children}</td>
+                                <td data-label="Active">{pool.active_children}</td>
+                                <td data-label="Memory">{formatBytes(pool.memory_bytes)}</td>
+                                <td data-label="Logs">
+                                  <details>
+                                    <summary>slow / error tails</summary>
+                                    <div class="php-log-tail">
+                                      <small>{pool.slowlog_path}</small>
+                                      <pre class="mono">{pool.slowlog_tail.join("\n") || "No slowlog entries."}</pre>
+                                      <small>{pool.error_log_path}</small>
+                                      <pre class="mono">{pool.error_log_tail.join("\n") || "No error log entries."}</pre>
+                                    </div>
+                                  </details>
+                                </td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      </Card>
 
       <Show when={packages.error}>
         <ErrorBanner message={apiErrorMessage(packages.error)} />

@@ -41,6 +41,7 @@ pub mod names;
 pub mod os_password;
 pub mod packages;
 pub mod php;
+pub mod php_runtime;
 pub mod plan;
 pub mod present;
 pub mod queue;

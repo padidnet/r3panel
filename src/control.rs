@@ -124,6 +124,8 @@ pub enum ControlError {
     Feature(String),
     /// A tenant file operation was rejected or failed.
     File(String),
+    /// A PHP-FPM test/reload operation failed.
+    PhpRuntime(String),
 }
 
 impl fmt::Display for ControlError {
@@ -169,6 +171,7 @@ impl fmt::Display for ControlError {
             Self::Totp(message) => write!(f, "{message}"),
             Self::Feature(message) => write!(f, "{message}"),
             Self::File(message) => write!(f, "{message}"),
+            Self::PhpRuntime(message) => write!(f, "{message}"),
         }
     }
 }
@@ -2981,6 +2984,61 @@ pub fn request_file_operation(
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Ok(outcome)
+}
+
+/// Result of a queued PHP-FPM test/reload request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpReloadOutcome {
+    /// `completed` or `pending`.
+    pub status: String,
+    /// Helper result or queued message.
+    pub message: String,
+}
+
+/// Queue a root-helper PHP-FPM config test and reload of active services.
+pub fn request_php_reload(
+    store: &mut store::Store,
+    config: &config::Config,
+    actor: Option<i64>,
+    wait_millis: u64,
+    now: i64,
+) -> Result<PhpReloadOutcome, ControlError> {
+    let _ = queue::take_php_reload_result(&config.run_dir);
+    if queue::php_reload_requested(&config.run_dir)? {
+        return Err(ControlError::UpdateConflict(
+            "a PHP-FPM reload request is already pending".to_string(),
+        ));
+    }
+    queue::request_php_reload(&config.run_dir)?;
+    audit_global(
+        store,
+        actor,
+        "php.reload.request",
+        "PHP-FPM test and reload requested",
+        now,
+    )?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_millis);
+    while wait_millis > 0 && std::time::Instant::now() < deadline {
+        if let Some(raw) = queue::take_php_reload_result(&config.run_dir)? {
+            if let Some(message) = raw.strip_prefix("ok:") {
+                return Ok(PhpReloadOutcome {
+                    status: "completed".to_string(),
+                    message: message.trim().to_string(),
+                });
+            }
+            let message = raw
+                .strip_prefix("error:")
+                .unwrap_or(&raw)
+                .trim()
+                .to_string();
+            return Err(ControlError::PhpRuntime(message));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(PhpReloadOutcome {
+        status: "pending".to_string(),
+        message: "PHP-FPM test/reload queued".to_string(),
+    })
 }
 
 /// A newly created API token: metadata plus the one-time plaintext secret.

@@ -94,6 +94,8 @@ pub enum ActionKind {
     DeleteApp,
     /// Queue a chmod, compress or extract operation for a user's files.
     FileOperation,
+    /// Test and reload active PHP-FPM services via the helper.
+    PhpReload,
     /// Start, stop or restart an app.
     AppAction,
     /// Add a sub-path route to a domain.
@@ -651,6 +653,12 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: &["kind", "path", "mode"],
             form_fields: &["kind", "path", "mode"],
         },
+        PhpReload => ActionSpec {
+            operation_id: "phpReload",
+            path_params: P_NONE,
+            body_params: P_NONE,
+            form_fields: P_NONE,
+        },
         AddDomainRoute => ActionSpec {
             operation_id: "addDomainRoute",
             path_params: P_USER_HOST,
@@ -693,7 +701,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 46] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 47] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -740,6 +748,7 @@ pub const ALL_ACTION_KINDS: [ActionKind; 46] = [
     ActionKind::CheckUpdate,
     ActionKind::RequestUpdate,
     ActionKind::FileOperation,
+    ActionKind::PhpReload,
 ];
 
 impl ActionKind {
@@ -793,6 +802,7 @@ impl ActionKind {
             CheckUpdate => "Check for latest version",
             RequestUpdate => "Queue update job",
             FileOperation => "File operation",
+            PhpReload => "Test and reload PHP-FPM",
         }
     }
 
@@ -817,6 +827,7 @@ impl ActionKind {
                 | AppAction
                 | DeleteDomainRoute
                 | RequestUpdate
+                | PhpReload
         )
     }
 }
@@ -969,6 +980,11 @@ pub fn palette_for(
                 ActionContext::default(),
             );
             add(RequestUpdate, "Queue update job", ActionContext::default());
+            add(
+                PhpReload,
+                "Test and reload PHP-FPM",
+                ActionContext::default(),
+            );
         }
         Screen::Jobs => {}
     }
@@ -2415,6 +2431,7 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 .ok_or_else(|| "`limit` must be between 1 and 1000".to_string())?;
             Ok(Effect::SetAuditLimit { limit })
         }
+        PhpReload => Ok(Effect::PhpReload),
         CheckUpdate => Ok(Effect::CheckUpdate),
         RequestUpdate => {
             let target_version = required(v("target_version"), "target_version")?;
