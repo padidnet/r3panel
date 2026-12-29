@@ -24,6 +24,11 @@ EXPLICIT_DOMAINS=
 MAX_DOMAINS=100
 MAX_DATABASES=100
 MAX_CRON_JOBS=100
+PACKAGE_NAME=
+QUOTA_MB=
+QUOTA_INODES=
+BANDWIDTH_MB=
+REPORT_FILE=
 
 usage() {
     cat <<'USAGE'
@@ -38,7 +43,13 @@ usage: scripts/import-cpanel.sh --archive FILE --username USER [options]
   --max-domains N       domain limit for a newly created target user (default 100)
   --max-databases N     database limit for a newly created target user (default 100)
   --max-cron-jobs N     cron job limit for a newly created target user (default 100)
-  --domain HOST         additional hostname to bind (repeatable)
+  --package NAME        hosting package for a newly created target user
+  --quota-mb N          disk quota override for a newly created target user
+  --quota-inodes N      inode quota override for a newly created target user
+  --bandwidth-mb N      monthly bandwidth override for a newly created target user
+  --domain HOST[:PATH]  additional hostname to bind with optional web path
+                        (for example addon.example.com:addon.example.com)
+  --report FILE         write machine-readable import summary to FILE
   --config PATH         r3panel config (default /etc/r3panel/r3panel.conf)
   --help, -h            show this help
 
@@ -63,6 +74,11 @@ while [ "$#" -gt 0 ]; do
         --max-domains) [ "$#" -ge 2 ] || fail "--max-domains needs a number"; MAX_DOMAINS=$2; shift 2 ;;
         --max-databases) [ "$#" -ge 2 ] || fail "--max-databases needs a number"; MAX_DATABASES=$2; shift 2 ;;
         --max-cron-jobs) [ "$#" -ge 2 ] || fail "--max-cron-jobs needs a number"; MAX_CRON_JOBS=$2; shift 2 ;;
+        --package) [ "$#" -ge 2 ] || fail "--package needs a name"; PACKAGE_NAME=$2; shift 2 ;;
+        --quota-mb) [ "$#" -ge 2 ] || fail "--quota-mb needs a number"; QUOTA_MB=$2; shift 2 ;;
+        --quota-inodes) [ "$#" -ge 2 ] || fail "--quota-inodes needs a number"; QUOTA_INODES=$2; shift 2 ;;
+        --bandwidth-mb) [ "$#" -ge 2 ] || fail "--bandwidth-mb needs a number"; BANDWIDTH_MB=$2; shift 2 ;;
+        --report) [ "$#" -ge 2 ] || fail "--report needs a path"; REPORT_FILE=$2; shift 2 ;;
         --domain) [ "$#" -ge 2 ] || fail "--domain needs a host"; EXPLICIT_DOMAINS="${EXPLICIT_DOMAINS}
 $2"; shift 2 ;;
         --config) [ "$#" -ge 2 ] || fail "--config needs a path"; CONFIG=$2; shift 2 ;;
@@ -139,19 +155,22 @@ tar -xzf "$ARCHIVE" --no-same-owner --no-same-permissions --no-overwrite-dir -C 
 ROOT_ENTRY=$(awk -F/ 'NF { print $1; exit }' "$LIST")
 [ -n "$ROOT_ENTRY" ] || fail "archive has no top-level directory"
 case "$ROOT_ENTRY" in
-    cpmove-*) [ -n "$SOURCE" ] || SOURCE=${ROOT_ENTRY#cpmove-} ;;
-    *) [ -n "$SOURCE" ] || fail "archive root must be named cpmove-<user> (or pass --source-user)" ;;
+    cpmove-*)
+        if [ -n "$SOURCE" ]; then
+            [ "$ROOT_ENTRY" = "cpmove-$SOURCE" ] \
+                || fail "archive top-level directory $ROOT_ENTRY does not match source user $SOURCE"
+        else
+            SOURCE=${ROOT_ENTRY#cpmove-}
+        fi
+        ;;
+    *)
+        [ -n "$SOURCE" ] || fail "non-cpmove archive root requires --source-user: $ROOT_ENTRY"
+        ;;
 esac
 printf '%s\n' "$SOURCE" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' \
     || fail "invalid cPanel source username: $SOURCE"
-if [ -n "$ROOT_ENTRY" ]; then
-    case "$ROOT_ENTRY" in
-        "cpmove-$SOURCE") ;;
-        *) fail "archive top-level directory $ROOT_ENTRY does not match source user $SOURCE" ;;
-    esac
-fi
-SRC_ROOT="$STAGE/cpmove-$SOURCE"
-[ -d "$SRC_ROOT" ] || fail "expected cpmove-$SOURCE directory in archive"
+SRC_ROOT="$STAGE/$ROOT_ENTRY"
+[ -d "$SRC_ROOT" ] || fail "expected archive root directory $ROOT_ENTRY"
 
 log "ensuring target user $TARGET exists and is running"
 user_exists() {
@@ -178,15 +197,15 @@ if ! user_exists; then
     for limit in "$MAX_DOMAINS" "$MAX_DATABASES" "$MAX_CRON_JOBS"; do
         printf '%s\n' "$limit" | grep -Eq '^[0-9]+$' || fail "limits must be non-negative integers"
     done
-    if [ -n "${PHP_VERSION:-}" ]; then
-        r3panel_cmd user add "$TARGET" --php "$PHP_VERSION" \
-            --max-domains "$MAX_DOMAINS" --max-databases "$MAX_DATABASES" \
-            --max-cron-jobs "$MAX_CRON_JOBS" < "$PASSWORD_FILE" >/dev/null
-    else
-        r3panel_cmd user add "$TARGET" \
-            --max-domains "$MAX_DOMAINS" --max-databases "$MAX_DATABASES" \
-            --max-cron-jobs "$MAX_CRON_JOBS" < "$PASSWORD_FILE" >/dev/null
-    fi
+    set -- user add "$TARGET" \
+        --max-domains "$MAX_DOMAINS" --max-databases "$MAX_DATABASES" \
+        --max-cron-jobs "$MAX_CRON_JOBS"
+    [ -z "${PHP_VERSION:-}" ] || set -- "$@" --php "$PHP_VERSION"
+    [ -z "$PACKAGE_NAME" ] || set -- "$@" --package "$PACKAGE_NAME"
+    [ -z "$QUOTA_MB" ] || set -- "$@" --quota-mb "$QUOTA_MB"
+    [ -z "$QUOTA_INODES" ] || set -- "$@" --quota-inodes "$QUOTA_INODES"
+    [ -z "$BANDWIDTH_MB" ] || set -- "$@" --bandwidth-mb "$BANDWIDTH_MB"
+    r3panel_cmd "$@" < "$PASSWORD_FILE" >/dev/null
     wait_running
 else
     state=$(user_state)
@@ -316,11 +335,19 @@ fi
 DOMAIN_COUNT=0
 if [ -s "$STAGE/domains.unique" ]; then
     while IFS= read -r host; do
+        domain_value=$host
+        host=${domain_value%%:*}
+        web_path=public_html
+        case "$domain_value" in
+            *:*) web_path=${domain_value#*:} ;;
+        esac
         printf '%s\n' "$host" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$' \
             || fail "invalid hostname in archive/userdata: $host"
         [ "${#host}" -le 253 ] || fail "hostname too long: $host"
+        [ -n "$web_path" ] || fail "empty web path for $host"
         if ! r3panel_cmd domain list --json 2>/dev/null | grep -q "\"host\":\"$host\""; then
-            r3panel_cmd domain add "$TARGET" "$host" --web-path public_html --json >/dev/null
+            r3panel_cmd domain add "$TARGET" "$host" --web-path "$web_path" --json >/dev/null \
+                || fail "domain add failed for $host"
         fi
         DOMAIN_COUNT=$((DOMAIN_COUNT + 1))
     done < "$STAGE/domains.unique"
@@ -365,6 +392,9 @@ if [ -f "$CRON_FILE" ]; then
         schedule=$(printf '%s\n' "$parsed" | sed -n '1p')
         command=$(printf '%s\n' "$parsed" | sed '1d')
         [ -n "$schedule" ] && [ -n "$command" ] || fail "could not parse cron line: $line"
+        if r3panel_cmd cron list "$TARGET" 2>/dev/null | grep -Fq "schedule='$schedule' command=$command"; then
+            continue
+        fi
         r3panel_cmd cron add "$TARGET" "$schedule" "$command" --json >/dev/null \
             || fail "cron import failed: $line"
         CRON_COUNT=$((CRON_COUNT + 1))
@@ -413,6 +443,19 @@ if [ -n "$SSL_DIR" ]; then
 fi
 
 log "import summary: target=$TARGET source=$SOURCE databases=$DB_COUNT domains=$DOMAIN_COUNT cron=$CRON_COUNT certificates=$SSL_COUNT"
+if [ -n "$REPORT_FILE" ]; then
+    {
+        printf 'format=r3panel-cpanel-import-v1\n'
+        printf 'target=%s\n' "$TARGET"
+        printf 'source=%s\n' "$SOURCE"
+        printf 'archive_root=%s\n' "$ROOT_ENTRY"
+        printf 'databases=%s\n' "$DB_COUNT"
+        printf 'domains=%s\n' "$DOMAIN_COUNT"
+        printf 'cron=%s\n' "$CRON_COUNT"
+        printf 'certificates=%s\n' "$SSL_COUNT"
+        printf 'status=ok\n'
+    } > "$REPORT_FILE" || fail "cannot write report $REPORT_FILE"
+fi
 if [ "$DOMAIN_COUNT" -gt 0 ]; then
     echo "Domains were added as pending DNS verification. Create each _r3panel.<host> TXT record and run: r3panel domain verify <host>"
 fi

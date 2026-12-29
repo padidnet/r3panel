@@ -45,6 +45,7 @@ pub mod plan;
 pub mod present;
 pub mod queue;
 pub mod quota;
+pub mod rewrites;
 pub mod secrets;
 pub mod serve;
 pub mod store;

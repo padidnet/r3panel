@@ -23,6 +23,22 @@
   cpmove subset (home files, userdata domains, prefixed SQL dumps, 5-field cron,
   custom TLS certificates) with unsafe member rejection and integration
   fixture/negative tests.
+- Managed `.htaccess` rewrite subset (safe front controller, RewriteBase,
+  HTTPS redirect, Options -Indexes, ErrorDocument 404) rendered into
+  `generated/rewrites.map`; unsupported directives are ignored/reported.
+- Restricted tenant `crontab` wrapper + per-user root-managed run spool synced
+  through `r3panel-helper` into SQLite cron jobs (no `/var/spool/cron` for
+  tenants), with a `r3panel-cron.path` wakeup unit, `crontab -l/-r/-e` support,
+  and `php_shell_exec` config key for trusted bot installers.
+- Real PHP inventory: `php.rs` detects actually enabled modules from host
+  `/etc/php/<ver>/{fpm,cli}/conf.d`, per-domain extension validation rejects
+  missing modules, `r3panel php inventory [--json]` reports binaries/FPM
+  services/pools/modules/missing baseline, and `scripts/php-manage.sh` provides
+  validated root install/remove/enable/disable/test/reload operations.
+- cPanel importer improvements: per-domain document roots (`--domain HOST:PATH`
+  or `host:path` userdata entries), `--package`/quota/bandwidth creation
+  options, idempotent cron imports, non-`cpmove-*` root with `--source-user`,
+  and `--report FILE` output.
 - App safety hardening: moved app logs to root-owned `app_log_dir`
   (`/var/log/r3panel/apps/<user>/<app>.log`), kept env files in root-owned
   `<run_dir>/<user>/env`, switched helper log/env operations to anchored

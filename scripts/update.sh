@@ -539,6 +539,10 @@ capture_service_state() {
     if systemctl is-active --quiet r3panel-helper.timer; then
         TIMER_WAS_ACTIVE=1
     fi
+    CRON_WAS_ACTIVE=0
+    if systemctl is-active --quiet r3panel-cron.path; then
+        CRON_WAS_ACTIVE=1
+    fi
 }
 
 select_release_target() {
@@ -754,7 +758,7 @@ stop_control_plane() {
     record_stage quiescing 60
     stage "quiescing only the r3panel control-plane units"
     UNIT_STOPPED=1
-    systemctl stop r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
+    systemctl stop r3panel-queue.path r3panel-helper.timer r3panel-cron.path >/dev/null 2>&1 || true
     systemctl stop r3panel.service >/dev/null 2>&1 || true
     if systemctl is-active --quiet r3panel.service; then
         fail "r3panel.service did not stop"
@@ -1016,7 +1020,7 @@ restore_backup() {
 resume_services() {
     # A failing candidate can hit StartLimitBurst; clear failed/rate-limit state
     # before starting the restored release so rollback cannot be refused.
-    systemctl reset-failed r3panel.service r3panel-queue.path r3panel-helper.timer \
+    systemctl reset-failed r3panel.service r3panel-queue.path r3panel-helper.timer r3panel-cron.path \
         >/dev/null 2>&1 || true
     if [ "$FROM_HELPER" -eq 0 ]; then
         systemctl reset-failed r3panel-helper.service >/dev/null 2>&1 || true
@@ -1027,6 +1031,9 @@ resume_services() {
     fi
     if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-helper.timer >/dev/null 2>&1 || true
+    fi
+    if [ "$CRON_WAS_ACTIVE" -eq 1 ]; then
+        systemctl start r3panel-cron.path >/dev/null 2>&1 || true
     fi
     if [ "$FROM_HELPER" -eq 0 ]; then
         systemctl start r3panel-helper.service >/dev/null 2>&1 || true
@@ -1058,7 +1065,7 @@ perform_rollback() {
     ROLLBACK_OK=0
     record_stage rolling_back 90
     stage "activation failed; rolling back to r3panel $OLD_VERSION"
-    systemctl stop r3panel-queue.path r3panel-helper.timer r3panel.service \
+    systemctl stop r3panel-queue.path r3panel-helper.timer r3panel-cron.path r3panel.service \
         >/dev/null 2>&1 || true
     if [ "$FROM_HELPER" -eq 0 ]; then
         systemctl stop r3panel-helper.service >/dev/null 2>&1 || true
@@ -1223,7 +1230,7 @@ start_updated_services() {
     record_stage starting_services 94
     stage "starting updated panel services and checking health"
     systemctl reset-failed r3panel.service r3panel-helper.service \
-        r3panel-queue.path r3panel-helper.timer >/dev/null 2>&1 || true
+        r3panel-queue.path r3panel-helper.timer r3panel-cron.path >/dev/null 2>&1 || true
     systemctl start r3panel.service || fail "could not start r3panel.service"
     verify_panel_health "$NEW_VERSION" || fail "new r3panel panel failed its health check"
     if [ "$FROM_HELPER" -eq 0 ]; then
@@ -1236,6 +1243,10 @@ start_updated_services() {
     if [ "$TIMER_WAS_ACTIVE" -eq 1 ]; then
         systemctl start r3panel-helper.timer || fail "could not start r3panel-helper.timer"
         systemctl is-active --quiet r3panel-helper.timer || fail "r3panel-helper.timer is not active"
+    fi
+    if [ "$CRON_WAS_ACTIVE" -eq 1 ]; then
+        systemctl start r3panel-cron.path || fail "could not start r3panel-cron.path"
+        systemctl is-active --quiet r3panel-cron.path || fail "r3panel-cron.path is not active"
     fi
     stage "health check passed for r3panel $NEW_VERSION"
 }

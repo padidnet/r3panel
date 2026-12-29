@@ -155,7 +155,7 @@ sed -i \
     -e 's|^backup_offsite_keep.*|backup_offsite_keep = 2|' \
     "$CONFIG"
 systemctl restart r3panel.service
-systemctl enable --now r3panel-queue.path r3panel-helper.timer
+systemctl enable --now r3panel-queue.path r3panel-helper.timer r3panel-cron.path
 sshd -t
 nginx -t
 
@@ -227,6 +227,11 @@ for statefile in /var/lib/r3panel/state.db /var/lib/r3panel/state.db-wal /var/li
     [ ! -e "$statefile" ] || test "$(stat -c %u "$statefile")" = "$(id -u r3panel)"
 done
 
+log "host PHP inventory and installed-extension policy"
+r3panel --config "$CONFIG" php versions --json >/tmp/php-versions.json
+jq -e 'length >= 1 and any(.[]; .version == "8.2")' /tmp/php-versions.json >/dev/null
+r3panel --config "$CONFIG" php inventory --json >/tmp/php-inventory.json
+jq -e 'any(.[]; .version == "8.2" and .binary_exists == true and (.modules | index("pdo") != null) and (.missing_baseline | length) > 0)' /tmp/php-inventory.json >/dev/null
 log "API login and domain/database/cron setup"
 curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
     -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \
@@ -357,6 +362,30 @@ wait_for "site executes PHP and DB" sh -c '
   body=$(curl -sS -H "Host: '$SITE_HOST'" http://127.0.0.1/)
   test "$body" = "db-ok"'
 echo "site response: $(curl -sS -H "Host: $SITE_HOST" http://127.0.0.1/)"
+
+log "managed .htaccess rewrite subset"
+printf 'custom-missing\n' > "$CUSTOM_WEB/404.html"
+printf '<?php echo "rewrite-ok:" . $_SERVER["REQUEST_URI"];' > "$CUSTOM_WEB/install.php"
+chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/404.html" "$CUSTOM_WEB/install.php"
+chmod 0644 "$CUSTOM_WEB/404.html" "$CUSTOM_WEB/install.php"
+printf 'ErrorDocument 404 /404.html\n' > "$CUSTOM_WEB/.htaccess"
+chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/.htaccess"
+chmod 0644 "$CUSTOM_WEB/.htaccess"
+run_helper
+wait_for "managed ErrorDocument rewrite map" grep -q "$SITE_HOST \"/404.html\"" /etc/nginx/r3panel/generated/rewrites.map
+wait_for "managed ErrorDocument serves custom 404" sh -c '
+  code=$(curl -sS -o /tmp/rewrite-404.txt -w "%{http_code}" -H "Host: '$SITE_HOST'" http://127.0.0.1/no-such-page)
+  test "$code" = "404" && grep -q "custom-missing" /tmp/rewrite-404.txt'
+printf 'RewriteEngine On\nRewriteCond %%{REQUEST_FILENAME} !-f\nRewriteCond %%{REQUEST_FILENAME} !-d\nRewriteRule ^(.*)$ install.php [L,QSA]\nErrorDocument 404 /404.html\nHeader set X-Bad 1\n' > "$CUSTOM_WEB/.htaccess"
+chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/.htaccess"
+chmod 0644 "$CUSTOM_WEB/.htaccess"
+run_helper
+wait_for "managed front controller rewrite map" grep -q "$SITE_HOST \"/install.php\"" /etc/nginx/r3panel/generated/rewrites.map
+wait_for "managed front controller serves route" sh -c '
+  test "$(curl -sS -H "Host: '$SITE_HOST'" "http://127.0.0.1/some/route?x=1")" = "rewrite-ok:/some/route?x=1"'
+! grep -q "Header" /etc/nginx/r3panel/generated/rewrites.map
+rm -f "$CUSTOM_WEB/.htaccess"
+run_helper
 
 log "Dufs WebDAV upload as the user uid"
 wait_for "dufs socket active" test -S "/run/r3panel/$SHOP_USER/files.sock"
@@ -1319,16 +1348,35 @@ cp /tmp/migrated.key /tmp/cpanel-build/cpmove-oldshop/sslcerts/migrated.test.key
 tar -czf /tmp/cpmove-oldshop.tar.gz -C /tmp/cpanel-build cpmove-oldshop
 printf '%s\n' 'migrated integration password 123' > /tmp/migrated.password
 "$REPO/scripts/import-cpanel.sh" --archive /tmp/cpmove-oldshop.tar.gz \
-    --username migrated --password-file /tmp/migrated.password --php 8.2 >/tmp/import.out
+    --username migrated --password-file /tmp/migrated.password --php 8.2 \
+    --quota-mb 1024 --domain extra.migrated.test:public_html/addon2 \
+    --report /tmp/import-report.txt >/tmp/import.out
 cat /tmp/import.out
-grep -q 'databases=1 domains=3 cron=1 certificates=1' /tmp/import.out
+cat /tmp/import-report.txt
+grep -q 'databases=1 domains=4 cron=1 certificates=1' /tmp/import.out
+grep -q '^status=ok$' /tmp/import-report.txt
+grep -q '^target=migrated$' /tmp/import-report.txt
+grep -q '^databases=1$' /tmp/import-report.txt
 grep -q 'imported-ok' /home/migrated/public_html/index.php
 test "$(runuser -u migrated -- "$MYSQL_BIN" --protocol=socket migrated_app -N -e 'SELECT label FROM imported_items')" = "from-cpanel"
 r3panel --config "$CONFIG" database list migrated --json | jq -e 'any(.[]; .name == "migrated_app")' >/dev/null
 r3panel --config "$CONFIG" cron list migrated --json | jq -e 'length == 1 and .[0].schedule == "*/15 * * * *" and (.[0].command | contains("imported-cron"))' >/dev/null
 MIGRATED_ID="$(r3panel --config "$CONFIG" user list --json | jq -r '.[] | select(.username == "migrated") | .id')"
 r3panel --config "$CONFIG" domain list --json | jq -e --argjson id "$MIGRATED_ID" '
-  ([.[] | select(.user_id == $id) | .host] | sort) == ["addon.migrated.test", "migrated.test", "sub.migrated.test"]' >/dev/null
+  ([.[] | select(.user_id == $id) | .host] | sort) == ["addon.migrated.test", "extra.migrated.test", "migrated.test", "sub.migrated.test"] and
+  any(.[]; .user_id == $id and .host == "extra.migrated.test" and .web_path == "public_html/addon2")' >/dev/null
+runuser -u migrated -- /usr/local/bin/crontab - <<'WRAPPERCRON'
+MAILTO=""
+*/25 * * * * echo wrapper-cron >/dev/null 2>&1
+WRAPPERCRON
+wait_for "tenant crontab wrapper syncs into SQLite" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf cron list migrated --json |
+  jq -e '\''length == 1 and .[0].schedule == "*/25 * * * *" and (.[0].command | contains("wrapper-cron"))'\'' >/dev/null'
+runuser -u migrated -- /usr/local/bin/crontab -l | grep -q '\*/25 \* \* \* \* echo wrapper-cron'
+run_helper
+runuser -u migrated -- /usr/local/bin/crontab -r
+wait_for "tenant crontab wrapper removes jobs" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf cron list migrated --json | jq -e '\''length == 0'\'' >/dev/null'
 run_helper
 wait_for "imported custom TLS active" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf domain list --json |

@@ -1247,7 +1247,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 61, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 62, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template

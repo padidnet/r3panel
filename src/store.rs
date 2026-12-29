@@ -3522,6 +3522,38 @@ impl Store {
         self.cron_job(user_id, job_id)
     }
 
+    /// Replace all cron jobs for a user atomically (tenant crontab wrapper).
+    pub fn replace_cron_jobs(
+        &mut self,
+        user_id: i64,
+        jobs: &[(String, String)],
+        now: i64,
+    ) -> Result<Vec<CronJob>, StoreError> {
+        if self.user(user_id)?.is_none() {
+            return Err(StoreError::NotFound(user_id));
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM cron_jobs WHERE user_id = ?1", params![user_id])?;
+        for (schedule, command) in jobs {
+            tx.execute(
+                "INSERT INTO cron_jobs
+                     (user_id, schedule, command, enabled, timeout_seconds, memory_mb,
+                      created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?6)",
+                params![
+                    user_id,
+                    schedule,
+                    command,
+                    crate::cron::DEFAULT_TIMEOUT_SECONDS as i64,
+                    crate::cron::DEFAULT_MEMORY_MB as i64,
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        self.cron_jobs(user_id)
+    }
+
     /// Remove a cron job from a user. Returns whether a row was removed.
     pub fn remove_cron_job(&mut self, user_id: i64, job_id: i64) -> Result<bool, StoreError> {
         let changed = self.conn.execute(

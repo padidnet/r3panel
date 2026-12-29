@@ -561,6 +561,74 @@ fn offsite_backup_copy_verifies_and_retains_newest_copies() {
 }
 
 #[test]
+fn htaccess_front_controller_and_error_document_update_rewrite_map() {
+    let mut fixture = fixture("rewrites");
+    let user = add(&mut fixture, hosting::State::Starting);
+    let token = "d".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
+        .unwrap();
+    let home = names::home(&fixture.config.user_root, &user.username);
+    fs::create_dir_all(home.join("public_html")).unwrap();
+    fs::write(home.join("public_html/404.html"), b"missing").unwrap();
+    fs::write(
+        home.join("public_html/.htaccess"),
+        b"RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^(.*)$ install.php [L,QSA]\nErrorDocument 404 /404.html\nHeader set X-Bad 1\n",
+    )
+    .unwrap();
+    seed_verified(&fixture, &user, "shop.example.com", &token, 1);
+    queue::enqueue(&fixture.config.run_dir, user.id).unwrap();
+    let mut runner = Runner::mock();
+    runner.mock_output = Some(("dig".to_string(), format!("\"r3panel-verify={token}\"")));
+    reconcile(&fixture.config, &mut fixture.store, &mut runner).unwrap();
+    let rewrites = fs::read_to_string(fixture.root.join("nginx/rewrites.map")).unwrap();
+    assert!(
+        rewrites.contains("shop.example.com \"/install.php\";"),
+        "{rewrites}"
+    );
+    assert!(
+        rewrites.contains("shop.example.com \"/404.html\";"),
+        "{rewrites}"
+    );
+    let scaffold = fs::read_to_string("scripts/install.sh").unwrap();
+    assert!(scaffold
+        .contains("if ($r3panel_front != \"\") { rewrite ^ $r3panel_front?$query_string last; }"));
+    assert!(scaffold.contains("if ($r3panel_error_404 != \"\")"));
+}
+
+#[test]
+fn cron_wrapper_spool_replaces_jobs_and_publishes_current() {
+    let mut fixture = fixture("cron-wrapper");
+    let user = add(&mut fixture, hosting::State::Running);
+    let submit_dir = names::run_dir(&fixture.config.run_dir, &user.username).join("cron-submit");
+    fs::create_dir_all(&submit_dir).unwrap();
+    let request = submit_dir.join("crontab");
+    fs::write(&request, b"MAILTO=\"\"\n*/5 * * * * echo wrapper-one\n").unwrap();
+    sync_cron_requests(&fixture.config, &mut fixture.store).unwrap();
+    let jobs = fixture.store.cron_jobs(user.id).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].schedule, "*/5 * * * *");
+    assert_eq!(jobs[0].command, "echo wrapper-one");
+    assert!(!request.exists());
+    let result = names::run_dir(&fixture.config.run_dir, &user.username).join("cron/result");
+    assert_eq!(fs::read_to_string(&result).unwrap(), "ok 1");
+    sync_cron_schedule(&fixture.config, &fixture.store, &mut Runner::mock()).unwrap();
+    let current = names::run_dir(&fixture.config.run_dir, &user.username).join("cron/current");
+    assert!(fs::read_to_string(&current)
+        .unwrap()
+        .contains("*/5 * * * * echo wrapper-one"));
+    fs::write(&request, b"").unwrap();
+    sync_cron_requests(&fixture.config, &mut fixture.store).unwrap();
+    assert!(fixture.store.cron_jobs(user.id).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&result).unwrap(), "ok 0");
+    fs::write(&request, b"@reboot echo nope\n").unwrap();
+    sync_cron_requests(&fixture.config, &mut fixture.store).unwrap();
+    assert!(fs::read_to_string(&result).unwrap().starts_with("error:"));
+    assert!(!request.exists());
+}
+
+#[test]
 fn provision_syncs_keys_databases_and_crontab() {
     let mut fixture = fixture("provision-extras");
     let user = add(&mut fixture, hosting::State::Starting);

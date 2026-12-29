@@ -33,7 +33,8 @@ use safe_fs::Dir;
 
 use r3panel::{
     apps, auth, backups, config, control, cron, databases, domains, hosting, keys, map, names,
-    os_password, packages, php, plan, queue, quota, secrets, store, tls, txt, update_job, usage,
+    os_password, packages, php, plan, queue, quota, rewrites, secrets, store, tls, txt, update_job,
+    usage,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1599,6 +1600,7 @@ fn reconcile(
     sync_slices(config, store, runner)?;
     bandwidth_tally::sync(config, store, now())?;
     purge(config, store, runner)?;
+    sync_cron_requests(config, store)?;
     sync_cron_schedule(config, store, runner)?;
     sync_slices(config, store, runner)?;
     sync_backup_jobs(config, store)?;
@@ -2121,6 +2123,12 @@ fn ensure_run_dir(
     let dir = run.ensure_child(&user.username, mode, owner)?;
     let backend_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
     dir.ensure_child("dufs", 0o700, backend_owner)?;
+    let submit_owner = if web_gid.is_some() {
+        Some((user.id as u32, user.id as u32))
+    } else {
+        None
+    };
+    dir.ensure_child("cron-submit", 0o700, submit_owner)?;
     Ok(())
 }
 
@@ -4918,12 +4926,101 @@ fn sync_map(
     let content = map::render_checked(&rows, &route_rows, &adminer, config)
         .map_err(|error| error.to_string())?;
     let current = fs::read_to_string(&config.nginx_map).unwrap_or_default();
-    if current == content {
-        return Ok(false);
+    let mut changed = false;
+    if current != content {
+        map::write(&config.nginx_map, &content)
+            .map_err(|error| format!("{}: {error}", config.nginx_map.display()))?;
+        changed = true;
     }
-    map::write(&config.nginx_map, &content)
-        .map_err(|error| format!("{}: {error}", config.nginx_map.display()))?;
-    Ok(true)
+    let mut rewrite_rows = Vec::new();
+    for domain in &domains {
+        let Some((_, username, _)) = routed_domains.get(&domain.host) else {
+            continue;
+        };
+        if domain.target_kind != "php" {
+            continue;
+        }
+        let web_path = domains::normalize_web_path(&domain.web_path)
+            .map_err(|error| format!("domain {}: {error}", domain.host))?;
+        let (policy, error_document_404) = read_domain_rewrite_policy(config, username, &web_path);
+        rewrite_rows.push(rewrites::RewriteMapRow {
+            host: domain.host.clone(),
+            front_controller: policy.front_controller.unwrap_or_default(),
+            error_document_404,
+            force_https: policy.force_https && domain.tls_status == "active",
+        });
+    }
+    let rewrites_map = config.nginx_map.with_file_name("rewrites.map");
+    let rendered = rewrites::render_maps(&rewrite_rows);
+    let current_rewrites = fs::read_to_string(&rewrites_map).unwrap_or_default();
+    if current_rewrites != rendered {
+        map::write(&rewrites_map, &rendered)
+            .map_err(|error| format!("{}: {error}", rewrites_map.display()))?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn open_child_path(root: &Dir, relative: &str) -> Result<Dir, String> {
+    let mut components = relative.split('/').filter(|part| !part.is_empty());
+    let first = components.next().ok_or("empty path")?;
+    let mut current = root.child(first)?;
+    for component in components {
+        current = current.child(component)?;
+    }
+    Ok(current)
+}
+
+fn web_file_exists(web: &Dir, path: &str) -> bool {
+    let relative = path.trim_start_matches('/');
+    if relative.is_empty() {
+        return false;
+    }
+    let mut parts: Vec<&str> = relative.split('/').collect();
+    let Some(name) = parts.pop() else {
+        return false;
+    };
+    let Some(first) = parts.first() else {
+        return web.file_exists(name).unwrap_or(false);
+    };
+    let mut current = match web.child(*first) {
+        Ok(dir) => dir,
+        Err(_) => return false,
+    };
+    for component in parts.iter().skip(1) {
+        match current.child(*component) {
+            Ok(dir) => current = dir,
+            Err(_) => return false,
+        }
+    }
+    current.file_exists(name).unwrap_or(false)
+}
+
+fn read_domain_rewrite_policy(
+    config: &config::Config,
+    username: &str,
+    web_path: &str,
+) -> (rewrites::RewritePolicy, String) {
+    let home_path = names::home(&config.user_root, username);
+    let Ok(home) = Dir::open(&home_path) else {
+        return (rewrites::RewritePolicy::default(), String::new());
+    };
+    let Ok(web) = open_child_path(&home, web_path) else {
+        return (rewrites::RewritePolicy::default(), String::new());
+    };
+    let Ok(Some(bytes)) = web.read_optional(".htaccess", rewrites::MAX_HTACCESS_BYTES) else {
+        return (rewrites::RewritePolicy::default(), String::new());
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return (rewrites::RewritePolicy::default(), String::new());
+    };
+    let policy = rewrites::parse(&text);
+    let error_document_404 = policy
+        .error_document_404
+        .clone()
+        .filter(|path| web_file_exists(&web, path))
+        .unwrap_or_default();
+    (policy, error_document_404)
 }
 
 fn user_effective_limits(
@@ -5261,6 +5358,141 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_crontab_text(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut jobs = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line
+            .bytes()
+            .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+        {
+            return Err("crontab line contains control characters".to_string());
+        }
+        if line.starts_with('@') {
+            return Err("special @cron entries are not supported".to_string());
+        }
+        if let Some((name, _)) = line.split_once('=') {
+            if name
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                continue;
+            }
+        }
+        let mut rest = line;
+        let mut fields = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let Some(index) = rest.find(|ch: char| ch.is_whitespace()) else {
+                return Err("crontab line needs five schedule fields and a command".to_string());
+            };
+            fields.push(&rest[..index]);
+            rest = rest[index..].trim_start();
+        }
+        let command = rest.trim();
+        if command.is_empty() {
+            return Err("crontab line needs a command".to_string());
+        }
+        let schedule = field_join(&fields);
+        let schedule = cron::validate_schedule(&schedule).map_err(|error| error.to_string())?;
+        let command = cron::validate_command(command).map_err(|error| error.to_string())?;
+        jobs.push((schedule, command));
+        if jobs.len() > 256 {
+            return Err("crontab has too many entries".to_string());
+        }
+    }
+    Ok(jobs)
+}
+
+fn field_join(fields: &[&str]) -> String {
+    fields.join(" ")
+}
+
+fn write_cron_result(config: &config::Config, username: &str, result: &str) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    let user_dir = run.child(username)?;
+    let root_owner = if cfg!(test) { None } else { Some((0, 0)) };
+    let cron_dir = user_dir.ensure_child("cron", 0o711, root_owner)?;
+    let bounded: String = result.chars().take(512).collect();
+    cron_dir.write("result", bounded.as_bytes(), 0o644, root_owner)
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn sync_cron_requests(config: &config::Config, store: &mut store::Store) -> Result<(), String> {
+    let now = now();
+    let users = store.users().map_err(|error| error.to_string())?;
+    for user in users {
+        if user.state != "running" {
+            continue;
+        }
+        let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+        let run = Dir::open(&config.run_dir)?;
+        let Ok(user_dir) = run.child(&user.username) else {
+            continue;
+        };
+        let Ok(submit) = user_dir.child("cron-submit") else {
+            continue;
+        };
+        let read = if cfg!(test) {
+            submit.read_optional("crontab", 65_536)
+        } else {
+            submit.read_optional_owned("crontab", 65_536, uid)
+        };
+        let bytes = match read {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error) => {
+                let _ = write_cron_result(config, &user.username, &format!("error: {error}"));
+                let _ = submit.remove_file("crontab");
+                continue;
+            }
+        };
+        let result = (|| -> Result<usize, String> {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "crontab is not valid UTF-8".to_string())?;
+            let jobs = parse_crontab_text(text)?;
+            let limits = user_effective_limits(store, &user)?;
+            if !limits.cron_enabled {
+                return Err("cron is disabled for this account".to_string());
+            }
+            if limits.max_cron_jobs > 0 && jobs.len() > limits.max_cron_jobs as usize {
+                return Err(format!(
+                    "too many cron jobs (limit {})",
+                    limits.max_cron_jobs
+                ));
+            }
+            let stored = store
+                .replace_cron_jobs(user.id, &jobs, now)
+                .map_err(|error| error.to_string())?;
+            let _ = store.audit(
+                None,
+                Some(user.id),
+                "cron.wrapper.sync",
+                &format!("jobs={}", stored.len()),
+                now,
+            );
+            Ok(stored.len())
+        })();
+        let message = match result {
+            Ok(count) => format!("ok {count}"),
+            Err(error) => {
+                eprintln!("cron wrapper {}: {error}", user.username);
+                format!("error: {error}")
+            }
+        };
+        // Remove old result before publishing the new one, then remove the
+        // request last so the wrapper cannot observe a partial update.
+        let _ = write_cron_result(config, &user.username, "");
+        write_cron_result(config, &user.username, &message)?;
+        submit.remove_file("crontab")?;
+    }
+    Ok(())
+}
+
 fn sync_cron_schedule(
     config: &config::Config,
     store: &store::Store,
@@ -5302,8 +5534,11 @@ fn sync_cron_schedule(
             if let Ok(dir) = run.child(&user.username) {
                 if let Ok(cron_dir) = dir.child("cron") {
                     for name in cron_dir.entry_names()? {
-                        cron_dir.remove_file(&name)?;
+                        if name != "current" && name != "result" {
+                            cron_dir.remove_file(&name)?;
+                        }
                     }
+                    cron_dir.write("current", b"", 0o644, root_owner)?;
                 }
             }
             continue;
@@ -5314,6 +5549,12 @@ fn sync_cron_schedule(
             Err(_) if specs.is_empty() => continue,
             Err(error) => return Err(error),
         };
+        let submit_owner = if runner.is_mock() {
+            None
+        } else {
+            Some((uid, uid))
+        };
+        let _ = dir.ensure_child("cron-submit", 0o700, submit_owner);
         let existing_cron = dir.child("cron").ok();
         if specs.is_empty() && existing_cron.is_none() {
             continue;
@@ -5333,6 +5574,11 @@ fn sync_cron_schedule(
             Some(cron_dir) => cron_dir,
             None => dir.ensure_child("cron", 0o711, root_owner)?,
         };
+        let mut current_text = String::new();
+        for spec in &specs {
+            current_text.push_str(&format!("{} {}\n", spec.schedule, spec.command));
+        }
+        cron_dir.write("current", current_text.as_bytes(), 0o644, root_owner)?;
         let mut desired = std::collections::BTreeSet::new();
         for spec in specs {
             let log_path = home_path
@@ -5369,7 +5615,7 @@ fn sync_cron_schedule(
             });
         }
         for name in cron_dir.entry_names()? {
-            if !desired.contains(&name) {
+            if name != "current" && name != "result" && !desired.contains(&name) {
                 cron_dir.remove_file(&name)?;
             }
         }

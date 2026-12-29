@@ -181,5 +181,75 @@ review for databases with non-source prefixes, `@reboot`/special cron entries,
 environment lines, or multiple certificates per host (warnings/skips are
 printed). Not imported: email/IMAP/SMTP/DNS zones/FTP/reseller accounts,
 cPanel package policy (map to r3panel packages separately), remote MySQL users,
-wildcard certs, `.htaccess` rewrite rules (r3panel is nginx-only). Take a
-`r3panel backup create newuser` and verify a restore drill after migration.
+wildcard certs, app-level configuration, and raw `.htaccess` directives beyond
+the managed safe subset in section 6. Take a `r3panel backup create newuser` and
+verify a restore drill after migration.
+
+## 6. Managed `.htaccess` rewrite subset
+
+nginx never executes raw `.htaccess` directives. On every helper reconcile the
+root helper reads `<web_path>/.htaccess` (regular file, no symlinks, 64 KiB max)
+and derives only safe data values into `/etc/nginx/r3panel/generated/rewrites.map`:
+
+- `RewriteEngine On/Off`, `RewriteBase`
+- catch-all `RewriteRule` to a root-relative PHP front controller (`/index.php`, `/install.php`, ...); existing files/directories are served first and, without a rule or error document, missing PHP-domain paths fall back to `/index.php`
+- `RewriteCond %{REQUEST_FILENAME} !-f|!-d` and `%{HTTPS} off|!on`
+- `RewriteRule ... https://%{HTTP_HOST}%{REQUEST_URI}` (HTTPS redirect, only emitted while TLS is active)
+- `Options -Indexes`
+- `ErrorDocument 404 /relative-file` (must exist inside the web root)
+
+Unsupported directives (`php_value`, `php_flag`, `Header`, `Auth*`, `SetEnv`,
+arbitrary `RewriteRule` targets, loops, proxy flags) are ignored with a helper
+warning; nothing from `.htaccess` is copied into nginx as raw directives. Edit
+`.htaccess` through Files, then trigger a helper reconcile by running
+`systemctl start r3panel-helper.service`, or wait for the hourly helper timer
+(any panel mutation for the tenant also wakes the helper queue).
+
+## 7. Tenant crontab wrapper
+
+`/usr/local/bin/crontab` is a restricted r3panel wrapper, not the system cron
+spool client. `crontab FILE`, `crontab -`, `crontab -e`, `crontab -l`, and
+`crontab -r` write to `<run_dir>/<user>/cron-submit/crontab` (atomic tenant-owned
+spool) and wait for the helper. `r3panel-cron.path` triggers the helper, which
+validates the file (owned by the user, 64 KiB max, five-field entries only,
+`@special` rejected), replaces the user's SQLite cron jobs, publishes the current
+list/result under `<run_dir>/<user>/cron/`, and regenerates the root-owned
+`/etc/cron.d/r3panel` dispatcher. Jobs still run through `systemd-run` in the
+user's slice with timeout/memory limits. `/var/spool/cron/crontabs` remains
+unused for tenants.
+
+Installers such as Mirzabot/Faoxima may invoke `crontab` from PHP via
+`shell_exec`/`exec`; r3panel PHP pools disable those functions by default. For
+trusted hosts/installers set `php_shell_exec = true` in `r3panel.conf` and
+restart/reconcile the helper (this allows shell/exec functions in PHP-FPM pools;
+do not enable it for untrusted multi-tenant accounts). Keep `/usr/local/bin`
+ahead of `/usr/bin` in PATH as configured by the PHP pool.
+
+## 8. PHP platform inventory and management
+
+`r3panel php versions [--json]` reports actually enabled modules detected from
+`/etc/php/<version>/{fpm,cli}/conf.d` (falling back to the documented baseline
+only when no host PHP configuration is present, e.g. tests) and per-domain
+extension validation now rejects modules that are not installed/enabled on the
+host. `r3panel php inventory [--json]` reports configured versions, binary/FPM
+service/pool paths, actual `php -m` modules, missing baseline modules, and module
+errors.
+
+Root operators can use `scripts/php-manage.sh` for fixed, validated operations:
+
+```sh
+scripts/php-manage.sh list
+scripts/php-manage.sh inventory 8.2
+scripts/php-manage.sh install-version 8.3
+scripts/php-manage.sh install-extension 8.2 redis
+scripts/php-manage.sh enable-extension 8.2 redis
+scripts/php-manage.sh test
+scripts/php-manage.sh reload
+```
+
+Package/version names are validated (`8.2`, `[a-z0-9_]+`) and commands use
+fixed `apt-get`/`phpenmod`/`php-fpm -t`/`systemctl reload` argv. After changing
+versions, update `php_versions` in `/etc/r3panel/r3panel.conf` (or rerun the
+installer) and converge the panel/helper. FPM pool logs remain under journald/
+`/run/r3panel/<user>/php-fpm-*.log`; per-domain app logs are bounded snapshots
+and can be inspected with `r3panel app logs`/diagnostics.

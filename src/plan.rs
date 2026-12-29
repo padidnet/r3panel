@@ -323,6 +323,11 @@ fn php_pool_section(
         )
     };
     let max_children = pool_max_children(limits);
+    let disable_functions = if config.php_shell_exec {
+        "pcntl_exec,dl"
+    } else {
+        "exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl"
+    };
     format!(
         "[{user}]\n\
          user = {user}\n\
@@ -337,8 +342,9 @@ fn php_pool_section(
          pm.max_requests = 500\n\
          chdir = {root}\n\
          php_admin_value[open_basedir] = {root}:/tmp:/usr/share/zoneinfo:{ADMINER_DIR}\n\
-         php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,dl\n\
+         php_admin_value[disable_functions] = {disable_functions}\n\
          php_admin_value[auto_prepend_file] =\n\
+         env[PATH] = /usr/local/bin:/usr/bin:/bin\n\
          {extension}php_admin_value[upload_tmp_dir] = {root}/tmp\n\
          php_admin_value[session.save_path] = {root}/tmp\n\
          php_value[memory_limit] = 256M\n\

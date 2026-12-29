@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use rustix::fs::{
@@ -24,7 +24,9 @@ const OPEN_FILE: OFlags = OFlags::WRONLY
     .union(OFlags::TRUNC)
     .union(OFlags::CLOEXEC);
 const OPEN_CREATE: OFlags = OFlags::WRONLY.union(OFlags::CREATE).union(OFlags::CLOEXEC);
-const OPEN_READ: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC);
+const OPEN_READ: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NONBLOCK);
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_SYMLINKS);
 
 /// An opened directory used as a trusted anchor.
@@ -192,6 +194,36 @@ impl Dir {
         Ok(Some(bytes))
     }
 
+    /// Read a regular child file owned by `uid` without following symlinks.
+    pub fn read_optional_owned(
+        &self,
+        name: &str,
+        limit: usize,
+        uid: u32,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let fd = match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        let file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        if !metadata.is_file() || metadata.uid() != uid {
+            return Err(format!("{name}: must be a regular file owned by the user"));
+        }
+        let mut bytes = Vec::new();
+        (&file)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if bytes.len() > limit {
+            return Err(format!("{name}: file is too large"));
+        }
+        Ok(Some(bytes))
+    }
+
     /// Read a regular child file without following symlinks.
     ///
     /// Missing files return `None`; files larger than `limit` are an error.
@@ -202,6 +234,12 @@ impl Dir {
             Err(error) => return Err(format!("{name}: {error}")),
         };
         let file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!("{name}: not a regular file"));
+        }
         let mut bytes = Vec::new();
         (&file)
             .take(limit as u64 + 1)
@@ -211,6 +249,20 @@ impl Dir {
             return Err(format!("{name}: file is too large"));
         }
         Ok(Some(bytes))
+    }
+
+    /// Whether a child is an existing regular file, without following symlinks.
+    pub fn file_exists(&self, name: &str) -> Result<bool, String> {
+        let fd = match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        let file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        Ok(metadata.is_file())
     }
 
     /// Atomically rename a child without following symlinks.

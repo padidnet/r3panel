@@ -52,7 +52,8 @@ Commands:
                                   manage hosting package definitions and limits and feature gates
   app add|update|delete|list|start|stop|restart|deploy|logs|diagnostics <user> ...
                                   manage long-running Python/Node/Lua/PHP/binary apps
-  php versions [--json]           list installed PHP versions and global extensions
+  php versions [--json]           list installed PHP versions and actual enabled extensions
+  php inventory [--json]          host PHP binary/service/pool/module inventory
   status                          print panel status and resource counts
   audit [limit]                   list recent audit records (default 100, max 1000)
   metrics                         print login throttle metrics (Prometheus text)
@@ -1462,28 +1463,133 @@ fn domain_route(
     }
 }
 
+#[allow(clippy::cognitive_complexity)]
 fn php_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
-    if args.first().map(String::as_str) != Some("versions") {
-        return Err("usage: php versions [--json]".into());
-    }
-    if args.iter().skip(1).any(|arg| arg != "--json") {
-        return Err("usage: php versions [--json]".into());
-    }
-    let infos = r3panel::php::version_infos(&config);
-    if json_flag(args) {
-        print_json(json!(infos
-            .iter()
-            .map(present::php_version)
-            .collect::<Vec<_>>()));
-    } else {
-        for info in infos {
-            println!(
-                "{} extensions={}",
-                info.version,
-                info.global_extensions.join(",")
-            );
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    match args.first().map(|arg| arg.as_str()) {
+        Some("versions") => {
+            if args.len() > 1 {
+                return Err("usage: php versions [--json]".into());
+            }
+            let infos = r3panel::php::version_infos(&config);
+            if json {
+                print_json(json!(infos
+                    .iter()
+                    .map(present::php_version)
+                    .collect::<Vec<_>>()));
+            } else {
+                for info in infos {
+                    println!(
+                        "{} extensions={}",
+                        info.version,
+                        info.global_extensions.join(",")
+                    );
+                }
+            }
         }
+        Some("inventory") => {
+            if args.len() > 1 {
+                return Err("usage: php inventory [--json]".into());
+            }
+            let rows: Vec<Value> = config
+                .php_versions
+                .iter()
+                .map(|version| {
+                    let binary = config.php_cli_bin.replace("{version}", version);
+                    let binary_exists = Path::new(&binary).is_file();
+                    let service = config.php_fpm_service.replace("{version}", version);
+                    let pool_dir = config.php_pool_dir.replace("{version}", version);
+                    let pool_dir_exists = Path::new(&pool_dir).is_dir();
+                    let mut modules = Vec::new();
+                    let mut module_error: Option<String> = None;
+                    if binary_exists {
+                        match Command::new(&binary).arg("-m").output() {
+                            Ok(output) if output.status.success() => {
+                                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                                    let name = line.trim().to_ascii_lowercase();
+                                    if !name.is_empty()
+                                        && name != "[php modules]"
+                                        && !name.starts_with('[')
+                                    {
+                                        modules.push(name);
+                                    }
+                                }
+                            }
+                            Ok(output) => {
+                                module_error = Some(format!("php -m exited {}", output.status));
+                            }
+                            Err(error) => module_error = Some(format!("php -m: {error}")),
+                        }
+                    }
+                    modules.sort();
+                    modules.dedup();
+                    let configured = r3panel::php::global_extensions(version);
+                    let missing_baseline: Vec<&str> = r3panel::php::BASELINE_EXTENSIONS
+                        .iter()
+                        .copied()
+                        .filter(|name| !modules.iter().any(|module| module == name))
+                        .collect();
+                    let configured_missing: Vec<&str> = missing_baseline
+                        .iter()
+                        .copied()
+                        .filter(|name| !configured.iter().any(|module| module == name))
+                        .collect();
+                    json!({
+                        "version": version,
+                        "binary": binary,
+                        "binary_exists": binary_exists,
+                        "fpm_service": service,
+                        "pool_dir": pool_dir,
+                        "pool_dir_exists": pool_dir_exists,
+                        "modules": modules,
+                        "configured_extensions": configured,
+                        "missing_baseline": missing_baseline,
+                        "configured_missing": configured_missing,
+                        "module_error": module_error,
+                    })
+                })
+                .collect();
+            if json {
+                print_json(json!(rows));
+            } else {
+                for row in rows {
+                    println!(
+                        "php {} binary={} service={} pool_dir={} modules={} missing={}",
+                        row["version"].as_str().unwrap_or(""),
+                        if row["binary_exists"].as_bool().unwrap_or(false) {
+                            "present"
+                        } else {
+                            "missing"
+                        },
+                        row["fpm_service"].as_str().unwrap_or(""),
+                        if row["pool_dir_exists"].as_bool().unwrap_or(false) {
+                            "present"
+                        } else {
+                            "missing"
+                        },
+                        row["modules"]
+                            .as_array()
+                            .map(|values| values
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        row["missing_baseline"]
+                            .as_array()
+                            .map(|values| values
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        _ => return Err("usage: php versions [--json] | php inventory [--json]".into()),
     }
     Ok(())
 }

@@ -143,7 +143,7 @@ if command -v systemctl >/dev/null 2>&1; then
     for unit in $units; do
         systemctl disable --now "$unit" >/dev/null 2>&1 || true
     done
-    for unit in r3panel.service r3panel-queue.path r3panel-helper.timer \
+    for unit in r3panel.service r3panel-queue.path r3panel-cron.path r3panel-helper.timer \
         r3panel-helper-boot.service r3panel-helper.service; do
         systemctl disable --now "$unit" >/dev/null 2>&1 || true
     done

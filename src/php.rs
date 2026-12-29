@@ -90,8 +90,60 @@ pub fn validate_mode(value: &str) -> Result<String, PhpError> {
     }
 }
 
-/// Global extensions enabled for every version by the installer baseline.
-pub fn global_extensions(_version: &str) -> Vec<String> {
+/// Scan a PHP version's Debian/Ubuntu `conf.d` directories for actually
+/// enabled extension INI files. Returns `None` when no host PHP configuration
+/// is present (unit-test/offline fallback to the baseline catalogue).
+pub fn installed_extensions(version: &str) -> Option<Vec<String>> {
+    if cfg!(test) {
+        return None;
+    }
+    if version.is_empty()
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    let mut found = std::collections::BTreeSet::new();
+    let mut saw_dir = false;
+    for kind in ["fpm", "cli"] {
+        let dir = format!("/etc/php/{version}/{kind}/conf.d");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        saw_dir = true;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(stem) = name.strip_suffix(".ini") else {
+                continue;
+            };
+            let module = stem
+                .split_once('-')
+                .map(|(_, rest)| rest)
+                .unwrap_or(stem)
+                .to_ascii_lowercase();
+            if BASELINE_EXTENSIONS.contains(&module.as_str()) {
+                found.insert(module);
+            }
+        }
+    }
+    if saw_dir && !found.is_empty() {
+        Some(found.into_iter().collect())
+    } else if saw_dir {
+        Some(Vec::new())
+    } else {
+        None
+    }
+}
+
+/// Global extensions actually enabled on this host for a PHP version, with a
+/// deterministic baseline fallback when the host has no PHP configuration
+/// directories (for example offline unit tests).
+pub fn global_extensions(version: &str) -> Vec<String> {
+    if let Some(installed) = installed_extensions(version) {
+        return installed;
+    }
     BASELINE_EXTENSIONS
         .iter()
         .map(|name| (*name).to_string())
@@ -215,15 +267,15 @@ pub fn render_php_value(raw: &str) -> Result<String, PhpError> {
 
 /// Validate, canonicalize and serialize per-domain extension JSON.
 ///
-/// Shared mode accepts only extensions already in the global baseline for the
-/// selected PHP version. Isolated mode accepts the approved baseline catalogue
-/// as user-toggleable extensions.
+/// Extensions must be approved baseline names that are actually installed and
+/// enabled on this host for the selected PHP version. Shared mode exposes the
+/// global host set; isolated mode lets the user select a subset of it.
 pub fn validate_extensions_json(
     raw: &str,
     php_mode: &str,
     php_version: &str,
 ) -> Result<String, PhpError> {
-    let mode = validate_mode(php_mode)?;
+    validate_mode(php_mode)?;
     let global = global_extensions(php_version);
     if raw.trim().is_empty() {
         return Ok("[]".to_string());
@@ -256,9 +308,9 @@ pub fn validate_extensions_json(
                 "extension `{name}` is not approved"
             )));
         }
-        if mode == "shared" && !global.iter().any(|enabled| enabled == &name) {
+        if !global.iter().any(|enabled| enabled == &name) {
             return Err(PhpError::Extension(format!(
-                "extension `{name}` is not enabled globally on PHP {php_version}; use isolated php_mode"
+                "extension `{name}` is not installed/enabled on this host for PHP {php_version}"
             )));
         }
         names.push(name);
@@ -343,6 +395,13 @@ mod tests {
         assert!(validate_settings_json(r#"{"memory_limit":"lots"}"#).is_err());
         assert!(validate_settings_json("[]").is_err());
         assert!(validate_settings_json("{}").unwrap() == "{}");
+    }
+
+    #[test]
+    fn host_extension_detection_falls_back_when_dirs_absent() {
+        assert!(installed_extensions("not-a-version").is_none());
+        let fallback = global_extensions("9.99");
+        assert!(fallback.contains(&"gd".to_string()));
     }
 
     #[test]
