@@ -584,7 +584,7 @@ mod tests {
     fn lifecycle_status_uses_active_and_security_dates() {
         let now = 1_798_502_400; // 2026-12-29 UTC
         assert_eq!(eol_info("8.2", now).status, "security");
-        assert_eq!(eol_info("8.3", now).status, "active");
+        assert_eq!(eol_info("8.4", now).status, "active");
         assert_eq!(eol_info("8.1", now).status, "eol");
         assert_eq!(eol_info("9.9", now).status, "unknown");
         assert_eq!(eol_info("8.2", now).security_end, "2026-12-31");

@@ -425,8 +425,12 @@ A domain target is one of:
 - `php` (default): `web_path` is the document root under the user's home and
   requests are served through the user's `<username>` pool for the domain's PHP
   version. Per-domain `php_settings_json` (whitelist: `memory_limit`,
-  `max_execution_time`, `upload_max_filesize`, `post_max_size`,
-  `display_errors`, `max_input_vars`, `date.timezone`) is passed as
+  `max_execution_time`, `max_input_time`, `max_input_vars`,
+  `max_input_nesting_level`, `max_file_uploads`, `upload_max_filesize`,
+  `post_max_size`, `output_buffering`, `zlib.output_compression`,
+  `default_charset`, `display_errors`, `date.timezone`, `session.gc_maxlifetime`,
+  `session.cookie_secure`, `session.cookie_httponly`,
+  `session.cookie_samesite`, `session.use_strict_mode`) is passed as
   `PHP_VALUE` through nginx; `php_extensions_json` accepts IDs from the
   approved baseline catalogue (in shared mode only extensions already enabled
   globally are accepted; isolated mode renders them into the user's private
@@ -1536,13 +1540,14 @@ from `/etc/r3panel/php/<username>-<ver>/php-fpm.conf` with
 internal `pdo`/`mysqlnd` dependency modules emitted before `pdo_mysql`,
 `pdo_sqlite` and `mysqli`).
 
-Per-domain PHP settings are restricted to `memory_limit`, `max_execution_time`,
-`upload_max_filesize`, `post_max_size`, `display_errors`, `max_input_vars` and
-`date.timezone` with strict value validation and are passed to FastCGI as
-`PHP_VALUE`. Unknown keys (for example `disable_functions`, `open_basedir` or
-`auto_prepend_file`) are rejected. In shared mode per-domain extensions must
-already be in the global baseline; isolated mode accepts only the approved
-baseline catalogue and renders toggles per domain version. CLI flags
+Per-domain PHP settings are restricted to the documented safe whitelist above
+with strict value validation and are passed to FastCGI as `PHP_VALUE`.
+Security-sensitive keys (`open_basedir`, `auto_prepend_file`,
+`auto_append_file`, `disable_functions`, `extension_dir`, `error_log`,
+`upload_tmp_dir`, `allow_url_fopen`, `expose_php`, etc.) are rejected. Extension
+toggles must be approved baseline names that are actually installed/enabled on
+this host for the selected PHP version; isolated mode renders them into the
+user's private scan directory. CLI flags
 `--php-ini KEY=VALUE` and `--php-ext a,b` on `domain add/update`, plus the API
 `php_settings_json` / `php_extensions_json` fields, the TUI form and WebUI INI/
 extension panel all use the same validator.
@@ -1608,7 +1613,7 @@ The helper records a latest usage snapshot per user (`user_usage`, schema v25; `
 
 **Combined quota and database enforcement:** the existing `quota_mb` is the account's combined disk allowance; database bytes now count toward it alongside home files. When `quota_mb > 0` and home + database bytes exceed it and the user has active databases, the helper rebuilds grants for the base account and password database accounts so they retain only recovery privileges (`SELECT`, `DELETE`, `DROP`, `SHOW VIEW`, `EXECUTE`) — applications cannot insert/update/create/alter and get permission errors until usage falls below the quota or the operator raises it. When usage returns under quota (or quota becomes unlimited), full database privileges are restored. The transition is audited as `quota.database`; `over_quota`/`database_over_quota` are shown in the API/CLI/WebUI. Existing kernel filesystem quotas still enforce home usage immediately; database enforcement is periodic (helper reconcile/timer).
 
-**Host operations:** patch cadence, fail2ban/WAF, on-call monitoring, scheduled/offsite backup drill and the optional `scripts/harden-host.sh` helper are documented in `docs/operations.md`.
+**Host operations:** patch cadence, fail2ban/WAF, on-call monitoring, scheduled/offsite backup drill, managed `.htaccess` subset, tenant crontab spool, PHP platform inventory/FPM runtime view and file operations are documented in `docs/operations.md`; the optional `scripts/harden-host.sh` helper installs the hardening baseline.
 
 **cPanel archive importer (`scripts/import-cpanel.sh`):** root-only migration helper for a documented cpmove subset. It validates archive members (regular files/directories only; rejects symlinks, hardlinks, special files, absolute paths and `..`), extracts into a root-only `0700` staging directory, creates/starts the target account if `--password-file` is supplied (`--package`, `--quota-mb`, `--quota-inodes`, `--bandwidth-mb` map package/quota overrides; non-`cpmove-*` archive roots need `--source-user`), copies `homedir/` as the target uid, imports `mysql/` or `mysql5/` `<source>_<suffix>.sql[.gz]` dumps into prefixed tenant databases as the tenant (rejecting dumps with `CREATE/DROP DATABASE` or `USE`), imports `userdata/<source>` `main_domain`/`addon_domains`/`sub_domains` plus `--domain HOST[:WEB_PATH]` overrides as pending domain bindings with the requested per-domain document root, imports standard 5-field `cron/<source>` entries via the cron control layer (warns/skips environment and `@special` lines and skips identical existing cron entries on reruns), and seals `sslcerts/<host>.crt` + `.key` (+ optional `.cabundle`) through the custom TLS control path. It prints a summary, writes a machine-readable summary with `--report FILE`, and reminds the operator to publish `_r3panel.<host>` TXT records and run `r3panel domain verify <host>`. Unsupported cPanel features (symlinks in home, email, DNS zones, FTP, reseller/package hierarchy, remote MySQL users, wildcard/multiple certificates, `@reboot`/special cron entries, app-level configs, streaming huge archives) are documented in `docs/operations.md`; integration builds a synthetic archive and verifies imported files, SQL rows, cron rows, domains/docroot, SSL and report output, plus rejection of a traversal/symlink archive.
 

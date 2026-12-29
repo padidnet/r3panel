@@ -174,16 +174,20 @@ optional `.cabundle`). The importer rejects symlinks/hardlinks/special files,
 absolute paths and `..` members, stages the archive under a root-only `0700`
 directory, copies home files as the target uid, imports SQL as the target user
 into prefixed databases, and seals custom TLS through the panel control layer.
-Run `r3panel domain verify <host>` after publishing `_r3panel.<host>` TXT
-records and `r3panel domain add ... --web-path` for any custom cPanel docroot
-you need to move manually (imports default to `public_html`). Re-run/manual
-review for databases with non-source prefixes, `@reboot`/special cron entries,
-environment lines, or multiple certificates per host (warnings/skips are
-printed). Not imported: email/IMAP/SMTP/DNS zones/FTP/reseller accounts,
-cPanel package policy (map to r3panel packages separately), remote MySQL users,
-wildcard certs, app-level configuration, and raw `.htaccess` directives beyond
-the managed safe subset in section 6. Take a `r3panel backup create newuser` and
-verify a restore drill after migration.
+`--domain HOST[:WEB_PATH]` (and `host:path` userdata entries) binds per-domain
+document roots, `--package`/`--quota-mb`/`--quota-inodes`/`--bandwidth-mb` pass
+package/quota settings to a newly created account, identical cron entries are
+skipped on reruns, non-`cpmove-*` archive roots are accepted with
+`--source-user`, and `--report FILE` writes a machine-readable summary. Run
+`r3panel domain verify <host>` after publishing `_r3panel.<host>` TXT records.
+Remaining limitations: archive symlinks are rejected (including home addon
+symlinks), archives are staged on local temporary storage (not streamed),
+`@reboot`/special cron and environment lines are skipped, and email/IMAP/SMTP,
+DNS zones, FTP, reseller/package hierarchy, remote MySQL users, wildcard or
+multiple certificates per host, app-level configs and cPanel PHP INI/extension
+mapping are not imported. `.htaccess` files copied into the imported web root
+are applied only through the managed safe subset in section 6. Take a
+`r3panel backup create newuser` and verify a restore drill after migration.
 
 ## 6. Managed `.htaccess` rewrite subset
 
@@ -245,11 +249,96 @@ scripts/php-manage.sh install-extension 8.2 redis
 scripts/php-manage.sh enable-extension 8.2 redis
 scripts/php-manage.sh test
 scripts/php-manage.sh reload
+scripts/php-manage.sh sync-config
 ```
 
 Package/version names are validated (`8.2`, `[a-z0-9_]+`) and commands use
-fixed `apt-get`/`phpenmod`/`php-fpm -t`/`systemctl reload` argv. After changing
-versions, update `php_versions` in `/etc/r3panel/r3panel.conf` (or rerun the
-installer) and converge the panel/helper. FPM pool logs remain under journald/
+fixed `apt-get`/`phpenmod`/`php-fpm -t`/`systemctl reload` argv. `sync-config`
+detects installed `/etc/php/*/fpm` versions and rewrites `php_versions` in
+`/etc/r3panel/r3panel.conf` (mode `0640`, root:`r3panel-web`), then tells you
+to restart `r3panel.service` and run `r3panel-helper.service` so the panel maps
+and pools converge. FPM pool logs remain under journald/
 `/run/r3panel/<user>/php-fpm-*.log`; per-domain app logs are bounded snapshots
 and can be inspected with `r3panel app logs`/diagnostics.
+
+## 9. Files UI operations (chmod, compress, extract)
+
+Dufs itself provides upload/download/serving, archive download (`?zip`), delete,
+search and WebDAV, but does not expose chmod, archive creation or extraction.
+The WebUI Files page now adds **Change permissions**, **Compress to .tar.gz**
+and **Extract archive** actions plus the matching API/CLI/TUI operation:
+
+```sh
+r3panel files chmod shop public_html/index.php 644
+r3panel files compress shop public_html
+r3panel files extract shop bundle.tar.gz
+r3panel files operation shop --kind chmod --path public_html/index.php --mode 644 --json
+```
+
+API: `POST /v1/users/{user_id}/files/operations` with
+`{"kind":"chmod|compress|extract","path":"...","mode":"644"}` (mode only for
+chmod; scoped API tokens need `files:write`; root or owning user; WebDAV/Files
+must be enabled for the account). Requests are written as bounded JSON files
+in the private helper queue spool (`.fop`) and the helper is woken; the handler
+revalidates the user state, relative path (`files::validate_relative`),
+ownership and mode. `chmod` accepts 1-4 octal digits up to `0777` (no setuid/
+setgid/sticky bits), opens the target through anchored no-follow `openat2`
+descriptors, verifies the tenant owns it, and applies `fchmod`; it never follows
+symlinks. `compress` creates `<name>.tar.gz` beside the file/folder using root
+`tar` argv executed as the tenant uid/gid (refusing existing destinations).
+`extract` supports `.tar.gz`, `.tgz` and `.zip` into a new sibling directory;
+tar member types are rejected unless regular file/directory, zip paths are
+validated for absolute/`..`/control entries, and extraction runs as the tenant
+uid. The API waits briefly for the bounded result file and otherwise returns
+`pending`; the CLI waits up to 30 seconds. Install `unzip` (the installer adds
+it to the package list) for `.zip` extraction. Dufs/WebDAV remains the direct
+file protocol; these helper operations preserve the existing shared-kernel
+tenant trust boundary (they do not add a container/sandbox).
+
+## 10. PHP-FPM runtime, logs and admin operations
+
+Pool configs now include `request_slowlog_timeout = 5s`, per-pool slowlog and
+PHP `error_log` paths under `<run_dir>/<username>/php-fpm-<version>-{slow,error}.log`
+(pre-created mode `0640` owner user, group `r3panel-web` so the panel can read
+bounded tails), `catch_workers_output = yes` and `log_errors = on`. The main
+FPM error log path remains `/var/log/php<version>-fpm.log`.
+
+`GET /v1/php/runtime` (root/admin read), `r3panel php status [--json]`, and the
+Packages page **PHP-FPM runtime** card show:
+
+- configured PHP binaries/services, running shared masters, installed modules
+  and missing baseline modules;
+- static PHP lifecycle/EOL status (`active`, `security`, `eol`, `unknown`) with
+  active-support and security-support end dates from the built-in table;
+- per-user/version pools from SQLite/package limits: mode, `max_children`,
+  config path/existence, live master pid, active child count and resident
+  memory (from `/proc`), and `failed` when a pool config exists without a live
+  master;
+- bounded slowlog and PHP error-log tails (last 40 lines / 8 KiB max).
+
+`POST /v1/php/reload` (root/admin write), `r3panel php reload [--json]`, the
+TUI **Test and reload PHP-FPM** action and the Packages page button write the
+`php-reload.req` helper marker. The helper runs `php-fpm<ver> -t` for every
+configured version, then `systemctl reload` for active FPM services, writes an
+`ok:`/`error:` result to the queue result file and removes the marker. The
+panel never invokes root commands directly. `scripts/php-manage.sh test|reload`
+remains the root shell alternative for package/version changes.
+
+`php_shell_exec` is a **host-global** trusted-host setting, not a per-package
+flag, so one package cannot silently re-enable shell execution for all tenants;
+when true the pool `disable_functions` becomes `pcntl_exec,dl` (and PATH starts
+with `/usr/local/bin`). Keep it false for untrusted multi-tenant hosts.
+
+Per-domain INI settings support the safe keys listed in `docs/deployment.md`
+(memory/input/uploads/timezone/session cookie flags/charset/output buffering);
+security-sensitive keys such as `open_basedir`, `auto_prepend_file`,
+`disable_functions`, `extension_dir`, `error_log`, `upload_tmp_dir`,
+`allow_url_fopen` and `expose_php` stay locked. Root package install/remove/
+enable/disable remains `scripts/php-manage.sh`; a root panel API to mutate host
+PHP packages is intentionally not exposed because package installation is a
+host maintenance operation (update `php_versions` in `r3panel.conf` and converge
+afterward). Per-domain nginx error/access logs are not split into separate
+files yet: hosted-site access still flows through the shared JSON bandwidth log
+and nginx errors to the host error log, while PHP pool errors/slow requests are
+visible per pool as above. Static EOL dates are code constants and must be
+updated with PHP lifecycle releases.

@@ -3407,7 +3407,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 32, "unexpected mutation request-body count");
+    assert_eq!(probed, 33, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3849,6 +3849,14 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
                     "enabled" => json!(true),
                     other => panic!("no optional probe value for updateApp.{other}"),
                 },
+                ("requestFileOperation", _) => {
+                    body.insert("kind".into(), json!("chmod"));
+                    body.insert("path".into(), json!("public_html"));
+                    match field.as_str() {
+                        "mode" => json!("0644"),
+                        other => panic!("no optional probe value for requestFileOperation.{other}"),
+                    }
+                }
                 ("addDomainRoute", _) => {
                     body.insert("path_prefix".into(), json!(format!("/opt{index}-{field}/")));
                     match field.as_str() {

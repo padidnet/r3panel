@@ -232,6 +232,8 @@ r3panel --config "$CONFIG" php versions --json >/tmp/php-versions.json
 jq -e 'length >= 1 and any(.[]; .version == "8.2")' /tmp/php-versions.json >/dev/null
 r3panel --config "$CONFIG" php inventory --json >/tmp/php-inventory.json
 jq -e 'any(.[]; .version == "8.2" and .binary_exists == true and (.modules | index("pdo") != null) and (.missing_baseline | length) > 0)' /tmp/php-inventory.json >/dev/null
+"$REPO/scripts/php-manage.sh" list | grep -q '^8.2 binary=present service=php8.2-fpm'
+"$REPO/scripts/php-manage.sh" inventory 8.2 | grep -q '^binary_exists=true$' 
 log "API login and domain/database/cron setup"
 curl -sS -D /tmp/login.headers -o /tmp/body.json -H "Host: $PANEL_HOST" -H 'Content-Type: application/json' \
     -d '{"username":"shop","password":"'"$SHOP_PASSWORD"'"}' \

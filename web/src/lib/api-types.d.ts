@@ -4262,7 +4262,7 @@ export interface operations {
                 "application/json": {
                     /** @enum {string} */
                     kind: "chmod" | "compress" | "extract";
-                    mode?: string | null;
+                    mode?: string;
                     path: string;
                 };
             };

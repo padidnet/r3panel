@@ -41,11 +41,22 @@ pub const PHP_MODES: &[&str] = &["shared", "isolated"];
 pub const ALLOWED_SETTINGS: &[&str] = &[
     "memory_limit",
     "max_execution_time",
+    "max_input_time",
+    "max_input_vars",
+    "max_input_nesting_level",
+    "max_file_uploads",
     "upload_max_filesize",
     "post_max_size",
+    "output_buffering",
+    "zlib.output_compression",
+    "default_charset",
     "display_errors",
-    "max_input_vars",
     "date.timezone",
+    "session.gc_maxlifetime",
+    "session.cookie_secure",
+    "session.cookie_httponly",
+    "session.cookie_samesite",
+    "session.use_strict_mode",
 ];
 
 /// PHP policy error.
@@ -186,6 +197,29 @@ fn setting_value_ok(key: &str, value: &str) -> bool {
                         .is_some_and(|byte| byte.is_ascii_digit()))
         }
         "max_execution_time" => value.parse::<u32>().is_ok_and(|seconds| seconds <= 3_600),
+        "max_input_time" => value
+            .parse::<i64>()
+            .is_ok_and(|seconds| (-1..=3_600).contains(&seconds)),
+        "max_file_uploads" => value
+            .parse::<u32>()
+            .is_ok_and(|count| (1..=100).contains(&count)),
+        "max_input_nesting_level" => value
+            .parse::<u32>()
+            .is_ok_and(|level| (1..=64).contains(&level)),
+        "output_buffering" => {
+            matches!(value, "On" | "Off") || value.parse::<u32>().is_ok_and(|bytes| bytes <= 65_536)
+        }
+        "zlib.output_compression" => {
+            matches!(value, "On" | "Off") || value.parse::<u32>().is_ok_and(|bytes| bytes <= 65_536)
+        }
+        "default_charset" => matches!(value, "UTF-8" | "ISO-8859-1" | "ASCII"),
+        "session.gc_maxlifetime" => value
+            .parse::<u32>()
+            .is_ok_and(|seconds| (60..=604_800).contains(&seconds)),
+        "session.cookie_secure" | "session.cookie_httponly" | "session.use_strict_mode" => {
+            matches!(value, "On" | "Off" | "1" | "0")
+        }
+        "session.cookie_samesite" => matches!(value, "Lax" | "Strict" | "None"),
         "upload_max_filesize" | "post_max_size" => {
             value.len() <= 18
                 && value
@@ -395,6 +429,28 @@ mod tests {
         assert!(validate_settings_json(r#"{"memory_limit":"lots"}"#).is_err());
         assert!(validate_settings_json("[]").is_err());
         assert!(validate_settings_json("{}").unwrap() == "{}");
+        let safe = validate_settings_json(
+            r#"{"default_charset":"UTF-8","max_file_uploads":20,"max_input_time":60,"max_input_nesting_level":32,"output_buffering":"4096","zlib.output_compression":"Off","session.gc_maxlifetime":1440,"session.cookie_secure":"On","session.cookie_httponly":"On","session.cookie_samesite":"Lax","session.use_strict_mode":"On"}"#,
+        )
+        .unwrap();
+        assert!(safe.contains("session.cookie_samesite"));
+        assert!(validate_settings_json(r#"{"session.cookie_samesite":"Bogus"}"#).is_err());
+        for locked in [
+            "auto_prepend_file",
+            "auto_append_file",
+            "extension_dir",
+            "disable_functions",
+            "open_basedir",
+            "error_log",
+            "upload_tmp_dir",
+            "allow_url_fopen",
+            "expose_php",
+        ] {
+            assert!(
+                validate_settings_json(&format!(r#"{{"{locked}":"/tmp/x"}}"#)).is_err(),
+                "{locked} must remain locked"
+            );
+        }
     }
 
     #[test]

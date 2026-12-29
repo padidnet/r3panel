@@ -176,7 +176,7 @@ const ME_RESPONSE: Schema = Schema::Inline(
 );
 const TEXT_SCHEMA: Schema = Schema::Inline(r##"{"type":"string"}"##);
 const FILE_OPERATION_REQUEST: Schema = Schema::Inline(
-    r##"{"type":"object","required":["kind","path"],"properties":{"kind":{"type":"string","enum":["chmod","compress","extract"]},"path":{"type":"string","maxLength":1024},"mode":{"type":"string","nullable":true}},"additionalProperties":false}"##,
+    r##"{"type":"object","required":["kind","path"],"properties":{"kind":{"type":"string","enum":["chmod","compress","extract"]},"path":{"type":"string","maxLength":1024},"mode":{"type":"string"}},"additionalProperties":false}"##,
 );
 const FILE_OPERATION_RESULT: Schema = Schema::Inline(
     r##"{"type":"object","required":["id","status","message"],"properties":{"id":{"type":"string"},"status":{"type":"string","enum":["pending","completed"],"description":"completed when the helper finished within the request wait window, otherwise pending"},"message":{"type":"string"}}}"##,

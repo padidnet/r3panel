@@ -39,6 +39,17 @@
   or `host:path` userdata entries), `--package`/quota/bandwidth creation
   options, idempotent cron imports, non-`cpmove-*` root with `--source-user`,
   and `--report FILE` output.
+- Safe helper-backed Files UI operations: chmod (anchored no-follow, owner
+  checked, 000-777), compress to `.tar.gz` and extract `.tar.gz`/`.tgz`/`.zip`
+  into a sibling folder as the tenant uid, with API/CLI/TUI/WebUI parity and
+  bounded queue result handling.
+- PHP-FPM operations: pool slow/error logs and `request_slowlog_timeout`,
+  `GET /v1/php/runtime` + `r3panel php status` + Packages WebUI runtime card
+  (EOL/lifecycle status, pool limits, live masters/children/memory, failed
+  pools, bounded log tails), and helper-backed `POST /v1/php/reload` /
+  `r3panel php reload` / TUI/WebUI test+reload. Expanded safe per-domain PHP
+  INI whitelist while locking sensitive directives; documented global
+  `php_shell_exec` policy.
 - App safety hardening: moved app logs to root-owned `app_log_dir`
   (`/var/log/r3panel/apps/<user>/<app>.log`), kept env files in root-owned
   `<run_dir>/<user>/env`, switched helper log/env operations to anchored

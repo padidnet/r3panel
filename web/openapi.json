@@ -7288,7 +7288,6 @@
                     "type": "string"
                   },
                   "mode": {
-                    "nullable": true,
                     "type": "string"
                   },
                   "path": {

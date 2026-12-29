@@ -52,7 +52,7 @@ impl App {
             path,
             mode,
             Some(auth.user.id),
-            3000,
+            500,
             now(),
         )
         .map_err(map_control)?;

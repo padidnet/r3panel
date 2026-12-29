@@ -24,6 +24,7 @@ usage: scripts/php-manage.sh <command> [args]
   disable-extension <version> <ext>    phpdismod -v <ver> <ext> and reload FPM
   test [version]                       run php-fpm -t for one/all configured versions
   reload [version]                     reload php<ver>-fpm service(s)
+  sync-config                          detect installed FPM versions and update php_versions in r3panel.conf
   help
 
 The script is idempotent for package installs and requires root. It validates
@@ -132,6 +133,37 @@ reload_fpm() {
     if systemctl list-unit-files "${service}.service" 2>/dev/null | grep -q "^${service}.service"; then
         systemctl reload "$service.service" 2>/dev/null || systemctl restart "$service.service"
     fi
+}
+
+sync_config() {
+    config=${R3PANEL_CONFIG:-/etc/r3panel/r3panel.conf}
+    [ -f "$config" ] || fail "config not found: $config"
+    installed=
+    for dir in /etc/php/*/fpm; do
+        [ -d "$dir" ] || continue
+        version=$(basename "$(dirname "$dir")")
+        printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+$' || continue
+        installed="${installed}${installed:+,}${version}"
+    done
+    [ -n "$installed" ] || fail "no installed PHP FPM configuration directories found"
+    tmp=$(mktemp "$(dirname "$config")/.r3panel.conf.XXXXXX") || fail "cannot create config temp"
+    awk -v versions="$installed" '
+        BEGIN { done=0 }
+        /^[[:space:]]*php_versions[[:space:]]*=/ {
+            if (!done) { print "php_versions    = " versions; done=1 }
+            next
+        }
+        { print }
+        END { if (!done) print "php_versions    = " versions }
+    ' "$config" > "$tmp" || { rm -f "$tmp"; fail "cannot rewrite config"; }
+    chmod 0640 "$tmp" || { rm -f "$tmp"; fail "cannot chmod config temp"; }
+    if getent group r3panel-web >/dev/null 2>&1; then
+        chown root:r3panel-web "$tmp" || { rm -f "$tmp"; fail "cannot chown config temp"; }
+    else
+        chown root:root "$tmp" || { rm -f "$tmp"; fail "cannot chown config temp"; }
+    fi
+    mv -f "$tmp" "$config" || { rm -f "$tmp"; fail "cannot replace config"; }
+    log "php_versions set to $installed; restart r3panel.service and start r3panel-helper.service to apply"
 }
 
 case "$cmd" in
@@ -244,6 +276,10 @@ case "$cmd" in
                 reload_fpm "$version"
             done
         fi
+        ;;
+    sync-config)
+        [ "$#" -eq 0 ] || fail "usage: sync-config"
+        sync_config
         ;;
     *)
         usage >&2
