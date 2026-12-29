@@ -21,6 +21,9 @@ TARGET=
 SOURCE=
 PASSWORD_FILE=
 EXPLICIT_DOMAINS=
+MAX_DOMAINS=100
+MAX_DATABASES=100
+MAX_CRON_JOBS=100
 
 usage() {
     cat <<'USAGE'
@@ -32,6 +35,9 @@ usage: scripts/import-cpanel.sh --archive FILE --username USER [options]
   --password-file FILE  initial password file when creating the target user
                         (one line; required only if the target user is missing)
   --php VERSION         initial PHP version for a newly created target user
+  --max-domains N       domain limit for a newly created target user (default 100)
+  --max-databases N     database limit for a newly created target user (default 100)
+  --max-cron-jobs N     cron job limit for a newly created target user (default 100)
   --domain HOST         additional hostname to bind (repeatable)
   --config PATH         r3panel config (default /etc/r3panel/r3panel.conf)
   --help, -h            show this help
@@ -54,6 +60,9 @@ while [ "$#" -gt 0 ]; do
         --source-user) [ "$#" -ge 2 ] || fail "--source-user needs a value"; SOURCE=$2; shift 2 ;;
         --password-file) [ "$#" -ge 2 ] || fail "--password-file needs a path"; PASSWORD_FILE=$2; shift 2 ;;
         --php) [ "$#" -ge 2 ] || fail "--php needs a version"; PHP_VERSION=$2; shift 2 ;;
+        --max-domains) [ "$#" -ge 2 ] || fail "--max-domains needs a number"; MAX_DOMAINS=$2; shift 2 ;;
+        --max-databases) [ "$#" -ge 2 ] || fail "--max-databases needs a number"; MAX_DATABASES=$2; shift 2 ;;
+        --max-cron-jobs) [ "$#" -ge 2 ] || fail "--max-cron-jobs needs a number"; MAX_CRON_JOBS=$2; shift 2 ;;
         --domain) [ "$#" -ge 2 ] || fail "--domain needs a host"; EXPLICIT_DOMAINS="${EXPLICIT_DOMAINS}
 $2"; shift 2 ;;
         --config) [ "$#" -ge 2 ] || fail "--config needs a path"; CONFIG=$2; shift 2 ;;
@@ -166,10 +175,17 @@ if ! user_exists; then
     [ -n "$PASSWORD_FILE" ] || fail "target user $TARGET does not exist; pass --password-file to create it"
     [ -r "$PASSWORD_FILE" ] || fail "password file is not readable: $PASSWORD_FILE"
     log "creating target user $TARGET"
+    for limit in "$MAX_DOMAINS" "$MAX_DATABASES" "$MAX_CRON_JOBS"; do
+        printf '%s\n' "$limit" | grep -Eq '^[0-9]+$' || fail "limits must be non-negative integers"
+    done
     if [ -n "${PHP_VERSION:-}" ]; then
-        r3panel_cmd user add "$TARGET" --php "$PHP_VERSION" < "$PASSWORD_FILE" >/dev/null
+        r3panel_cmd user add "$TARGET" --php "$PHP_VERSION" \
+            --max-domains "$MAX_DOMAINS" --max-databases "$MAX_DATABASES" \
+            --max-cron-jobs "$MAX_CRON_JOBS" < "$PASSWORD_FILE" >/dev/null
     else
-        r3panel_cmd user add "$TARGET" < "$PASSWORD_FILE" >/dev/null
+        r3panel_cmd user add "$TARGET" \
+            --max-domains "$MAX_DOMAINS" --max-databases "$MAX_DATABASES" \
+            --max-cron-jobs "$MAX_CRON_JOBS" < "$PASSWORD_FILE" >/dev/null
     fi
     wait_running
 else
