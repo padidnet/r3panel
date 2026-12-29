@@ -1472,7 +1472,6 @@ fn domain_route(
 }
 
 #[allow(clippy::cognitive_complexity)]
-#[allow(clippy::cognitive_complexity)]
 fn files_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let database = config.state_dir.join("state.db");
