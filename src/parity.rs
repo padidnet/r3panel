@@ -1194,7 +1194,7 @@ fn api_handler_allowed_fields_match_openapi_request_body_fields() {
         actual, expected,
         "API handler only(...) field lists drifted from OpenAPI request schemas"
     );
-    assert_eq!(expected.len(), 31);
+    assert_eq!(expected.len(), 32);
 }
 
 fn config_keys_from_rust(source: &str) -> BTreeSet<String> {

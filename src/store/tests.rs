@@ -1324,8 +1324,9 @@ fn v27_database_migrates_to_v28_with_backup_and_custom_tls_metadata() {
                          '8.2', 'stopped', 512, 0, 1, 1);
                  UPDATE meta SET value = '30001' WHERE key = 'next_id';
                  INSERT INTO domains
-                     (host, user_id, web_path, php, verify_token, status)
-                 VALUES ('shop.example.com', 30000, 'public_html', '8.2', 'token', 'pending');
+                     (host, user_id, web_path, php, verify_token)
+                 VALUES ('shop.example.com', 30000, 'public_html', '8.2',
+                         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
                  INSERT INTO account_backups (user_id, operation, archive_path, created_at)
                  VALUES (30000, 'backup', 'backup.tar.gz', 1);",
             )

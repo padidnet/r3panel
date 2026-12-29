@@ -3983,7 +3983,7 @@ fn custom_tls_import_is_validated_sealed_and_owner_scoped() {
     let body = json!({ "cert_pem": cert, "key_pem": key }).to_string();
     let path = format!("/v1/users/{}/domains/shop.example.com/tls/custom", alice.id);
     let forbidden = app.handle(authed("PUT", &path, &bob_cookie, &bob_csrf, Some(&body)));
-    assert_eq!(forbidden.status, 404, "{}", forbidden.body);
+    assert_eq!(forbidden.status, 403, "{}", forbidden.body);
     let missing = app.handle(authed("PUT", &path, &alice_cookie, &alice_csrf, Some("{}")));
     assert_eq!(missing.status, 400, "{}", missing.body);
     let partial = app.handle(authed(
