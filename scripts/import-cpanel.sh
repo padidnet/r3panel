@@ -184,11 +184,8 @@ else
     esac
 fi
 
-HOME_DIR=$(r3panel_cmd user list --json | tr ',' '\n' | awk -F'"' -v u="$TARGET" '
-    $2 == "username" && $4 == u { found=1 }
-    $2 == "root" { root=$4 }
-    END { if (found && root != "") print root }
-')
+USER_OBJECT=$(r3panel_cmd user list --json | sed 's/},{/}\n{/g' | grep -F "\"username\":\"$TARGET\"" | head -1)
+HOME_DIR=$(printf '%s\n' "$USER_OBJECT" | tr ',' '\n' | awk -F'"' '$2 == "root" { print $4; exit }')
 [ -n "$HOME_DIR" ] || HOME_DIR="/home/$TARGET"
 [ -d "$HOME_DIR" ] || fail "target home directory is missing: $HOME_DIR"
 
@@ -198,7 +195,8 @@ if [ -d "$SRC_ROOT/homedir" ]; then
     fi
     log "importing home files as $TARGET"
     tar -C "$SRC_ROOT/homedir" -cf - . | \
-        runuser -u "$TARGET" -- tar -C "$HOME_DIR" --no-same-owner --no-same-permissions -xf -
+        runuser -u "$TARGET" -- tar -C "$HOME_DIR" \
+            --no-same-owner --no-same-permissions --no-overwrite-dir --touch -xf -
 else
     warn "archive has no homedir; skipping home files"
 fi
