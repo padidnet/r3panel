@@ -359,7 +359,7 @@ export function PackageEditorModal(props: {
                 />
                 <ToggleRow
                   label="App hosting"
-                  description="Long-running Python, Node.js, Lua, binary or custom processes in a user network namespace."
+                  description="Long-running Python, Node.js, Lua, binary or custom processes. These run arbitrary tenant code on the shared host kernel (not containers/VMs); enable only for trusted accounts unless externally sandboxed."
                   checked={appsEnabled()}
                   onChange={(checked) =>
                     update("max_apps", checked ? "1" : "0")

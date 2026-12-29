@@ -67,6 +67,8 @@ Commands:
   domain route add|delete|list <user> <host> ... [--json]
                                   manage sub-path app/static routes on a domain
   domain verify <host>            queue a DNS verification attempt
+  domain tls-custom <user> <host> (--cert-file PATH --key-file PATH | --clear)
+                                  import or clear a customer certificate pair
   domain remove <host>            unbind a hostname
   domain list                     list bindings and status
   key list|add|remove <user> ...  manage a user's SSH public keys
@@ -1213,6 +1215,70 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
+        Some("tls-custom") => {
+            let id = resolve_user(
+                &store,
+                args.get(1).ok_or("domain tls-custom needs a username or id")?,
+            )?;
+            let host = args.get(2).ok_or("domain tls-custom needs a host")?;
+            let mut cert_pem: Option<String> = None;
+            let mut key_pem: Option<String> = None;
+            let mut clear = false;
+            let mut index = 3;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--clear" => {
+                        clear = true;
+                        index += 1;
+                    }
+                    "--cert-file" => {
+                        let path = args.get(index + 1).ok_or("--cert-file needs a path")?;
+                        cert_pem = Some(fs::read_to_string(path).map_err(|error| {
+                            format!("cannot read certificate file {path}: {error}")
+                        })?);
+                        index += 2;
+                    }
+                    "--key-file" => {
+                        let path = args.get(index + 1).ok_or("--key-file needs a path")?;
+                        key_pem = Some(
+                            fs::read_to_string(path)
+                                .map_err(|error| format!("cannot read key file {path}: {error}"))?,
+                        );
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown domain tls-custom option `{other}`").into()),
+                }
+            }
+            if clear && (cert_pem.is_some() || key_pem.is_some()) {
+                return Err("domain tls-custom accepts either --clear or certificate/key files".into());
+            }
+            if !clear && (cert_pem.is_none() || key_pem.is_none()) {
+                return Err(
+                    "domain tls-custom needs --cert-file and --key-file (or --clear)".into()
+                );
+            }
+            let cert = cert_pem.unwrap_or_default();
+            let key = key_pem.unwrap_or_default();
+            let domain = control::set_domain_custom_tls(
+                &mut store,
+                &config,
+                id,
+                host,
+                &cert,
+                &key,
+                None,
+                now()?,
+            )?;
+            if json {
+                print_json(present::domain(&domain));
+            } else {
+                println!(
+                    "domain {} tls source={} mode={} status={}",
+                    domain.host, domain.tls_source, domain.tls_mode, domain.tls_status
+                );
+            }
+            Ok(())
+        }
         Some("remove") => {
             let host = args.get(1).ok_or("domain remove needs a host")?;
             no_extra_args(&args, 2, "usage: domain remove <host> [--json]")?;
@@ -1257,7 +1323,7 @@ fn domain(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
-        _ => Err("usage: domain add|update <user> <host> [target options] | domain route add|delete|list <user> <host> ... | domain verify <host> | domain remove <host> | domain list".into()),
+        _ => Err("usage: domain add|update <user> <host> [target options] | domain route add|delete|list <user> <host> ... | domain verify <host> | domain tls-custom <user> <host> --cert-file PATH --key-file PATH | --clear | domain remove <host> | domain list".into()),
     }
 }
 

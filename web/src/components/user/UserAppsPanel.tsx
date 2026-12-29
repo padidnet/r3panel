@@ -168,6 +168,14 @@ export function UserAppsPanel(props: { user: User }) {
           </Button>
         }
       >
+        <div class="notice" role="note">
+          <strong>App hosting is shared-kernel tenant code, not a container or VM.</strong>
+          <span>
+            Python, Node.js, Lua, PHP workers, binaries and custom commands run as this account on the host kernel
+            (no CageFS/gVisor/Firecracker isolation). Enable apps only for trusted customers unless you provide
+            external sandboxing; use isolated PHP mode, resource slices and disk quotas for defense in depth.
+          </span>
+        </div>
         <Show when={apps.error}>
           <ErrorBanner message={apiErrorMessage(apps.error)} />
         </Show>
@@ -175,7 +183,7 @@ export function UserAppsPanel(props: { user: User }) {
           <DataTable columns={columns} rows={apps() ?? []} empty="No apps configured." />
         </Show>
         <p class="hint">
-          Commands run directly via systemd ExecStart (no shell); PHP apps resolve <code class="mono">php</code> to the account's configured CLI. Deploy runs Composer install in the app working directory as the tenant. Logs are written to <code class="mono">logs/apps/&lt;app&gt;.log</code>.
+          Commands run directly via systemd ExecStart (no shell); PHP apps resolve <code class="mono">php</code> to the account's configured CLI. Deploy runs Composer install in the app working directory as the tenant. Logs are captured by the root helper in the protected app log directory; enabling apps does not isolate tenant code from the host kernel.
         </p>
       </Card>
 

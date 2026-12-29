@@ -113,6 +113,11 @@ test -x /usr/local/sbin/r3panel-update
 test -f /etc/r3panel/release-key.pub.pem
 cmp -s "$REPO/scripts/release-key.pub.pem" /etc/r3panel/release-key.pub.pem
 test "$(stat -c %a /var/backups/r3panel)" = "700"
+test "$(stat -c '%U:%G %a' /var/log/r3panel/apps)" = "root:root 711"
+grep -q '^app_log_dir *= */var/log/r3panel/apps$' "$CONFIG"
+sh "$REPO/scripts/harden-host.sh" --dry-run >/tmp/harden-dry.log
+grep -q 'would write /etc/apt/apt.conf.d/20auto-upgrades' /tmp/harden-dry.log
+grep -q 'would write /etc/fail2ban/jail.d/r3panel.local' /tmp/harden-dry.log
 grep -q '^SystemCallFilter=@system-service @mount$' /etc/systemd/system/r3panel-helper.service
 grep -q '^ProtectSystem=no$' /etc/systemd/system/r3panel-helper.service
 ! grep -q '^PrivateTmp=yes$' /etc/systemd/system/r3panel-helper.service
@@ -146,6 +151,8 @@ sed -i \
     -e 's/^quota_backend.*/quota_backend = none/' \
     -e 's/^domain_verify_interval.*/domain_verify_interval = 0/' \
     -e 's|^dns_txt_bin.*|dns_txt_bin = /usr/local/bin/r3panel-test-dig|' \
+    -e 's|^backup_offsite_dir.*|backup_offsite_dir = /var/backups/r3panel/offsite|' \
+    -e 's|^backup_offsite_keep.*|backup_offsite_keep = 2|' \
     "$CONFIG"
 systemctl restart r3panel.service
 systemctl enable --now r3panel-queue.path r3panel-helper.timer
@@ -179,6 +186,9 @@ test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: $PANEL_HOST" https://1
 curl -sS -H "Host: $PANEL_HOST" "https://127.0.0.1:8443$UI_ASSET" -o /tmp/ui.js
 grep -Fq 'X-R3Panel-Account' /tmp/ui.js
 grep -Fq '/add-account' /tmp/ui.js
+grep -Fq 'Add a domain or subdomain' /tmp/ui.js
+grep -Fq 'Bring my own certificate' /tmp/ui.js
+grep -Fq 'shared-kernel tenant code' /tmp/ui.js
 curl -sS -D /tmp/ui-deep.headers -o /dev/null -H "Host: $PANEL_HOST" https://127.0.0.1:8443/users/30000
 grep -qi '^content-type: text/html' /tmp/ui-deep.headers
 grep -qi '^cache-control: no-store' /tmp/ui-deep.headers
@@ -729,7 +739,7 @@ grep -q '^max$' "$SLICE_CGROUP/pids.max"
 wait_for "nginx rate map cleared" grep -q " $SITE_HOST 0;" /etc/nginx/r3panel/generated/tenants.map
 
 r3panel --config "$CONFIG" status --json >/tmp/status.json
-jq -e '.schema_version == 27 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
+jq -e '.schema_version == 28 and .users_total >= 2 and .packages == 1 and .domains_total >= 1 and (.bandwidth_used_bytes >= 2097152) and .bandwidth_limited_users == 0' /tmp/status.json >/dev/null
 r3panel --config "$CONFIG" audit 5 --json >/tmp/audit.json
 jq -e 'length == 5' /tmp/audit.json >/dev/null
 r3panel --config "$CONFIG" audit 100 --json >/tmp/audit-all.json
@@ -745,7 +755,7 @@ grep -q 'r3panel_bandwidth_used_bytes{' /tmp/metrics.prom
 r3panel --config "$CONFIG" jobs --json >/tmp/jobs.json
 jq -e 'has("queue_pending") and has("active_rename_jobs")' /tmp/jobs.json >/dev/null
 root_api GET /v1/status >/tmp/status-api.json
-jq -e '.schema_version == 27 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
+jq -e '.schema_version == 28 and .packages == 1 and has("bandwidth_period") and has("bandwidth_used_bytes")' /tmp/status-api.json >/dev/null
 root_api GET /v1/audit/5 >/tmp/audit-api.json
 jq -e 'length > 0 and length <= 5' /tmp/audit-api.json >/dev/null
 root_api GET /v1/jobs >/tmp/jobs-api.json
@@ -860,6 +870,11 @@ test -n "$BACKUP_ARCHIVE"
 test -f "/home/store/$BACKUP_ARCHIVE"
 test "$(stat -c '%U' "/home/store/$BACKUP_ARCHIVE")" = "store"
 test "$(stat -c '%a' "/home/store/$BACKUP_ARCHIVE")" = "600"
+BACKUP_OFFSITE="$(r3panel --config "$CONFIG" backup list store --json | jq -r --argjson id "$BACKUP_JOB_ID" '.[] | select(.id == $id) | .offsite_path')"
+test -n "$BACKUP_OFFSITE"
+test -f "$BACKUP_OFFSITE"
+test "$(stat -c '%U:%G %a' "$BACKUP_OFFSITE")" = "root:root 600"
+cmp -s "/home/store/$BACKUP_ARCHIVE" "$BACKUP_OFFSITE"
 printf 'backup-probe-mutated\n' > /home/store/backup-probe.txt
 chown store:store /home/store/backup-probe.txt
 $MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; UPDATE backup_probe SET v='after-backup';"
@@ -889,10 +904,75 @@ grep -q '^backup-probe-original$' /home/store/backup-probe.txt
 test "$($MYSQL_BIN --protocol=socket -uroot -N -e 'SELECT v FROM store_shopdb.backup_probe')" = "before-backup"
 $MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.backup_probe"
 
+log "scheduled backup, off-host copy and restore drill"
+printf 'restore-drill-original\n' > /home/store/backup-drill.txt
+chown store:store /home/store/backup-drill.txt
+$MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; CREATE TABLE backup_drill (v VARCHAR(64)); DELETE FROM backup_drill; INSERT INTO backup_drill VALUES ('drill-before');"
+runuser -u r3panel -- sqlite3 /var/lib/r3panel/state.db \
+    "UPDATE account_backups SET created_at = created_at - 90000, finished_at = COALESCE(finished_at, started_at, created_at) - 90000;"
+sed -i 's/^backup_schedule_hours.*/backup_schedule_hours = 24/' "$CONFIG"
+run_helper
+wait_for "scheduled backup completed with off-host copy" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf backup list store --json |
+  jq -e --argjson old '"$BACKUP_JOB_ID"' '\''any(.[]; .operation == "backup" and .status == "completed" and .id > $old and .offsite_path != "" and .progress == 100)'\'' >/dev/null'
+SCHEDULED_JOB_ID="$(r3panel --config "$CONFIG" backup list store --json | jq -r --argjson old "$BACKUP_JOB_ID" '[.[] | select(.operation == "backup" and .status == "completed" and .id > $old and .offsite_path != "")] | sort_by(.id) | last | .id')"
+SCHEDULED_OFFSITE="$(r3panel --config "$CONFIG" backup list store --json | jq -r --argjson id "$SCHEDULED_JOB_ID" '.[] | select(.id == $id) | .offsite_path')"
+test -f "$SCHEDULED_OFFSITE"
+test "$(stat -c '%U:%G %a' "$SCHEDULED_OFFSITE")" = "root:root 600"
+case "$(basename "$SCHEDULED_OFFSITE")" in
+    r3panel-backup-*) ;;
+    *) echo "unexpected offsite archive name $SCHEDULED_OFFSITE" >&2; exit 1 ;;
+esac
+sed -i 's/^backup_schedule_hours.*/backup_schedule_hours = 0/' "$CONFIG"
+printf 'restore-drill-mutated\n' > /home/store/backup-drill.txt
+$MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; UPDATE backup_drill SET v='drill-after';"
+cp "$SCHEDULED_OFFSITE" /home/store/.r3panel/backups/restore-drill.tar.gz
+chown store:store /home/store/.r3panel/backups/restore-drill.tar.gz
+chmod 0600 /home/store/.r3panel/backups/restore-drill.tar.gz
+r3panel --config "$CONFIG" backup restore store --archive-path .r3panel/backups/restore-drill.tar.gz --confirm --json >/tmp/backup-drill.json
+DRILL_JOB_ID="$(jq -r .id /tmp/backup-drill.json)"
+run_helper
+wait_for "off-host restore drill completed" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf backup list store --json |
+  jq -e --argjson id '"$DRILL_JOB_ID"' '\''any(.[]; .id == $id and .status == "completed" and .progress == 100)'\'' >/dev/null'
+grep -q '^restore-drill-original$' /home/store/backup-drill.txt
+test "$($MYSQL_BIN --protocol=socket -uroot -N -e 'SELECT v FROM store_shopdb.backup_drill')" = "drill-before"
+$MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.backup_drill"
+rm -f /home/store/backup-drill.txt /home/store/.r3panel/backups/restore-drill.tar.gz
+
+log "custom certificate import, HTTPS activation and removal"
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$SITE_HOST" \
+    -addext "subjectAltName=DNS:$SITE_HOST" \
+    -keyout /tmp/site-custom.key -out /tmp/site-custom.crt >/tmp/site-custom.openssl 2>&1
+chmod 0644 /tmp/site-custom.crt /tmp/site-custom.key
+r3panel --config "$CONFIG" domain tls-custom store "$SITE_HOST" \
+    --cert-file /tmp/site-custom.crt --key-file /tmp/site-custom.key --json >/tmp/tls-custom.json
+jq -e '.tls_source == "custom" and .tls_mode == "on" and .tls_status == "pending"' /tmp/tls-custom.json >/dev/null
+run_helper
+wait_for "custom TLS active" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf domain list --json |
+  jq -e --arg host "'"$SITE_HOST"'" '\''any(.[]; .host == $host and .tls_source == "custom" and .tls_status == "active" and .tls_expires_at != null)'\'' >/dev/null'
+CERT_HASH="$(printf '%s' "$SITE_HOST" | sha256sum | cut -d" " -f1)"
+test -f "/etc/r3panel/tls/domains/$CERT_HASH/cert.pem"
+test "$(stat -c '%U:%G %a' "/etc/r3panel/tls/domains/$CERT_HASH/cert.pem")" = "root:root 644"
+test "$(stat -c '%U:%G %a' "/etc/r3panel/tls/domains/$CERT_HASH/key.pem")" = "root:root 600"
+grep -q "server_name $SITE_HOST;" /etc/nginx/r3panel/generated/tls.conf
+wait_for "HTTPS serves site with custom certificate" sh -c '
+  test "$(curl -sS -k --resolve "'"$SITE_HOST"':8444:127.0.0.1" "https://"'"$SITE_HOST"':8444/")" = "db-ok"'
+! runuser -u r3panel -- sqlite3 /var/lib/r3panel/state.db \
+    "SELECT ciphertext FROM domain_custom_tls WHERE domain_host = '$SITE_HOST';" | grep -q 'BEGIN CERTIFICATE'
+r3panel --config "$CONFIG" domain tls-custom store "$SITE_HOST" --clear --json >/tmp/tls-clear.json
+jq -e '.tls_source == "acme" and .tls_status == "pending"' /tmp/tls-clear.json >/dev/null
+r3panel --config "$CONFIG" domain update store "$SITE_HOST" --tls-mode off --json >/tmp/tls-off.json
+run_helper
+test ! -e "/etc/r3panel/tls/domains/$CERT_HASH/cert.pem"
+rm -f /tmp/site-custom.crt /tmp/site-custom.key /tmp/site-custom.openssl
+
 log "resource usage, log rotation and combined database quota"
-install -d -m 0700 -o store -g store /home/store/logs /home/store/logs/apps
-dd if=/dev/zero of=/home/store/logs/apps/rotate-probe.log bs=1048576 count=11 2>/dev/null
-chown store:store /home/store/logs/apps/rotate-probe.log
+mkdir -p /var/log/r3panel/apps/store
+dd if=/dev/zero of=/var/log/r3panel/apps/store/rotate-probe.log bs=1048576 count=11 2>/dev/null
+chown store:store /var/log/r3panel/apps/store/rotate-probe.log
+chmod 0600 /var/log/r3panel/apps/store/rotate-probe.log
 $MYSQL_BIN --protocol=socket -uroot -e "USE store_shopdb; CREATE TABLE IF NOT EXISTS quota_probe (v VARCHAR(32)); DELETE FROM quota_probe; INSERT INTO quota_probe VALUES ('ok'); ANALYZE TABLE quota_probe;"
 r3panel --config "$CONFIG" user override store --quota-mb 1 --json >/tmp/usage-quota.json
 jq -e '.effective.quota_mb == 1' /tmp/usage-quota.json >/dev/null
@@ -900,7 +980,7 @@ run_helper
 wait_for "usage snapshot recorded" sh -c '
   r3panel --config /etc/r3panel/r3panel.conf user usage store --json |
   jq -e '\''.updated_at > 0 and .disk_bytes > 0 and .database_bytes > 0 and .over_quota == true and .database_over_quota == true'\'' >/dev/null'
-test -f /home/store/logs/apps/rotate-probe.log.1
+test -f /var/log/r3panel/apps/store/rotate-probe.log.1
 root_api GET "/v1/users/$SHOP_ID/usage" >/tmp/usage-api.json
 jq -e '.over_quota == true and .database_over_quota == true and .app_log_bytes > 0 and .quota_mb == 1' /tmp/usage-api.json >/dev/null
 if runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "INSERT INTO quota_probe VALUES ('blocked')" >/dev/null 2>&1; then
@@ -916,7 +996,7 @@ wait_for "usage snapshot under quota" sh -c '
 runuser -u store -- "$MYSQL_BIN" --protocol=socket store_shopdb -e "INSERT INTO quota_probe VALUES ('restored')" >/dev/null
 test "$($MYSQL_BIN --protocol=socket -uroot -N -e "SELECT COUNT(*) FROM store_shopdb.quota_probe WHERE v='restored'")" = "1"
 $MYSQL_BIN --protocol=socket -uroot -e "DROP TABLE store_shopdb.quota_probe"
-rm -f /home/store/logs/apps/rotate-probe.log /home/store/logs/apps/rotate-probe.log.1
+rm -f /var/log/r3panel/apps/store/rotate-probe.log /var/log/r3panel/apps/store/rotate-probe.log.1
 
 log "PHP worker app, Composer deploy and worker diagnostics"
 r3panel --config "$CONFIG" user override store --max-apps 2 --json >/tmp/app-limit.json
@@ -958,7 +1038,13 @@ grep -q '^ExecStart="/usr/bin/php8.2" "worker.php"$' /etc/systemd/system/r3panel
 grep -q '^Restart=always$' /etc/systemd/system/r3panel-app-store-worker.service
 grep -q '^RestartSec=3$' /etc/systemd/system/r3panel-app-store-worker.service
 wait_for "PHP worker heartbeat" grep -q '^php-worker-ok$' /home/store/worker-heartbeat.txt
-wait_for "PHP worker app log" grep -q 'worker tick' /home/store/logs/apps/worker.log
+wait_for "PHP worker app log" grep -q 'worker tick' /var/log/r3panel/apps/store/worker.log
+test "$(stat -c '%U:%G %a' /var/log/r3panel/apps/store)" = "root:root 711"
+test "$(stat -c '%U' /var/log/r3panel/apps/store/worker.log)" = "store"
+test "$(stat -c '%a' /var/log/r3panel/apps/store/worker.log)" = "600"
+test "$(stat -c '%U:%G %a' /run/r3panel/store/env)" = "root:root 700"
+test "$(stat -c '%U:%G %a' /run/r3panel/store/env/worker.env)" = "root:root 600"
+test ! -e /home/store/logs/apps/worker.log
 root_api GET "/v1/users/$SHOP_ID/apps/$APP_ID/diagnostics" >/tmp/app-diag.json
 jq -e '.healthy == true and .status.state == "active" and .status.pid > 0 and .restart_policy == "always" and .restart_sec == 3 and (.log_lines | length) > 0 and .latest_deployment == null' /tmp/app-diag.json >/dev/null
 r3panel --config "$CONFIG" app diagnostics store worker --json >/tmp/app-diag-cli.json
@@ -1197,7 +1283,84 @@ r3panel --config "$CONFIG" user override store --clear-max-apps --json >/tmp/app
 run_helper
 test ! -e /etc/systemd/system/r3panel-app-store-worker.service
 r3panel --config "$CONFIG" app delete store worker --json >/tmp/app-delete.json
-rm -rf /home/store/worker /home/store/worker-heartbeat.txt /home/store/logs/apps/worker.log
+rm -rf /home/store/worker /home/store/worker-heartbeat.txt /var/log/r3panel/apps/store/worker.log
+
+log "cPanel archive importer, validation and unsafe archive rejection"
+rm -rf /tmp/cpanel-build /tmp/cpanel-bad
+mkdir -p /tmp/cpanel-build/cpmove-oldshop/homedir/public_html \
+    /tmp/cpanel-build/cpmove-oldshop/mysql \
+    /tmp/cpanel-build/cpmove-oldshop/cron \
+    /tmp/cpanel-build/cpmove-oldshop/sslcerts \
+    /tmp/cpanel-build/cpmove-oldshop/userdata
+cat > /tmp/cpanel-build/cpmove-oldshop/homedir/public_html/index.php <<'CPANELPHP'
+<?php echo 'imported-ok';
+CPANELPHP
+cat > /tmp/cpanel-build/cpmove-oldshop/mysql/oldshop_app.sql <<'CPANELSQL'
+CREATE TABLE imported_items (id INT PRIMARY KEY, label VARCHAR(32));
+INSERT INTO imported_items VALUES (1, 'from-cpanel');
+CPANELSQL
+cat > /tmp/cpanel-build/cpmove-oldshop/cron/oldshop <<'CPANELCRON'
+MAILTO=""
+*/15 * * * * echo imported-cron >/dev/null 2>&1
+CPANELCRON
+cat > /tmp/cpanel-build/cpmove-oldshop/userdata/oldshop <<'CPANELUSER'
+main_domain: migrated.test
+addon_domains:
+  - addon.migrated.test
+sub_domains:
+  - sub.migrated.test
+CPANELUSER
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=migrated.test" \
+    -addext "subjectAltName=DNS:migrated.test" \
+    -keyout /tmp/migrated.key -out /tmp/migrated.crt >/tmp/migrated.openssl 2>&1
+cp /tmp/migrated.crt /tmp/cpanel-build/cpmove-oldshop/sslcerts/migrated.test.crt
+cp /tmp/migrated.key /tmp/cpanel-build/cpmove-oldshop/sslcerts/migrated.test.key
+tar -czf /tmp/cpmove-oldshop.tar.gz -C /tmp/cpanel-build cpmove-oldshop
+printf '%s\n' 'migrated integration password 123' > /tmp/migrated.password
+"$REPO/scripts/import-cpanel.sh" --archive /tmp/cpmove-oldshop.tar.gz \
+    --username migrated --password-file /tmp/migrated.password --php 8.2 >/tmp/import.out
+cat /tmp/import.out
+grep -q 'databases=1 domains=3 cron=1 certificates=1' /tmp/import.out
+grep -q 'imported-ok' /home/migrated/public_html/index.php
+test "$(runuser -u migrated -- "$MYSQL_BIN" --protocol=socket migrated_app -N -e 'SELECT label FROM imported_items')" = "from-cpanel"
+r3panel --config "$CONFIG" database list migrated --json | jq -e 'any(.[]; .name == "migrated_app")' >/dev/null
+r3panel --config "$CONFIG" cron list migrated --json | jq -e 'length == 1 and .[0].schedule == "*/15 * * * *" and (.[0].command | contains("imported-cron"))' >/dev/null
+MIGRATED_ID="$(r3panel --config "$CONFIG" user list --json | jq -r '.[] | select(.username == "migrated") | .id')"
+r3panel --config "$CONFIG" domain list --json | jq -e --argjson id "$MIGRATED_ID" '
+  ([.[] | select(.user_id == $id) | .host] | sort) == ["addon.migrated.test", "migrated.test", "sub.migrated.test"]' >/dev/null
+run_helper
+wait_for "imported custom TLS active" sh -c '
+  r3panel --config /etc/r3panel/r3panel.conf domain list --json |
+  jq -e '\''any(.[]; .host == "migrated.test" and .tls_source == "custom" and .tls_status == "active")'\'' >/dev/null'
+mkdir -p /tmp/cpanel-bad/cpmove-evil/homedir
+ln -s /etc/passwd /tmp/cpanel-bad/cpmove-evil/homedir/leak
+tar -czf /tmp/cpmove-evil.tar.gz -C /tmp/cpanel-bad cpmove-evil
+if "$REPO/scripts/import-cpanel.sh" --archive /tmp/cpmove-evil.tar.gz \
+    --username badtarget --password-file /tmp/migrated.password >/tmp/import-bad.out 2>/tmp/import-bad.err; then
+    echo "importer accepted archive with symlink" >&2
+    exit 1
+fi
+grep -q 'symlinks\|special members' /tmp/import-bad.err
+python3 - <<'CPANELTRAVERSAL'
+import io
+import tarfile
+with tarfile.open('/tmp/cpmove-traversal.tar.gz', 'w:gz') as archive:
+    info = tarfile.TarInfo('../escape.txt')
+    data = b'escape'
+    info.size = len(data)
+    archive.addfile(info, io.BytesIO(data))
+CPANELTRAVERSAL
+if "$REPO/scripts/import-cpanel.sh" --archive /tmp/cpmove-traversal.tar.gz \
+    --username badtarget --password-file /tmp/migrated.password >/tmp/import-traversal.out 2>/tmp/import-traversal.err; then
+    echo "importer accepted traversal archive" >&2
+    exit 1
+fi
+grep -q 'unsafe archive member' /tmp/import-traversal.err
+! r3panel --config "$CONFIG" user list --json | grep -q '"username":"badtarget"'
+test ! -e /tmp/escape.txt
+rm -rf /tmp/cpanel-build /tmp/cpanel-bad /tmp/cpmove-oldshop.tar.gz \
+    /tmp/cpmove-evil.tar.gz /tmp/cpmove-traversal.tar.gz \
+    /tmp/migrated.crt /tmp/migrated.key /tmp/migrated.openssl /tmp/migrated.password
 
 log "multi-tenant hardening, load and capacity validation"
 # Tenant-isolation limits and request timeouts are part of the installed nginx
@@ -1385,7 +1548,7 @@ update_build_package() {
 case "\$1" in
     version) echo "r3panel $fake_version" ;;
     serve) exit 1 ;;
-    --config) echo '{"schema": 27}' ;;
+    --config) echo '{"schema": 28}' ;;
     *) exit 0 ;;
 esac
 FAKEBIN
@@ -1527,13 +1690,13 @@ update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
 root_api GET /v1/status >/tmp/update-status.json
-jq -e '.schema_version == 27 and .users_total >= 2' /tmp/update-status.json >/dev/null
+jq -e '.schema_version == 28 and .users_total >= 2' /tmp/update-status.json >/dev/null
 UPDATE_BACKUPS_AFTER="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | wc -l)"
 [ "$UPDATE_BACKUPS_AFTER" -eq "$((UPDATE_BACKUPS_BEFORE + 1))" ]
 UPDATE_SUCCESS_BACKUP="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n 1)"
 [ "$(stat -c %a "$UPDATE_SUCCESS_BACKUP")" = "700" ]
 grep -q '^status=installed$' "$UPDATE_SUCCESS_BACKUP/meta"
-grep -q '^schema_after=27$' "$UPDATE_SUCCESS_BACKUP/meta"
+grep -q '^schema_after=28$' "$UPDATE_SUCCESS_BACKUP/meta"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-helper"
 test -f "$UPDATE_SUCCESS_BACKUP/r3panel-update"

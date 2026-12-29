@@ -2144,7 +2144,6 @@ fn ensure_tree(
     home.ensure_child("public_html", web_mode, web_owner)?;
     let logs = home.ensure_child("logs", 0o700, own_owner)?;
     logs.ensure_child("cron", 0o700, own_owner)?;
-    logs.ensure_child("apps", 0o700, own_owner)?;
     Ok(home)
 }
 
@@ -2556,54 +2555,6 @@ fn remove_isolated_php(
     Ok(())
 }
 
-fn sync_app_dirs_acl(
-    config: &config::Config,
-    runner: &mut Runner,
-    user: &store::User,
-) -> Result<(), String> {
-    // The unprivileged panel service reads app logs without traversing the
-    // rest of the private home tree. Preserve 0700/0600 modes and grant
-    // path-specific ACLs for the `r3panel` service user instead.
-    let home = names::home(&config.user_root, &user.username);
-    let logs = home.join("logs");
-    let apps_dir = logs.join("apps");
-    for (path, permission) in [
-        (&home, "u:r3panel:--x"),
-        (&logs, "u:r3panel:--x"),
-        (&apps_dir, "u:r3panel:r-x"),
-    ] {
-        if path.exists() {
-            runner.exec(
-                "setfacl",
-                &["-m".into(), permission.into(), path.display().to_string()],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn sync_app_log_acl(
-    config: &config::Config,
-    runner: &mut Runner,
-    user: &store::User,
-    apps: &[store::App],
-) -> Result<(), String> {
-    for app in apps {
-        let log_path = names::app_log(&config.user_root, &user.username, &app.name);
-        if log_path.exists() {
-            runner.exec(
-                "setfacl",
-                &[
-                    "-m".into(),
-                    "u:r3panel:r--".into(),
-                    log_path.display().to_string(),
-                ],
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn write_app_env_file(
     config: &config::Config,
     runner: &Runner,
@@ -2612,33 +2563,76 @@ fn write_app_env_file(
 ) -> Result<PathBuf, String> {
     let env_text = apps::render_env_file(&app.env_json)
         .map_err(|error| format!("app {}: {error}", app.name))?;
-    let env_dir = names::app_env_dir(&config.run_dir, &user.username);
-    fs::create_dir_all(&env_dir).map_err(|error| format!("{}: {error}", env_dir.display()))?;
-    fs::set_permissions(&env_dir, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("{}: {error}", env_dir.display()))?;
-    let env_path = names::app_env_file(&config.run_dir, &user.username, &app.name);
-    let _ = write_atomic_file(&env_path, &env_text, 0o600)?;
-    if !runner.is_mock() {
-        let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
-        let _ = std::os::unix::fs::chown(&env_dir, Some(uid), Some(uid));
-        let _ = std::os::unix::fs::chown(&env_path, Some(uid), Some(uid));
-    }
-    Ok(env_path)
+    let root_owner = if runner.is_mock() { None } else { Some((0, 0)) };
+    let run = Dir::open(&config.run_dir)?;
+    let user_dir = run.child(&user.username)?;
+    let env_dir = user_dir.ensure_child("env", 0o700, root_owner)?;
+    let name = format!("{}.env", app.name);
+    let temporary = format!("{}.env.tmp", app.name);
+    env_dir.write_atomic(&name, &temporary, env_text.as_bytes(), 0o600, root_owner)?;
+    Ok(names::app_env_file(
+        &config.run_dir,
+        &user.username,
+        &app.name,
+    ))
 }
 
-fn read_log_tail(path: &Path, max_chars: usize) -> String {
-    const MAX_READ_BYTES: u64 = 64 * 1024;
-    let Ok(mut file) = fs::File::open(path) else {
-        return String::new();
-    };
-    let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    if len > MAX_READ_BYTES {
-        let _ = file.seek(std::io::SeekFrom::Start(len - MAX_READ_BYTES));
+fn ensure_app_log_root(path: &Path, runner: &Runner) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+                return Err(format!("{} is not a directory", path.display()));
+            }
+            if !runner.is_mock() && metadata.uid() != 0 {
+                return Err(format!("{} must be root-owned", path.display()));
+            }
+            if !runner.is_mock() && metadata.permissions().mode() & 0o022 != 0 {
+                return Err(format!(
+                    "{} must not be group/other writable",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o711))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok(())
+        }
+        Err(error) => Err(format!("{}: {error}", path.display())),
     }
-    let mut bytes = Vec::new();
-    let _ = file.take(MAX_READ_BYTES).read_to_end(&mut bytes);
-    let text = String::from_utf8_lossy(&bytes);
-    apps::tail_chars(&text, max_chars)
+}
+
+fn read_app_log_tail(
+    config: &config::Config,
+    username: &str,
+    app: &str,
+    max_chars: usize,
+) -> String {
+    const MAX_READ_BYTES: u64 = 64 * 1024;
+    let root = match Dir::open(&config.app_log_dir) {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("app log tail: {error}");
+            return String::new();
+        }
+    };
+    let user = match root.child(username) {
+        Ok(user) => user,
+        Err(_) => return String::new(),
+    };
+    match user.read_tail(&format!("{app}.log"), MAX_READ_BYTES) {
+        Ok(Some(bytes)) => {
+            let text = String::from_utf8_lossy(&bytes);
+            apps::tail_chars(&text, max_chars)
+        }
+        Ok(None) => String::new(),
+        Err(error) => {
+            eprintln!("app log tail for {username}/{app}: {error}");
+            String::new()
+        }
+    }
 }
 
 fn sample_app_status(
@@ -2737,8 +2731,8 @@ fn sample_app_status(
             512,
         );
     }
-    let log_path = names::app_log(&config.user_root, &user.username, &app.name);
-    status.log_tail = read_log_tail(&log_path, apps::APP_LOG_TAIL_CHARS);
+    status.log_tail =
+        read_app_log_tail(config, &user.username, &app.name, apps::APP_LOG_TAIL_CHARS);
     Ok(status)
 }
 
@@ -2763,6 +2757,10 @@ fn sync_apps(
         Some((user.id as u32, user.id as u32))
     };
     if active && limits.max_apps > 0 {
+        ensure_app_log_root(&config.app_log_dir, runner)?;
+        let log_root = Dir::open(&config.app_log_dir)?;
+        let log_owner = if runner.is_mock() { None } else { Some((0, 0)) };
+        let user_logs = log_root.ensure_child(&user.username, 0o711, log_owner)?;
         for app in apps_list.iter().take(limits.max_apps as usize) {
             if !app.enabled || !app.autostart {
                 continue;
@@ -2791,27 +2789,7 @@ fn sync_apps(
             .map_err(|error| format!("app {}: {error}", app.name))?;
             desired_ids.insert(app.id);
             write_app_env_file(config, runner, user, app)?;
-            let log_path = names::app_log(&config.user_root, &user.username, &app.name);
-            if let Some(parent) = log_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|error| format!("{}: {error}", parent.display()))?;
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                    .map_err(|error| format!("{}: {error}", parent.display()))?;
-            }
-            if !log_path.exists() {
-                fs::write(&log_path, b"")
-                    .map_err(|error| format!("{}: {error}", log_path.display()))?;
-                fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600))
-                    .map_err(|error| format!("{}: {error}", log_path.display()))?;
-            }
-            if !runner.is_mock() {
-                if let Some((uid, gid)) = owner {
-                    let _ = std::os::unix::fs::chown(&log_path, Some(uid), Some(gid));
-                    if let Some(parent) = log_path.parent() {
-                        let _ = std::os::unix::fs::chown(parent, Some(uid), Some(gid));
-                    }
-                }
-            }
+            user_logs.ensure_file(&format!("{}.log", app.name), 0o600, owner)?;
             let unit = names::app_service(&user.username, &app.name);
             let unit_path = config.systemd_unit_dir.join(&unit);
             let unit_text = plan::app_unit(user, app, config)?;
@@ -2834,10 +2812,6 @@ fn sync_apps(
                 let _ = write_atomic_file(&stamp, &stamp_value, 0o644)?;
             }
         }
-    }
-    if !apps_list.is_empty() {
-        sync_app_dirs_acl(config, runner, user)?;
-        sync_app_log_acl(config, runner, user, &apps_list)?;
     }
     for app in &apps_list {
         if desired_ids.contains(&app.id) {
@@ -3516,7 +3490,7 @@ fn execute_backup_job(
     config: &config::Config,
     store: &mut store::Store,
     job: &store::AccountBackup,
-) -> Result<(String, u64, String), String> {
+) -> Result<(String, String, u64, String), String> {
     let user = store
         .user(job.user_id)
         .map_err(|error| error.to_string())?
@@ -3548,7 +3522,7 @@ fn execute_backup_job(
     fs::create_dir(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
     fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("{}: {error}", stage.display()))?;
-    let result = (|| -> Result<(String, u64, String), String> {
+    let result = (|| -> Result<(String, String, u64, String), String> {
         let manifest = backups::manifest_json(&user.username, job.created_at, &databases)
             .map_err(|error| error.to_string())?;
         fs::write(stage.join("manifest.json"), manifest.as_bytes())
@@ -3621,7 +3595,9 @@ fn execute_backup_job(
             .map_err(|error| format!("{}: {error}", final_path.display()))?;
         std::os::unix::fs::chown(&final_path, Some(uid), Some(gid))
             .map_err(|error| format!("{}: {error}", final_path.display()))?;
-        Ok((relative, size, checksum))
+        let offsite =
+            copy_backup_offsite(config, &user.username, &home, &relative, size, &checksum)?;
+        Ok((relative, offsite, size, checksum))
     })();
     let _ = fs::remove_dir_all(&stage);
     result
@@ -3649,11 +3625,79 @@ fn ensure_private_root_work(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::cognitive_complexity)]
+fn copy_backup_offsite(
+    config: &config::Config,
+    username: &str,
+    home: &Path,
+    relative: &str,
+    size: u64,
+    checksum: &str,
+) -> Result<String, String> {
+    if config.backup_offsite_dir.as_os_str().is_empty() {
+        return Ok(String::new());
+    }
+    ensure_private_root_work(&config.backup_offsite_dir)?;
+    let root = Dir::open(&config.backup_offsite_dir)?;
+    let root_owner = if cfg!(test) { None } else { Some((0, 0)) };
+    let user_dir = root.ensure_child(username, 0o700, root_owner)?;
+    let home_dir = Dir::open(home)?;
+    let state_dir = home_dir.child(".r3panel")?;
+    let backups_dir = state_dir.child("backups")?;
+    let source_name = Path::new(relative)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "backup archive has no file name".to_string())?;
+    let temporary = format!(".{source_name}.offsite.tmp");
+    let copied = user_dir.copy_from(&backups_dir, source_name, &temporary, 0o600, root_owner)?;
+    if copied != size {
+        let _ = user_dir.remove_file(&temporary);
+        return Err(format!(
+            "offsite backup copy size mismatch: expected {size}, copied {copied}"
+        ));
+    }
+    let temporary_path = config.backup_offsite_dir.join(username).join(&temporary);
+    let offsite_checksum = match sha256_file(&temporary_path) {
+        Ok(checksum) => checksum,
+        Err(error) => {
+            let _ = user_dir.remove_file(&temporary);
+            return Err(error);
+        }
+    };
+    if offsite_checksum != checksum {
+        let _ = user_dir.remove_file(&temporary);
+        return Err("offsite backup checksum verification failed".to_string());
+    }
+    user_dir.rename(&temporary, source_name)?;
+    if config.backup_offsite_keep > 0 {
+        let keep = config.backup_offsite_keep as usize;
+        let mut copies: Vec<(i64, String)> = user_dir
+            .entry_names()?
+            .into_iter()
+            .filter_map(|name| {
+                if !name.ends_with(".tar.gz") {
+                    return None;
+                }
+                let rest = name.strip_prefix("r3panel-backup-")?;
+                let id = rest.split('-').next()?.parse::<i64>().ok()?;
+                Some((id, name))
+            })
+            .collect();
+        copies.sort();
+        let remove_count = copies.len().saturating_sub(keep);
+        for (_, name) in copies.into_iter().take(remove_count) {
+            let _ = user_dir.remove_file(&name);
+        }
+    }
+    let offsite_path = config.backup_offsite_dir.join(username).join(source_name);
+    Ok(offsite_path.display().to_string())
+}
+
 fn execute_restore_job(
     config: &config::Config,
     store: &mut store::Store,
     job: &store::AccountBackup,
-) -> Result<(String, u64, String), String> {
+) -> Result<(String, String, u64, String), String> {
     let user = store
         .user(job.user_id)
         .map_err(|error| error.to_string())?
@@ -3746,11 +3790,31 @@ fn execute_restore_job(
         .map_err(|error| format!("{}: {error}", archive.display()))?
         .len();
     let checksum = sha256_file(&archive)?;
-    Ok((relative, size, checksum))
+    Ok((relative, String::new(), size, checksum))
 }
 
 fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result<(), String> {
     let now = now();
+    if config.backup_schedule_hours > 0 {
+        let interval = i64::try_from(config.backup_schedule_hours)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(3_600);
+        let scheduled = store
+            .schedule_due_account_backups(interval, now)
+            .map_err(|error| error.to_string())?;
+        for job in scheduled {
+            let _ = store.audit(
+                None,
+                Some(job.user_id),
+                "backup.scheduled",
+                &format!(
+                    "job {} interval_hours={}",
+                    job.id, config.backup_schedule_hours
+                ),
+                now,
+            );
+        }
+    }
     let ids = store
         .recover_pending_account_backups(now)
         .map_err(|error| error.to_string())?;
@@ -3767,9 +3831,9 @@ fn sync_backup_jobs(config: &config::Config, store: &mut store::Store) -> Result
             other => Err(format!("unknown backup operation {other}")),
         };
         match result {
-            Ok((path, size, checksum)) => {
+            Ok((path, offsite, size, checksum)) => {
                 store
-                    .complete_account_backup(job.id, &path, size, &checksum, now)
+                    .complete_account_backup(job.id, &path, &offsite, size, &checksum, now)
                     .map_err(|error| error.to_string())?;
                 let _ = store.audit(
                     None,
@@ -3923,7 +3987,11 @@ FROM information_schema.tables GROUP BY table_schema";
                 .set_database_size(database.id, bytes)
                 .map_err(|error| error.to_string())?;
         }
-        let app_log_bytes = rotate_log_dir(config, &home.join("logs").join("apps"), now)?;
+        let app_log_bytes = rotate_log_dir(
+            config,
+            &names::app_log_dir(&config.app_log_dir, &user.username),
+            now,
+        )?;
         let cron_log_bytes = rotate_log_dir(config, &home.join("logs").join("cron"), now)?;
         let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
         let cgroup = PathBuf::from("/sys/fs/cgroup/user.slice").join(format!("user-{uid}.slice"));
@@ -4215,6 +4283,114 @@ fn issue_domain_certificate(
     Ok(expiry)
 }
 
+#[allow(clippy::cognitive_complexity)]
+fn install_custom_certificate(
+    config: &config::Config,
+    runner: &mut Runner,
+    host: &str,
+    cert: &[u8],
+    key: &[u8],
+) -> Result<i64, String> {
+    let dir = config.tls_domains_dir.join(names::tls_domain_id(host));
+    ensure_private_dir(&dir)?;
+    let cert_tmp = dir.join(".custom-cert.tmp");
+    let key_tmp = dir.join(".custom-key.tmp");
+    let _ = fs::remove_file(&cert_tmp);
+    let _ = fs::remove_file(&key_tmp);
+    let cert_path = write_temp_file(&dir, ".custom-cert.tmp", 0o600, cert)?;
+    let key_path = match write_temp_file(&dir, ".custom-key.tmp", 0o600, key) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = fs::remove_file(&cert_path);
+            return Err(error);
+        }
+    };
+    let validation = (|| -> Result<i64, String> {
+        let cert_text = cert_path.display().to_string();
+        let key_text = key_path.display().to_string();
+        runner.exec(
+            &config.openssl_bin,
+            &[
+                "x509".into(),
+                "-in".into(),
+                cert_text.clone(),
+                "-noout".into(),
+                "-checkend".into(),
+                "0".into(),
+            ],
+        )?;
+        runner.exec(
+            &config.openssl_bin,
+            &[
+                "pkey".into(),
+                "-in".into(),
+                key_text.clone(),
+                "-noout".into(),
+            ],
+        )?;
+        runner.exec(
+            &config.openssl_bin,
+            &[
+                "x509".into(),
+                "-in".into(),
+                cert_text.clone(),
+                "-noout".into(),
+                "-checkhost".into(),
+                host.to_string(),
+            ],
+        )?;
+        let cert_pub = runner
+            .output(
+                &config.openssl_bin,
+                &[
+                    "x509".into(),
+                    "-in".into(),
+                    cert_text,
+                    "-pubkey".into(),
+                    "-noout".into(),
+                ],
+            )?
+            .ok_or_else(|| "could not read certificate public key".to_string())?;
+        let key_pub = runner
+            .output(
+                &config.openssl_bin,
+                &["pkey".into(), "-in".into(), key_text, "-pubout".into()],
+            )?
+            .ok_or_else(|| "could not read private key public key".to_string())?;
+        if cert_pub.trim() != key_pub.trim() {
+            return Err("certificate and private key do not match".to_string());
+        }
+        let expiry = certificate_expiry(config, runner, &cert_path)
+            .ok_or_else(|| "could not parse certificate expiry".to_string())?;
+        if expiry <= now() {
+            return Err("certificate is already expired".to_string());
+        }
+        Ok(expiry)
+    })();
+    let expiry = match validation {
+        Ok(expiry) => expiry,
+        Err(error) => {
+            let _ = fs::remove_file(&cert_path);
+            let _ = fs::remove_file(&key_path);
+            return Err(error);
+        }
+    };
+    if let Err(error) = fs::rename(&cert_path, dir.join("cert.pem")) {
+        let _ = fs::remove_file(&cert_path);
+        let _ = fs::remove_file(&key_path);
+        return Err(format!("{}: {error}", dir.join("cert.pem").display()));
+    }
+    if let Err(error) = fs::rename(&key_path, dir.join("key.pem")) {
+        let _ = fs::remove_file(&key_path);
+        return Err(format!("{}: {error}", dir.join("key.pem").display()));
+    }
+    fs::set_permissions(dir.join("cert.pem"), fs::Permissions::from_mode(0o644))
+        .map_err(|error| format!("{}: {error}", dir.join("cert.pem").display()))?;
+    fs::set_permissions(dir.join("key.pem"), fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("{}: {error}", dir.join("key.pem").display()))?;
+    Ok(expiry)
+}
+
 fn cleanup_tls_dirs(config: &config::Config, keep: &std::collections::BTreeSet<String>) {
     let entries = match fs::read_dir(&config.tls_domains_dir) {
         Ok(entries) => entries,
@@ -4239,6 +4415,7 @@ fn cleanup_tls_dirs(config: &config::Config, keep: &std::collections::BTreeSet<S
     }
 }
 
+#[allow(clippy::cognitive_complexity)]
 fn sync_tls(
     config: &config::Config,
     store: &mut store::Store,
@@ -4288,6 +4465,89 @@ fn sync_tls(
         let dir = config.tls_domains_dir.join(&id);
         let cert_path = dir.join("cert.pem");
         let key_path = dir.join("key.pem");
+        if let Some(sealed) = store
+            .domain_custom_tls(&domain.host)
+            .map_err(|error| error.to_string())?
+        {
+            let verified_ok = verified
+                .get(&domain.host)
+                .map_err(|error| error.to_string())?
+                .is_some_and(|entry| {
+                    entry.tenant_id == domain.user_id && entry.token == domain.token
+                });
+            let outcome = (|| -> Result<i64, String> {
+                let secret_key = secrets::SecretKey::load(&config.state_dir)
+                    .map_err(|error| error.to_string())?;
+                let plaintext = secret_key
+                    .open(&tls::custom_tls_aad(&domain.host), &sealed)
+                    .map_err(|error| error.to_string())?;
+                let bundle: Value = serde_json::from_str(&plaintext)
+                    .map_err(|_| "sealed certificate bundle is invalid".to_string())?;
+                let cert = bundle
+                    .get("cert")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "sealed certificate bundle has no cert".to_string())?;
+                let key = bundle
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "sealed certificate bundle has no key".to_string())?;
+                install_custom_certificate(
+                    config,
+                    runner,
+                    &domain.host,
+                    cert.as_bytes(),
+                    key.as_bytes(),
+                )
+            })();
+            let (status, expires, error) = match outcome {
+                Ok(expiry) => ("active".to_string(), Some(expiry), String::new()),
+                Err(failure) => ("error".to_string(), None, tls::short_error(&failure, 512)),
+            };
+            let unchanged = status == domain.tls_status
+                && expires == domain.tls_expires_at
+                && error == domain.tls_error;
+            let checked = if unchanged {
+                domain.tls_checked_at
+            } else {
+                Some(now)
+            };
+            if status == "active" && verified_ok && cert_path.is_file() && key_path.is_file() {
+                active_sites.push(plan::TlsSite {
+                    host: domain.host.clone(),
+                    cert_path,
+                    key_path,
+                });
+            }
+            if !unchanged || checked != domain.tls_checked_at {
+                store
+                    .update_domain_tls(
+                        &domain.host,
+                        &domain.tls_mode,
+                        &status,
+                        expires,
+                        checked,
+                        &error,
+                    )
+                    .map_err(|error| error.to_string())?;
+                if status != domain.tls_status {
+                    let action = match status.as_str() {
+                        "active" => "domain.tls.active",
+                        "error" => "domain.tls.error",
+                        _ => "domain.tls.pending",
+                    };
+                    let detail = if error.is_empty() {
+                        domain.host.clone()
+                    } else {
+                        format!("{}: {}", domain.host, error)
+                    };
+                    store
+                        .audit(None, Some(domain.user_id), action, &detail, now)
+                        .map_err(|error| error.to_string())?;
+                }
+                changed = true;
+            }
+            continue;
+        }
         let existing_expiry = if cert_path.is_file() && key_path.is_file() {
             certificate_expiry(config, runner, &cert_path)
         } else {

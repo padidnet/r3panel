@@ -1,5 +1,8 @@
 # Deployment
 
+For patch cadence, host hardening, fail2ban/WAF, backup/restore drills,
+monitoring/on-call and cPanel migration procedures see `docs/operations.md`.
+
 r3panel expects a Linux 5.6+ host (`openat2` for the helper's no-follow path
 operations), systemd, nginx, php-fpm, MariaDB, the standard `cron` daemon and
 filesystem project quotas. Debian 12/13 are the reference platforms.
@@ -111,6 +114,10 @@ log_retention_days = 14
 quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
 backup_work_dir = /var/backups/r3panel/work
+app_log_dir     = /var/log/r3panel/apps
+backup_schedule_hours = 0
+backup_offsite_dir =
+backup_offsite_keep = 14
 dns_txt_bin     = dig
 domain_verify_interval = 300
 domain_reverify_days = 30
@@ -471,7 +478,11 @@ acme_renew_days = 30
 openssl_bin     = openssl
 ```
 
-Install `lego` root-owned at `/usr/local/bin/lego` (or update `acme_lego_bin`), set `acme_enabled = true` and a valid `acme_email`, then rerun `scripts/install.sh` or ensure the installed nginx config includes `generated/tls.conf`, `generated/tenants.map` carries `$r3panel_https_redirect`, and `locations.conf` has the redirect checks (the installer updates these files). Point the domain's DNS at this host and verify it before enabling TLS; HTTP-01 requires port 80 to reach nginx and wildcard/dns-01 is not supported yet. The helper issues a certificate when verified and either pending or within `acme_renew_days` of expiry, retries failed attempts hourly, installs `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, regenerates `/etc/nginx/r3panel/generated/tls.conf` (default server rejects unknown SNI; `tls_port`, default 443 / installer `--tls-port`, selects the listener port for all per-domain HTTPS server blocks), and reloads nginx. `tls_mode=redirect` adds HTTP→HTTPS 301 redirects only while a certificate is active; ACME challenges stay reachable over HTTP. Certificates are never placed in user homes or SQLite.
+Install `lego` root-owned at `/usr/local/bin/lego` (or update `acme_lego_bin`), set `acme_enabled = true` and a valid `acme_email`, then rerun `scripts/install.sh` or ensure the installed nginx config includes `generated/tls.conf`, `generated/tenants.map` carries `$r3panel_https_redirect`, and `locations.conf` has the redirect checks (the installer updates these files). Point the domain's DNS at this host and verify it before enabling TLS; HTTP-01 requires port 80 to reach nginx and wildcard/dns-01 is not supported yet. The helper issues a certificate when verified and either pending or within `acme_renew_days` of expiry, retries failed attempts hourly, installs `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, regenerates `/etc/nginx/r3panel/generated/tls.conf` (default server rejects unknown SNI; `tls_port`, default 443 / installer `--tls-port`, selects the listener port for all per-domain HTTPS server blocks), and reloads nginx. `tls_mode=redirect` adds HTTP→HTTPS 301 redirects only while a certificate is active; ACME challenges stay reachable over HTTP. Certificate files are never placed in user homes; ACME state files stay root-only on disk.
+
+**Domain onboarding flow and DNS TXT + ACME + port 80:** After login, a customer opens Domains → Add domain and follows the three-step wizard: (1) choose APEX (`example.com`) or subdomain (`shop.example.com`) plus PHP/static/app target and web directory, (2) create the binding and publish the ownership TXT record shown with copy buttons (`_r3panel.<host>` = `r3panel-verify=<token>`), then press Verify while the panel/helper checks `dns_txt_bin` (`dig +short TXT`); (3) choose Off, automatic Let's Encrypt via `lego` HTTP-01 (`tls_mode=on|redirect`; requires `acme_enabled=true`, `acme_email`, root-owned `lego`, and public port 80 reaching nginx's `/.well-known/acme-challenge/` webroot), or upload a custom certificate. For DNS routing, create an `A`/`AAAA` record for the APEX (`@`) or subdomain label pointing at the hosting server (or a CNAME for subdomains) only after the TXT proof is verified; the root helper re-validates TXT records on `domain_reverify_days` and routes only verified names. Plain HTTP ACME challenges are served before host routing from `/var/lib/r3panel-acme-www`; do not run `lego` standalone because it would steal port 80 from nginx. The installer wires `generated/tls.conf`, `generated/tenants.map` HTTPS redirects, and the `lego` binary check; `scripts/acme-deploy.sh` is for the panel's own IP certificate and is separate from per-domain `lego` issuance (the helper invokes `lego run --server ... --domains <host> --http --http.webroot ... --path ... --force-cert-domains` with fixed argv).
+
+**Custom certificates (schema v28):** `PUT /v1/users/{user_id}/domains/{host}/tls/custom` with `{"cert_pem":"-----BEGIN CERTIFICATE-----...","key_pem":"-----BEGIN PRIVATE KEY-----..."}` (or CLI `r3panel domain tls-custom <user> <host> --cert-file PATH --key-file PATH`, TUI action, or the WebUI wizard/edit dialog) validates PEM shape in control, seals the bundle with `secrets.key` using AAD `r3panel-domain-tls:<host>`, marks `tls_source=custom` and `tls_mode=on` if it was off, and queues the helper. The helper decrypts in root context, validates with OpenSSL (`x509 -checkend 0`, `-checkhost <host>`, `pkey`, public-key match, expiry), atomically installs root-only `cert.pem`/`key.pem` under `/etc/r3panel/tls/domains/<sha256(host)>/`, updates `tls_status`/`tls_expires_at`/`tls_error`, and reloads nginx. Invalid/expired/mismatched/wrong-host certificates fail closed with status `error`; custom certificates take precedence over ACME issuance and are not auto-renewed. Submitting empty `cert_pem` and `key_pem` (CLI `--clear`, WebUI Remove custom certificate) clears the sealed row and returns the domain to ACME/mode state. Certificates are never stored in plaintext in SQLite or user homes.
 
 ### Panel and operator-managed TLS
 
@@ -1293,6 +1304,8 @@ API equivalents are `GET/POST /v1/users/{user_id}/backups` and `POST /v1/users/{
 
 Backups archive `manifest.json` (`format=r3panel-backup`, version 1, username, created timestamp, sorted database list), `home/...` (all home files excluding `.r3panel`) and `databases/<dbname>.sql` dumps into `<home>/.r3panel/backups/r3panel-backup-<job>-<created>.tar.gz`. The archive is root-staged under `backup_work_dir` (`/var/backups/r3panel/work`), written root-owned to the user's backup directory, chowned to the tenant (`0600`), and counts against filesystem quota. The user can download/upload archives through Files/WebDAV/SFTP. Database dumps are produced by `mysqldump` running with the tenant uid/gid over the unix socket (so only that tenant's databases and privileges are available); the manifest/checksum/size and status are recorded on completion.
 
+**Scheduled and off-host backups (schema v28):** `backup_schedule_hours` (0 disables; otherwise the hourly helper timer queues a backup for every non-deleted, non-suspended account whose latest backup job is older than the interval and has no active job). `backup_offsite_dir` enables root-owned off-host copies: after the local archive is complete the helper copies it atomically to `<backup_offsite_dir>/<username>/r3panel-backup-<job>-<created>.tar.gz`, verifies byte size and SHA-256 against the local archive, prunes older copies to keep the newest `backup_offsite_keep` (0 keeps all), and records `offsite_path` on the job/API/CLI/WebUI. An offsite copy or checksum failure fails the job (`backup.failed` audit and user notification) while leaving the local archive for diagnosis. Restore procedure and tested offsite-copy drill are documented in `docs/operations.md`; `scripts/integration.sh` restores from a copied-offsite archive and verifies files and database rows.
+
 Restore/import requires `confirm:true`, either a completed `backup_id` or a relative regular-file `archive_path` under the same user's home. The helper validates the manifest username, archive member listing (only `manifest.json`, `home/*`, and `databases/<name>.sql`; no absolute/`..`/backslash/control paths), database files match the manifest, and every database is active and owned by the account. It extracts `home/*` as the tenant uid/gid with `--no-same-owner --no-same-permissions`, then pipes each SQL member through `tar -xOzf` into the MariaDB client running as the tenant uid (never root SQL import). Existing files/tables for the archive are overwritten; extra tables/files are left untouched. Cross-install migration uses the same archive with the same username; create the target databases first. Restore does not roll back automatically, so take a fresh backup before destructive restores. Failed jobs record a bounded error; interrupted running jobs are marked failed on the next helper invocation. The existing per-database metadata endpoints remain for lightweight external backup bookkeeping.
 
 ## 14. Cron dispatch
@@ -1421,11 +1434,16 @@ configured CLI basename, for example `php8.2`); the helper/validator resolves
 `/usr/bin/php{version}`), requires PHP hosting enabled and configured for the
 account, and emits that absolute CLI path in `ExecStart` — other runtimes keep
 direct executable resolution. Environment JSON is stored and written as a
-root-owned `0600` environment file in the run directory; app logs append to
-`<home>/logs/apps/<app>.log` and the helper captures a bounded tail (12000
-characters) into `app_status.log_tail` during reconcile for the home-isolated
-`r3panel` service user (home/`logs` remain `0700`, log files `0600`; local
-CLI reads without a snapshot fall back to the log file). An optional port (1024–65535)
+root-owned `0600` environment file in root-owned `<run_dir>/<username>/env/`;
+app logs append to the root-owned directory tree `app_log_dir`
+(`/var/log/r3panel/apps/<username>/<app>.log`, directory `0711` root-owned,
+log file `0600` owned by the tenant) and the helper captures a bounded tail
+(12000 characters) into `app_status.log_tail` during reconcile for the
+home-isolated `r3panel` service user. Helper app log/env creation and tail reads
+use `openat2` no-follow operations and reject symlinks; the legacy per-user
+`logs/apps` ACL/manual paths are no longer used for app logs.
+
+An optional port (1024–65535)
 allows a domain or route to reverse-proxy to the app through its veth address;
 with no port the app is a worker/bot. `autostart` controls whether enabling the
 user starts the app; `enabled`/start/stop/restart actions converge the unit.
@@ -1589,7 +1607,11 @@ The helper records a latest usage snapshot per user (`user_usage`, schema v25; `
 
 **Combined quota and database enforcement:** the existing `quota_mb` is the account's combined disk allowance; database bytes now count toward it alongside home files. When `quota_mb > 0` and home + database bytes exceed it and the user has active databases, the helper rebuilds grants for the base account and password database accounts so they retain only recovery privileges (`SELECT`, `DELETE`, `DROP`, `SHOW VIEW`, `EXECUTE`) — applications cannot insert/update/create/alter and get permission errors until usage falls below the quota or the operator raises it. When usage returns under quota (or quota becomes unlimited), full database privileges are restored. The transition is audited as `quota.database`; `over_quota`/`database_over_quota` are shown in the API/CLI/WebUI. Existing kernel filesystem quotas still enforce home usage immediately; database enforcement is periodic (helper reconcile/timer).
 
-**Log rotation/retention:** app logs under `<home>/logs/apps/*.log` and cron logs under `<home>/logs/cron/*.log` are rotated by the helper when larger than `log_max_mb` (default 10 MiB) to `<name>.log.1`; rotated `.1` files older than `log_retention_days` (default 14) are deleted. `app_log_bytes`/`cron_log_bytes` in the usage snapshot are measured after rotation. Other files, symlinks and directories are left untouched.
+**Host operations:** patch cadence, fail2ban/WAF, on-call monitoring, scheduled/offsite backup drill and the optional `scripts/harden-host.sh` helper are documented in `docs/operations.md`.
+
+**cPanel archive importer (`scripts/import-cpanel.sh`):** root-only migration helper for a documented cpmove subset. It validates `cpmove-<source>.tar.gz` members (regular files/directories only; rejects symlinks, hardlinks, special files, absolute paths and `..`), extracts into a root-only `0700` staging directory, creates/starts the target account if `--password-file` is supplied, copies `homedir/` as the target uid, imports `mysql/` or `mysql5/` `<source>_<suffix>.sql[.gz]` dumps into prefixed tenant databases as the tenant (rejecting dumps with `CREATE/DROP DATABASE` or `USE`), imports `userdata/<source>` `main_domain`/`addon_domains`/`sub_domains` plus `--domain` overrides as pending domain bindings, imports standard 5-field `cron/<source>` entries via the cron control layer (warns/skips environment and `@special` lines), and seals `sslcerts/<host>.crt` + `.key` (+ optional `.cabundle`) through the custom TLS control path. It prints a summary and reminds the operator to publish `_r3panel.<host>` TXT records and run `r3panel domain verify <host>`. Unsupported cPanel features (email, DNS zones, FTP, reseller/package hierarchy, remote MySQL users, arbitrary docroots) are documented in `docs/operations.md`; integration builds a synthetic archive and verifies imported files, SQL rows, cron rows, domains and SSL, plus rejection of a traversal/symlink archive.
+
+**Log rotation/retention:** app logs under `app_log_dir/<username>/*.log` and cron logs under `<home>/logs/cron/*.log` are rotated by the helper when larger than `log_max_mb` (default 10 MiB) to `<name>.log.1`; rotated `.1` files older than `log_retention_days` (default 14) are deleted. `app_log_bytes`/`cron_log_bytes` in the usage snapshot are measured after rotation. Other files, symlinks and directories are left untouched.
 
 ### Resource isolation and HTTP rate shaping
 

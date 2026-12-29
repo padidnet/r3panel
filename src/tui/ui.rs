@@ -1375,6 +1375,7 @@ mod tests {
                 checked_at: Some(21),
                 failed_at: None,
                 tls_mode: "off".to_string(),
+                tls_source: "acme".to_string(),
                 tls_status: "disabled".to_string(),
                 tls_expires_at: None,
                 tls_checked_at: None,

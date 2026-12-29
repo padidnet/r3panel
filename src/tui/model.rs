@@ -615,6 +615,19 @@ pub enum Effect {
         /// Hostname.
         host: String,
     },
+    /// Import or clear a custom certificate/key pair for a domain.
+    SetCustomTls {
+        /// Target user id.
+        user_id: i64,
+        /// Target username.
+        username: String,
+        /// Hostname.
+        host: String,
+        /// PEM certificate bundle; empty clears custom TLS.
+        cert_pem: String,
+        /// PEM private key; empty clears custom TLS.
+        key_pem: String,
+    },
     /// Remove a domain binding.
     RemoveDomain {
         /// Target user id.
@@ -1577,6 +1590,7 @@ mod tests {
             checked_at: None,
             failed_at: None,
             tls_mode: "off".to_string(),
+            tls_source: "acme".to_string(),
             tls_status: "disabled".to_string(),
             tls_expires_at: None,
             tls_checked_at: None,
@@ -2052,6 +2066,7 @@ mod tests {
             checked_at: None,
             failed_at: None,
             tls_mode: "off".to_string(),
+            tls_source: "acme".to_string(),
             tls_status: "disabled".to_string(),
             tls_expires_at: None,
             tls_checked_at: None,

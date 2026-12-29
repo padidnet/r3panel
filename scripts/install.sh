@@ -310,6 +310,9 @@ record_line "data_dir|/var/lib/r3panel-acme"
 ensure_dir /var/lib/r3panel-acme-www 0755 root:root dir
 chown root:root /var/lib/r3panel-acme-www
 record_line "data_dir|/var/lib/r3panel-acme-www"
+ensure_dir /var/log/r3panel/apps 0711 root:root dir
+chown root:root /var/log/r3panel/apps
+record_line "data_dir|/var/log/r3panel/apps"
 ensure_dir /run/r3panel 0751 r3panel:r3panel-web dir
 ensure_dir /run/r3panel/queue 0700 r3panel:r3panel-web dir
 ensure_dir /run/php 0755 root:root dir
@@ -1293,6 +1296,10 @@ log_retention_days = 14
 quota_backend   = auto
 verified_db     = /var/lib/r3panel-verified/verified.db
 backup_work_dir = /var/backups/r3panel/work
+app_log_dir     = /var/log/r3panel/apps
+backup_schedule_hours = 0
+backup_offsite_dir =
+backup_offsite_keep = 14
 dns_txt_bin     = $DNS_TXT_BIN
 domain_verify_interval = 300
 domain_reverify_days = 30

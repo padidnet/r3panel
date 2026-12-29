@@ -1022,6 +1022,34 @@ impl App {
         ))
     }
 
+    pub(super) fn set_user_domain_custom_tls(
+        &mut self,
+        request: &super::Request,
+        id: &str,
+        host: &str,
+    ) -> Result<super::Response, ApiError> {
+        let id = super::parse_user_id(id)?;
+        let auth = self.authorize_own_or_root(request, id)?;
+        require_csrf(&auth, request)?;
+        let domain = self.owned_domain(&auth, id, host)?;
+        let body = object(request)?;
+        only(&body, &["cert_pem", "key_pem"])?;
+        let cert_pem = field_str(&body, "cert_pem")?;
+        let key_pem = field_str(&body, "key_pem")?;
+        let domain = control::set_domain_custom_tls(
+            &mut self.store,
+            &self.config,
+            id,
+            &domain.host,
+            cert_pem,
+            key_pem,
+            Some(auth.user.id),
+            now(),
+        )
+        .map_err(map_control)?;
+        Ok(super::Response::json(200, present::domain(&domain)))
+    }
+
     pub(super) fn delete_user_domain(
         &mut self,
         request: &super::Request,

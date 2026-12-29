@@ -2860,7 +2860,7 @@ fn system_status_audit_and_jobs_are_root_only() {
     let status = app.handle(authed("GET", "/v1/status", &root_cookie, "", None));
     assert_eq!(status.status, 200, "{}", status.body);
     let status_value = value(&status);
-    assert_eq!(status_value["schema_version"], json!(27));
+    assert_eq!(status_value["schema_version"], json!(28));
     assert_eq!(status_value["users_total"], json!(2));
     assert_eq!(status_value["users_stopped"], json!(2));
     assert_eq!(status_value["packages"], json!(0));
@@ -3135,7 +3135,7 @@ fn openapi_is_valid_and_covers_every_route() {
     let generated = super::openapi::document();
     let spec: Value = serde_json::from_str(generated).unwrap();
     assert_eq!(spec["openapi"], json!("3.0.3"));
-    assert_eq!(spec["x-r3panel-schema-version"], json!(27));
+    assert_eq!(spec["x-r3panel-schema-version"], json!(28));
     for path in [
         "/v1/health",
         "/v1/openapi.json",
@@ -3407,7 +3407,7 @@ fn api_mutation_unknown_and_required_field_probes_from_openapi() {
         }
         probed += 1;
     }
-    assert_eq!(probed, 31, "unexpected mutation request-body count");
+    assert_eq!(probed, 32, "unexpected mutation request-body count");
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3565,7 +3565,7 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         .create_account_backup(alice.id, "backup", "", now)
         .unwrap();
     app.store
-        .complete_account_backup(backup.id, "backups/opt.tar.gz", 1, "", now)
+        .complete_account_backup(backup.id, "backups/opt.tar.gz", "", 1, "", now)
         .unwrap();
     let backup_job = app.store.account_backup(backup.id).unwrap().unwrap();
 
@@ -3958,6 +3958,96 @@ fn api_documented_optional_fields_are_accepted_from_openapi() {
         tested, expected,
         "optional-field acceptance probes drifted from OpenAPI"
     );
+}
+
+#[test]
+fn custom_tls_import_is_validated_sealed_and_owner_scoped() {
+    let mut fixture = fixture("custom-tls");
+    add_user(&mut fixture.app, "admin", "correct horse battery", "root");
+    let alice = add_user(&mut fixture.app, "alice", "correct horse battery", "user");
+    let bob = add_user(&mut fixture.app, "bob", "correct horse battery", "user");
+    let app = &mut fixture.app;
+    let (_root_cookie, _root_csrf) = login(app, "admin", "correct horse battery");
+    let (alice_cookie, alice_csrf) = login(app, "alice", "correct horse battery");
+    let (bob_cookie, bob_csrf) = login(app, "bob", "correct horse battery");
+    let created = app.handle(authed(
+        "POST",
+        &format!("/v1/users/{}/domains", alice.id),
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"host":"shop.example.com"}"#),
+    ));
+    assert_eq!(created.status, 201, "{}", created.body);
+    let cert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    let key = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----";
+    let body = json!({ "cert_pem": cert, "key_pem": key }).to_string();
+    let path = format!("/v1/users/{}/domains/shop.example.com/tls/custom", alice.id);
+    let forbidden = app.handle(authed("PUT", &path, &bob_cookie, &bob_csrf, Some(&body)));
+    assert_eq!(forbidden.status, 404, "{}", forbidden.body);
+    let missing = app.handle(authed("PUT", &path, &alice_cookie, &alice_csrf, Some("{}")));
+    assert_eq!(missing.status, 400, "{}", missing.body);
+    let partial = app.handle(authed(
+        "PUT",
+        &path,
+        &alice_cookie,
+        &alice_csrf,
+        Some(&json!({ "cert_pem": cert, "key_pem": "" }).to_string()),
+    ));
+    assert_eq!(partial.status, 403, "{}", partial.body);
+    let stored = app.handle(authed(
+        "PUT",
+        &path,
+        &alice_cookie,
+        &alice_csrf,
+        Some(&body),
+    ));
+    assert_eq!(stored.status, 200, "{}", stored.body);
+    let value = value(&stored);
+    assert_eq!(value["tls_source"], json!("custom"));
+    assert_eq!(value["tls_mode"], json!("on"));
+    assert_eq!(value["tls_status"], json!("pending"));
+    assert!(value.get("cert_pem").is_none());
+    assert!(value.get("key_pem").is_none());
+    let sealed = app
+        .store
+        .domain_custom_tls("shop.example.com")
+        .unwrap()
+        .unwrap();
+    assert!(!sealed.ciphertext.contains("CERTIFICATE"));
+    assert!(!sealed.ciphertext.contains("PRIVATE"));
+    assert_eq!(sealed.nonce.len(), 24);
+    let port = app
+        .handle(authed(
+            "PUT",
+            &format!("/v1/users/{}/domains/shop.example.com/tls/custom", bob.id),
+            &bob_cookie,
+            &bob_csrf,
+            Some(&body),
+        ))
+        .status;
+    assert_eq!(port, 404);
+    let clear = app.handle(authed(
+        "PUT",
+        &path,
+        &alice_cookie,
+        &alice_csrf,
+        Some(r#"{"cert_pem":"","key_pem":""}"#),
+    ));
+    assert_eq!(clear.status, 200, "{}", clear.body);
+    assert_eq!(value(&clear)["tls_source"], json!("acme"));
+    assert_eq!(value(&clear)["tls_status"], json!("pending"));
+    assert!(app
+        .store
+        .domain_custom_tls("shop.example.com")
+        .unwrap()
+        .is_none());
+    let audit = app.store.audit_entries(100).unwrap();
+    assert!(audit
+        .iter()
+        .any(|entry| entry.action == "domain.tls.custom"));
+    assert!(audit
+        .iter()
+        .any(|entry| entry.action == "domain.tls.custom.clear"));
 }
 
 #[test]

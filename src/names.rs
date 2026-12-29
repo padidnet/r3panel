@@ -165,12 +165,14 @@ pub fn app_service(username: &str, app: &str) -> String {
     format!("{NAMESPACE}-app-{username}-{app}.service")
 }
 
-/// Per-user app log path: `<home>/logs/apps/<app>.log`.
-pub fn app_log(user_root: &Path, username: &str, app: &str) -> PathBuf {
-    home(user_root, username)
-        .join("logs")
-        .join("apps")
-        .join(format!("{app}.log"))
+/// Per-user app log directory: `<app_log_dir>/<username>`.
+pub fn app_log_dir(log_root: &Path, username: &str) -> PathBuf {
+    log_root.join(username)
+}
+
+/// Per-user app log path: `<app_log_dir>/<username>/<app>.log`.
+pub fn app_log_in(log_root: &Path, username: &str, app: &str) -> PathBuf {
+    app_log_dir(log_root, username).join(format!("{app}.log"))
 }
 
 /// Per-user environment-file directory under the runtime tree.
@@ -291,8 +293,8 @@ mod tests {
             PathBuf::from("/etc/r3panel/php/shop-8.2/conf.d")
         );
         assert_eq!(
-            app_log(Path::new("/home"), "shop", "bot"),
-            PathBuf::from("/home/shop/logs/apps/bot.log")
+            app_log_in(Path::new("/var/log/r3panel/apps"), "shop", "bot"),
+            PathBuf::from("/var/log/r3panel/apps/shop/bot.log")
         );
         assert_eq!(
             app_env_file(Path::new("/run/r3panel"), "shop", "bot"),

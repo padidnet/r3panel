@@ -60,15 +60,19 @@ tab uses (a header naming no matching cookie fails closed); Adminer/Files
 `auth_request` instead matches the tenant path against the cookie jar and only
 accepts a matching user or root session.
 
-TLS is outside the core. If the operator enables it, certificates and the `:443`
-include are operator-owned files; the panel neither reads nor writes them. The
-installer's self-signed default includes the hostname, loopback and local
-interface IP SANs. For a publicly trusted IP certificate the installer ships a
-root-owned HTTP-01 challenge location (`/var/lib/r3panel-acme-www`, served
-before host routing) and a validating deploy hook
-(`/usr/local/sbin/r3panel-acme-deploy`); the operator runs the ACME client
-(lego recipe in `docs/deployment.md`) and renewal timer. No ACME client or
-long-lived CA key is part of the Rust panel or its privileged helper.
+TLS is outside the core except per-domain metadata and sealed custom bundles.
+The panel's own `:8443` certificate and `:443` include paths remain
+operator-owned root files. The installer's self-signed default includes the
+hostname, loopback and local interface IP SANs. For a publicly trusted IP
+certificate the installer ships a root-owned HTTP-01 challenge location
+(`/var/lib/r3panel-acme-www`, served before host routing) and a validating
+deploy hook (`/usr/local/sbin/r3panel-acme-deploy`); the operator runs the ACME
+client (lego recipe in `docs/deployment.md`) and renewal timer. For hosted
+domains the helper invokes configured `lego` HTTP-01 with fixed argv and writes
+root-only `/etc/r3panel/tls/domains/<sha256(host)>/` pairs; customer custom
+certificates/keys are stored only as ChaCha20-Poly1305 ciphertext sealed with
+`secrets.key` (AAD `r3panel-domain-tls:<host>`) and validated/installed by the
+root helper with OpenSSL before nginx reload.
 
 ## Routing policy boundary
 
@@ -135,6 +139,27 @@ Residual risks, accepted for now:
   tries to write the map is denied by the filesystem; the next timer tick
   repairs any manual damage.
 - nginx, kernel and hardware vulnerabilities are out of scope.
+
+## Apps are shared-kernel tenant code (not containers)
+
+The long-running apps feature (`python`, `node`, `lua`, `binary`, `custom`, and
+`php` worker runtimes) executes arbitrary tenant-controlled commands directly
+as the tenant uid inside the standard systemd user slice and per-user network
+namespace. It is **not** a container, VM, gVisor/Firecracker sandbox or CageFS.
+Interpreted runtimes are not a security boundary: Python `ctypes`/CFFI, Node
+native addons/`child_process`, Lua/LuaJIT FFI and static binaries can make raw
+system calls just like any tenant process. Tenant accounts can also race
+filesystem paths, exhaust inodes/disk with `node_modules`/virtualenvs, and
+receive the same helper/nginx/cron exposure as PHP tenants. App logs and
+environment files are kept in root-owned directories (`app_log_dir` and
+`<run_dir>/<username>/env`) and the helper uses no-follow anchored operations,
+but that only protects the root helper; it does not isolate tenants from the
+kernel. **Only enable app hosting for trusted accounts unless you place
+untrusted code in external containers/microVMs or a separate host.** Use user
+slices (`cpu_quota_percent`, `memory_limit_mb`, `max_processes`,
+`bandwidth_rate_kbps`), project quota/inode limits and isolated PHP mode for
+defense in depth, and document the trust decision with customers. The WebUI
+shows this warning on the Apps page and package editor.
 
 ## Privilege surface
 

@@ -206,6 +206,7 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "createUserDomain" => CreateDomain,
         "updateUserDomain" => UpdateDomain,
         "verifyUserDomain" => VerifyDomain,
+        "setUserDomainCustomTls" => SetCustomTls,
         "deleteUserDomain" => DeleteDomain,
         "addPackage" => AddPackage,
         "updatePackage" => UpdatePackage,
@@ -246,6 +247,7 @@ enum Operation {
     CreateDomain,
     UpdateDomain,
     VerifyDomain,
+    SetCustomTls,
     DeleteDomain,
     AddPackage,
     UpdatePackage,
@@ -356,6 +358,7 @@ impl Operation {
             ],
             // CLI resolves the owning user_id from the unique host target.
             VerifyDomain => &["user_id", "host"],
+            SetCustomTls => &["user_id", "host", "cert_pem", "key_pem"],
             DeleteDomain => &["user_id", "host"],
             AddPackage => &[
                 "name",
@@ -685,6 +688,7 @@ fn sample_data() -> Data {
             checked_at: None,
             failed_at: None,
             tls_mode: "off".to_string(),
+            tls_source: "acme".to_string(),
             tls_status: "disabled".to_string(),
             tls_expires_at: None,
             tls_checked_at: None,
@@ -794,7 +798,7 @@ fn sample_context(kind: ActionKind) -> ActionContext {
     match kind {
         AddUser | AddPackage => ActionContext::default(),
         UpdatePackage | RemovePackage => package,
-        UpdateDomain | VerifyDomain | RemoveDomain => domain,
+        UpdateDomain | VerifyDomain | SetCustomTls | RemoveDomain => domain,
         AddDomain | AddKey | AddDatabase | AddCronJob | AddApp => user,
         UpdateApp | DeleteApp | AppAction => user,
         AddDomainRoute | DeleteDomainRoute => domain,
@@ -864,6 +868,8 @@ fn fill_valid_form(form: &mut FormState) {
                 ActionKind::DeleteDomainRoute => "1",
                 _ => continue,
             },
+            "cert_pem" => "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----",
+            "key_pem" => "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----",
             _ => continue,
         };
         field.value = value.to_string();
@@ -1241,7 +1247,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn config_template_parser_defaults_and_docs_match() {
     let parser_keys = config_keys_from_rust(include_str!("config.rs"));
-    assert_eq!(parser_keys.len(), 57, "config parser keys changed");
+    assert_eq!(parser_keys.len(), 61, "config parser keys changed");
     let install = include_str!("../scripts/install.sh");
     let template = between(install, "<<__R3PANEL_CONF__", "__R3PANEL_CONF__");
     let template = template

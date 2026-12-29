@@ -66,7 +66,7 @@ function packageFeatures(pkg: Package): {
       label: "Apps",
       description:
         pkg.max_apps > 0
-          ? `Up to ${pkg.max_apps} long-running process${pkg.max_apps === 1 ? "" : "es"} per account.`
+          ? `Up to ${pkg.max_apps} long-running process${pkg.max_apps === 1 ? "" : "es"} per account (shared-kernel tenant code; trusted accounts only unless externally sandboxed).`
           : "Long-running app hosting is disabled.",
       checked: pkg.max_apps > 0,
     },

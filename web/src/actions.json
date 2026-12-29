@@ -712,5 +712,19 @@
       "id",
       "all"
     ]
+  },
+  {
+    "key": "setDomainCustomTls",
+    "operationId": "setUserDomainCustomTls",
+    "method": "PUT",
+    "path": "/v1/users/{user_id}/domains/{host}/tls/custom",
+    "path_params": [
+      "user_id",
+      "host"
+    ],
+    "body_params": [
+      "cert_pem",
+      "key_pem"
+    ]
   }
 ]

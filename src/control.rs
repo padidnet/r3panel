@@ -1437,6 +1437,9 @@ fn resolve_domain_tls(
                     .to_string(),
             ));
         }
+        if current.is_some_and(|domain| domain.tls_source == "custom") {
+            return Ok(mode);
+        }
         if !config.acme_enabled {
             return Err(ControlError::Feature(
                 "automatic TLS is disabled; configure acme_enabled, acme_email and the ACME client"
@@ -1696,6 +1699,71 @@ pub fn create_domain_with_options(
         .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
     audit(store, actor, user_id, "domain.add", &host, now)?;
     Ok(domain)
+}
+
+/// Import or clear a customer-supplied certificate/key pair for one domain.
+///
+/// The bundle is sealed with the local state key before SQLite storage; the
+/// root helper validates it with OpenSSL, installs root-only files and records
+/// active/error status through the normal domain TLS fields.
+#[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
+pub fn set_domain_custom_tls(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    host: &str,
+    cert_pem: &str,
+    key_pem: &str,
+    actor: Option<i64>,
+    now: i64,
+) -> Result<store::Domain, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let host = domains::normalize(host)?;
+    let owner = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if matches!(owner.state.as_str(), "deleting" | "deleted") {
+        return Err(ControlError::Feature(
+            "deleted users cannot change domain TLS".to_string(),
+        ));
+    }
+    store
+        .domain(&host)?
+        .filter(|domain| domain.user_id == user_id)
+        .ok_or_else(|| ControlError::MissingDomain(host.clone()))?;
+    if cert_pem.trim().is_empty() && key_pem.trim().is_empty() {
+        store.clear_domain_custom_tls(&host, now)?;
+        queue::enqueue(&config.run_dir, user_id)?;
+        audit(store, actor, user_id, "domain.tls.custom.clear", &host, now)?;
+    } else {
+        if cert_pem.trim().is_empty() || key_pem.trim().is_empty() {
+            return Err(ControlError::Feature(
+                "provide both certificate and private key, or clear both".to_string(),
+            ));
+        }
+        let cert = cert_pem.trim();
+        let key = key_pem.trim();
+        tls::validate_custom_pair(cert, key).map_err(ControlError::Feature)?;
+        let payload = serde_json::json!({ "cert": cert, "key": key }).to_string();
+        let secret_key = secrets::SecretKey::load_or_create(&config.state_dir)?;
+        let sealed = secret_key.seal(&tls::custom_tls_aad(&host), &payload)?;
+        if !store.set_domain_custom_tls(&host, &sealed, now)? {
+            return Err(ControlError::MissingDomain(host.clone()));
+        }
+        queue::enqueue(&config.run_dir, user_id)?;
+        audit(store, actor, user_id, "domain.tls.custom", &host, now)?;
+        let _ = store.add_notification(
+            user_id,
+            "security",
+            "info",
+            &format!("Custom certificate imported for {host}; helper validation is pending."),
+            now,
+        );
+    }
+    store
+        .domain(&host)?
+        .ok_or_else(|| ControlError::MissingDomain(host))
 }
 
 /// Update a domain's web path and/or PHP version (default PHP target).
@@ -2744,14 +2812,15 @@ pub fn app_log_lines(
     app: &store::App,
     limit: u32,
 ) -> Result<(String, Vec<String>), ControlError> {
-    let path = names::app_log(&config.user_root, &user.username, &app.name);
+    let path = names::app_log_in(&config.app_log_dir, &user.username, &app.name);
     let path_text = path.display().to_string();
     let content = match store.app_status(app.id)? {
         Some(status) if !status.log_tail.is_empty() => status.log_tail,
-        _ => match std::fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(_) => String::new(),
+        _ => match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                std::fs::read_to_string(&path).unwrap_or_default()
+            }
+            _ => String::new(),
         },
     };
     let max = limit.clamp(1, 1000) as usize;

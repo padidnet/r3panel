@@ -288,6 +288,9 @@ impl App {
             routes::Handler::VerifyUserDomain => {
                 self.verify_user_domain(request, params[0], params[1])
             }
+            routes::Handler::SetUserDomainCustomTls => {
+                self.set_user_domain_custom_tls(request, params[0], params[1])
+            }
             routes::Handler::DeleteUserDomain => {
                 self.delete_user_domain(request, params[0], params[1])
             }
@@ -904,6 +907,7 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | CreateUserDomain
         | UpdateUserDomain
         | VerifyUserDomain
+        | SetUserDomainCustomTls
         | DeleteUserDomain
         | CreateApp
         | UpdateApp

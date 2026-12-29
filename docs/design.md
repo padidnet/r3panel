@@ -209,7 +209,7 @@ read-only role remains an additive future change.
 | authorized_keys file | `<authorized_keys_dir>/<username>` | `/etc/r3panel/ssh/authorized_keys/shop` |
 | isolated PHP config | `/etc/r3panel/php/<username>-<php>/conf.d` | `/etc/r3panel/php/shop-8.2/conf.d` |
 | netns / veth | `r3panel-<username>`, `r3h<uid>`/`r3n<uid>` | `r3panel-shop`, `r3h30000`/`r3n30000` |
-| app log | `<user_root>/<username>/logs/apps/<app>.log` | `/home/store/logs/apps/bot.log` |
+| app log | `<app_log_dir>/<username>/<app>.log` | `/var/log/r3panel/apps/store/bot.log` |
 | app unit | `r3panel-app-<username>-<app>.service` | `r3panel-app-shop-bot.service` |
 | Unix user / group | `<username>` | `shop` |
 | database | `<username>_<suffix>` | `shop_db` |
@@ -1577,3 +1577,31 @@ PHP INI/extension input, panel-authored nginx directives, per-app root daemons,
 and default-on app hosting. The WebUI/API/CLI/TUI share the same validation and
 OpenAPI parity tests; optional `GITHUB_TOKEN` authentication is used only for
 GitHub API download rate limits, never stored in state.
+
+## ADR-070 — Scheduled/off-host backups, custom TLS and cPanel import (schema v28)
+
+`account_backups.offsite_path` records the verified root-owned off-host copy;
+the hourly helper schedules due backups when `backup_schedule_hours > 0` and
+copies archives atomically to `backup_offsite_dir/<username>/` after verifying
+size/SHA-256, retaining `backup_offsite_keep` newest copies. An offsite
+failure fails the job rather than reporting a partial success; restore drills
+copy the offsite archive back under the account's `.r3panel/backups/` path and
+use the existing validated restore path (documented in `docs/operations.md` and
+exercised by integration).
+
+`domain_custom_tls` stores a customer certificate/key bundle as
+ChaCha20-Poly1305 ciphertext keyed by `secrets.key` with AAD
+`r3panel-domain-tls:<host>`; `domains.tls_source` reports `acme` vs `custom`.
+The helper decrypts and validates the pair with OpenSSL (current, key match,
+hostname coverage), installs root-only files and reports status/expiry/errors.
+Custom bundles take precedence over ACME and are never auto-renewed. App logs
+move to the root-owned `app_log_dir` tree and app env files stay in
+root-owned `<run_dir>/<username>/env` with anchored no-follow writes and tail
+reads; app execution itself remains shared-kernel tenant code and is documented
+as trusted-account-only unless externally sandboxed.
+
+`scripts/import-cpanel.sh` is a root-only migration helper for a documented
+`cpmove-<user>` subset (home, userdata domains, source-prefixed SQL dumps,
+5-field cron entries, custom TLS pairs); it validates archive members, stages
+root-only, imports files/SQL as the tenant and uses normal control/CLI paths
+for DB/domain/cron/TLS so helper convergence and audit rules still apply.

@@ -187,7 +187,7 @@ pub struct UserUsageView {
     pub io_read_bytes: u64,
     /// Slice write bytes.
     pub io_write_bytes: u64,
-    /// App log bytes under `<home>/logs/apps`.
+    /// App log bytes under `app_log_dir/<username>`.
     pub app_log_bytes: u64,
     /// Cron log bytes under `<home>/logs/cron`.
     pub cron_log_bytes: u64,

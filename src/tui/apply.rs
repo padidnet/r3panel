@@ -413,6 +413,28 @@ fn execute(
             let (host, _) = ctrl(control::verify_domain(store, config, host, None, now()))?;
             Ok(format!("verification queued for {host} ({username})"))
         }
+        Effect::SetCustomTls {
+            user_id,
+            username,
+            host,
+            cert_pem,
+            key_pem,
+        } => {
+            let domain = ctrl(control::set_domain_custom_tls(
+                store,
+                config,
+                *user_id,
+                host,
+                cert_pem,
+                key_pem,
+                None,
+                now(),
+            ))?;
+            Ok(format!(
+                "domain {} custom TLS updated for {username} (source {} status {})",
+                domain.host, domain.tls_source, domain.tls_status
+            ))
+        }
         Effect::RemoveDomain { username, host, .. } => {
             let (host, _) = ctrl(control::delete_domain(store, config, host, None, now()))?;
             Ok(format!("domain {host} removed for {username}"))

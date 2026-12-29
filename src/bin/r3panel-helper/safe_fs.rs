@@ -5,7 +5,7 @@
 //! uses `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -23,6 +23,7 @@ const OPEN_FILE: OFlags = OFlags::WRONLY
     .union(OFlags::CREATE)
     .union(OFlags::TRUNC)
     .union(OFlags::CLOEXEC);
+const OPEN_CREATE: OFlags = OFlags::WRONLY.union(OFlags::CREATE).union(OFlags::CLOEXEC);
 const OPEN_READ: OFlags = OFlags::RDONLY.union(OFlags::CLOEXEC);
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_SYMLINKS);
 
@@ -89,6 +90,106 @@ impl Dir {
         file.flush().map_err(|error| format!("{name}: {error}"))?;
         apply(&file, mode, owner)?;
         Ok(())
+    }
+
+    /// Create a child file if missing and apply exact mode/ownership without
+    /// truncating or following symlinks.
+    pub fn ensure_file(
+        &self,
+        name: &str,
+        mode: u32,
+        owner: Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        let fd = openat2(
+            &self.fd,
+            name,
+            OPEN_CREATE,
+            Mode::from_raw_mode(mode),
+            RESOLVE,
+        )
+        .map_err(|error| format!("{name}: {error}"))?;
+        apply(&fd, mode, owner)?;
+        Ok(())
+    }
+
+    /// Atomically replace a child file through a temporary name without
+    /// following symlinks.
+    pub fn write_atomic(
+        &self,
+        name: &str,
+        temporary: &str,
+        bytes: &[u8],
+        mode: u32,
+        owner: Option<(u32, u32)>,
+    ) -> Result<(), String> {
+        let _ = self.remove_file(temporary);
+        self.write(temporary, bytes, mode, owner)?;
+        self.rename(temporary, name)
+    }
+
+    /// Copy a regular child from another anchored directory into a child of
+    /// this directory without following symlinks. Returns bytes copied.
+    pub fn copy_from(
+        &self,
+        source: &Dir,
+        source_name: &str,
+        dest_name: &str,
+        mode: u32,
+        owner: Option<(u32, u32)>,
+    ) -> Result<u64, String> {
+        let src_fd = openat2(&source.fd, source_name, OPEN_READ, Mode::empty(), RESOLVE)
+            .map_err(|error| format!("{source_name}: {error}"))?;
+        let mut input = File::from(src_fd);
+        let metadata = input
+            .metadata()
+            .map_err(|error| format!("{source_name}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!("{source_name}: not a regular file"));
+        }
+        let _ = self.remove_file(dest_name);
+        let dst_fd = openat2(
+            &self.fd,
+            dest_name,
+            OPEN_FILE,
+            Mode::from_raw_mode(mode),
+            RESOLVE,
+        )
+        .map_err(|error| format!("{dest_name}: {error}"))?;
+        let mut output = File::from(dst_fd);
+        let copied = std::io::copy(&mut input, &mut output)
+            .map_err(|error| format!("{dest_name}: {error}"))?;
+        output
+            .flush()
+            .map_err(|error| format!("{dest_name}: {error}"))?;
+        apply(&output, mode, owner)?;
+        Ok(copied)
+    }
+
+    /// Read the newest `max_bytes` of a regular child file without following
+    /// symlinks. Missing files return `None`.
+    pub fn read_tail(&self, name: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+        let fd = match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(format!("{name}: {error}")),
+        };
+        let mut file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!("{name}: not a regular file"));
+        }
+        let length = metadata.len();
+        if length > max_bytes {
+            file.seek(SeekFrom::Start(length - max_bytes))
+                .map_err(|error| format!("{name}: {error}"))?;
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{name}: {error}"))?;
+        Ok(Some(bytes))
     }
 
     /// Read a regular child file without following symlinks.
@@ -374,5 +475,53 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn ensure_file_atomic_write_and_read_tail_are_no_follow() {
+        let root = temp("tail");
+        let anchor = Dir::open(&root).unwrap();
+        let child = anchor.ensure_child("30000", 0o711, None).unwrap();
+        child.ensure_file("bot.log", 0o600, None).unwrap();
+        std::fs::write(root.join("30000/bot.log"), b"line-1\nline-2\n").unwrap();
+        assert_eq!(
+            child.read_tail("bot.log", 7).unwrap().unwrap(),
+            b"line-2\n".to_vec()
+        );
+        child
+            .write_atomic("env", "env.tmp", b"SECRET=1\n", 0o600, None)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("30000/env")).unwrap(),
+            b"SECRET=1\n"
+        );
+        let outside = root.join("outside.log");
+        std::fs::write(&outside, b"unchanged").unwrap();
+        symlink(&outside, root.join("30000/evil.log")).unwrap();
+        assert!(child.ensure_file("evil.log", 0o600, None).is_err());
+        assert!(child.read_tail("evil.log", 64).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"unchanged");
+        child
+            .write_atomic("evil.log", "evil.tmp", b"safe", 0o600, None)
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("30000/evil.log")).unwrap(), b"safe");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"unchanged");
+        let dest_dir = root.join("dest");
+        std::fs::create_dir(&dest_dir).unwrap();
+        let dest = Dir::open(&dest_dir).unwrap();
+        let copied = dest
+            .copy_from(&child, "bot.log", "copy.log", 0o600, None)
+            .unwrap();
+        assert_eq!(copied, 14);
+        assert_eq!(
+            std::fs::read(dest_dir.join("copy.log")).unwrap(),
+            b"line-1\nline-2\n"
+        );
+        std::fs::remove_file(root.join("30000/bot.log")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("30000/bot.log")).unwrap();
+        assert!(dest
+            .copy_from(&child, "bot.log", "copy2.log", 0o600, None)
+            .is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"unchanged");
     }
 }

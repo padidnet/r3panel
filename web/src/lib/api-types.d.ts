@@ -937,6 +937,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{user_id}/domains/{host}/tls/custom": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Import or clear a customer certificate and private key for a domain */
+        put: operations["setUserDomainCustomTls"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{user_id}/keys": {
         parameters: {
             query?: never;
@@ -1149,6 +1169,7 @@ export interface components {
             error: string;
             finished_at: number | null;
             id: number;
+            offsite_path: string;
             /** @enum {string} */
             operation: "backup" | "restore";
             progress: number;
@@ -1347,6 +1368,8 @@ export interface components {
             /** @enum {string} */
             tls_mode: "off" | "on" | "redirect";
             /** @enum {string} */
+            tls_source: "acme" | "custom";
+            /** @enum {string} */
             tls_status: "disabled" | "pending" | "active" | "error";
             txt_name: string;
             txt_value: string;
@@ -1502,6 +1525,10 @@ export interface components {
             /** @enum {boolean} */
             confirm: true;
             target_version: string;
+        };
+        SetDomainCustomTls: {
+            cert_pem: string;
+            key_pem: string;
         };
         SetUserPackage: {
             package_id: number | null;
@@ -3845,6 +3872,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Verify"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    setUserDomainCustomTls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDomainCustomTls"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Domain"];
                 };
             };
             400: components["responses"]["BadRequest"];

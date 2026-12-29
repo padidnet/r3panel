@@ -502,7 +502,7 @@ pub fn parse_env(raw: &str) -> Result<BTreeMap<String, String>, AppError> {
     serde_json::from_str(&canonical).map_err(|_| AppError::Env("parse failed".to_string()))
 }
 
-/// Render a systemd EnvironmentFile (`KEY="value"`, 0600 owned by the user).
+/// Render a systemd EnvironmentFile (`KEY="value"`, root-owned 0600 in the runtime tree).
 pub fn render_env_file(raw: &str) -> Result<String, AppError> {
     let values = parse_env(raw)?;
     let mut out = String::new();

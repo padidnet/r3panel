@@ -310,6 +310,14 @@ schema v25 adds per-database byte sizes, per-user usage snapshots and combined
 home+database quota enforcement (over-quota databases become recovery-only);
 schema v26 adds the `php` app worker runtime, helper-sampled app status and
 Composer deployment jobs;
+schema v28 adds scheduled/off-host backup metadata (`backup_schedule_hours`,
+`backup_offsite_dir`, `backup_offsite_keep`, `offsite_path`) and sealed custom
+TLS certificate import (`tls_source`, `domain_custom_tls`) for hosted domains;
+app logs live under root-owned `app_log_dir` and apps remain trusted-account
+shared-kernel code (not containers/VMs). See `docs/operations.md` for host
+hardening, patch cadence, backup restore drills, monitoring/on-call and the
+`scripts/import-cpanel.sh` cPanel migration helper.
+
 schema v27 adds the `suspended` lifecycle state, TOTP two-factor auth
 (sealed secret, hashed one-use recovery codes, login replay protection) and a
 per-user notification inbox;

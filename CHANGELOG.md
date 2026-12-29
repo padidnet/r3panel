@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Scheduled/off-host backups (schema v28): root config keys
+  `backup_schedule_hours`, `backup_offsite_dir`, `backup_offsite_keep`;
+  `account_backups.offsite_path`; hourly helper scheduling, atomic verified
+  offsite copies with sha256/size checks and retention; WebUI/API/CLI offsite
+  visibility; tested offsite restore drill in integration.
+- Domain onboarding and TLS: WebUI step-by-step APEX/subdomain wizard
+  (domain -> DNS TXT verification -> HTTPS), custom PEM certificate/key import
+  sealed in SQLite (`domain_custom_tls`, `domains.tls_source`, AAD
+  `r3panel-domain-tls:<host>`) with helper OpenSSL hostname/key/expiry
+  validation and `r3panel domain tls-custom`/API/TUI parity; documented DNS TXT
+  + lego HTTP-01 port 80 flow and custom certificate procedure.
+- Host hardening operations (`docs/operations.md`): OS/nginx/PHP/MariaDB/r3panel
+  patch cadence, fail2ban/WAF baseline, backup/offsite restore drill,
+  monitoring/on-call runbook and `scripts/harden-host.sh` (unattended security
+  upgrades + fail2ban SSH jail; `--dry-run` verified in integration).
+- Root cPanel archive importer (`scripts/import-cpanel.sh`) for documented
+  cpmove subset (home files, userdata domains, prefixed SQL dumps, 5-field cron,
+  custom TLS certificates) with unsafe member rejection and integration
+  fixture/negative tests.
+- App safety hardening: moved app logs to root-owned `app_log_dir`
+  (`/var/log/r3panel/apps/<user>/<app>.log`), kept env files in root-owned
+  `<run_dir>/<user>/env`, switched helper log/env operations to anchored
+  no-follow `openat2` (`ensure_file`/`write_atomic`/`read_tail`/`copy_from`) and
+  removed root `setfacl` on tenant paths. Added explicit shared-kernel trust
+  warnings in WebUI/docs/security/operations (apps are arbitrary tenant code,
+  not containers/VMs/CageFS; trusted accounts only unless externally sandboxed).
+
 All notable changes to r3panel are recorded here. Releases are published from
 tags; numeric tags without `.rc.` suffixes are stable releases and tags with a
 pre-release suffix are published as GitHub pre-releases.

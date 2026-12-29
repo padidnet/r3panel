@@ -31,6 +31,7 @@ fn fixture(name: &str) -> Fixture {
         verified_db: root.join("verified/verified.db"),
         nginx_bandwidth_log: root.join("nginx/bandwidth.log"),
         backup_work_dir: root.join("backup-work"),
+        app_log_dir: root.join("app-logs"),
         tls_domains_dir: root.join("tls/domains"),
         nginx_tls_conf: root.join("nginx/tls.conf"),
         acme_state_dir: root.join("acme"),
@@ -39,6 +40,7 @@ fn fixture(name: &str) -> Fixture {
         ..config::Config::default()
     };
     fs::create_dir_all(root.join("tls/domains")).unwrap();
+    fs::create_dir_all(root.join("app-logs")).unwrap();
     fs::create_dir_all(root.join("acme-www")).unwrap();
     fs::write(
         root.join("nginx/tls.conf"),
@@ -343,12 +345,17 @@ fn app_sync_reloads_systemd_before_enabling_unit() {
     assert!(fs::read_to_string(&env_file)
         .unwrap()
         .contains("MODE=\"live\""));
-    assert!(fixture.root.join("homes/shop/logs/apps/bot.log").exists());
-    let log_path = fixture.root.join("homes/shop/logs/apps/bot.log");
-    assert!(runner.log.iter().any(|line| {
-        line.starts_with("setfacl -m u:r3panel:r-- ")
-            && line.contains(&log_path.display().to_string())
-    }));
+    assert_eq!(
+        fs::metadata(&env_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let log_path = fixture.root.join("app-logs/shop/bot.log");
+    assert!(log_path.exists());
+    assert_eq!(
+        fs::metadata(&log_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!runner.log.iter().any(|line| line.starts_with("setfacl")));
     let reload = runner
         .log
         .iter()
@@ -364,6 +371,195 @@ fn app_sync_reloads_systemd_before_enabling_unit() {
         "daemon-reload must precede app enable: {:?}",
         runner.log
     );
+}
+
+#[test]
+fn app_log_and_env_symlinks_are_rejected_without_following() {
+    let mut fixture = fixture("app-symlink");
+    let user = add(&mut fixture, hosting::State::Starting);
+    fixture
+        .store
+        .set_user_limits(
+            user.id,
+            user.package_id,
+            user.quota_mb,
+            user.quota_inodes,
+            &user.php,
+            &r3panel::packages::UserOverrides {
+                max_apps: Some(1),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+    fixture
+        .store
+        .add_app(
+            user.id,
+            &store::AppFields {
+                name: "bot".to_string(),
+                runtime: "python".to_string(),
+                working_dir: ".".to_string(),
+                command: "/usr/bin/python3 app.py".to_string(),
+                env_json: r#"{"TOKEN":"secret"}"#.to_string(),
+                port: None,
+                autostart: true,
+                enabled: true,
+            },
+            3,
+        )
+        .unwrap();
+    let target = fixture.root.join("outside");
+    fs::write(&target, b"untouched").unwrap();
+    fs::create_dir_all(fixture.config.app_log_dir.join("shop")).unwrap();
+    std::os::unix::fs::symlink(&target, fixture.config.app_log_dir.join("shop/bot.log")).unwrap();
+    fs::create_dir_all(names::run_dir(&fixture.config.run_dir, &user.username)).unwrap();
+    let error = converge(
+        &fixture.config,
+        &mut fixture.store,
+        &mut Runner::mock(),
+        &user,
+    )
+    .unwrap_err();
+    assert!(error.contains("bot.log"), "{error}");
+    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+
+    fs::remove_file(fixture.config.app_log_dir.join("shop/bot.log")).unwrap();
+    let env_target = fixture.root.join("env-target");
+    fs::create_dir_all(&env_target).unwrap();
+    std::os::unix::fs::symlink(
+        &env_target,
+        names::run_dir(&fixture.config.run_dir, &user.username).join("env"),
+    )
+    .unwrap();
+    let error = converge(
+        &fixture.config,
+        &mut fixture.store,
+        &mut Runner::mock(),
+        &user,
+    )
+    .unwrap_err();
+    assert!(error.contains("env"), "{error}");
+    assert!(!env_target.join("bot.env").exists());
+
+    let tail = read_app_log_tail(&fixture.config, "shop", "bot", 100);
+    assert!(tail.is_empty());
+}
+
+#[test]
+fn custom_tls_sync_activates_and_reports_errors() {
+    let mut fixture = fixture("custom-tls");
+    let user = add(&mut fixture, hosting::State::Running);
+    let token = "a".repeat(64);
+    fixture
+        .store
+        .add_domain("shop.example.com", user.id, "public_html", "8.2", &token)
+        .unwrap();
+    seed_verified(&fixture, &user, "shop.example.com", &token, 1);
+    let key = secrets::SecretKey::load_or_create(&fixture.config.state_dir).unwrap();
+    let cert = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    let private = "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----";
+    let payload = serde_json::json!({ "cert": cert, "key": private }).to_string();
+    let sealed = key
+        .seal(&r3panel::tls::custom_tls_aad("shop.example.com"), &payload)
+        .unwrap();
+    fixture
+        .store
+        .set_domain_custom_tls("shop.example.com", &sealed, 2)
+        .unwrap();
+    let verified = verified::Verified::open(&fixture.config.verified_db).unwrap();
+    let mut runner = Runner::mock();
+    runner.mock_output = Some((
+        "openssl".to_string(),
+        "notAfter=Dec 31 23:59:59 2099 GMT".to_string(),
+    ));
+    let changed = sync_tls(&fixture.config, &mut fixture.store, &mut runner, &verified).unwrap();
+    assert!(changed);
+    let domain = fixture.store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.tls_source, "custom");
+    assert_eq!(domain.tls_status, "active");
+    assert!(domain.tls_expires_at.is_some());
+    let dir = fixture
+        .config
+        .tls_domains_dir
+        .join(names::tls_domain_id("shop.example.com"));
+    assert!(dir.join("cert.pem").is_file());
+    assert!(dir.join("key.pem").is_file());
+    let tls_conf = fs::read_to_string(&fixture.config.nginx_tls_conf).unwrap();
+    assert!(tls_conf.contains("server_name shop.example.com;"));
+    let unchanged = sync_tls(&fixture.config, &mut fixture.store, &mut runner, &verified).unwrap();
+    assert!(!unchanged);
+
+    let bad = key
+        .seal(
+            &r3panel::tls::custom_tls_aad("shop.example.com"),
+            &serde_json::json!({ "cert": cert, "key": "bad" }).to_string(),
+        )
+        .unwrap();
+    fixture
+        .store
+        .set_domain_custom_tls("shop.example.com", &bad, 3)
+        .unwrap();
+    runner.mock_output = None;
+    let _ = sync_tls(&fixture.config, &mut fixture.store, &mut runner, &verified).unwrap();
+    let domain = fixture.store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.tls_status, "error");
+    assert!(!domain.tls_error.is_empty());
+}
+
+#[test]
+fn offsite_backup_copy_verifies_and_retains_newest_copies() {
+    let mut fixture = fixture("offsite-backup");
+    fixture.config.backup_offsite_dir = fixture.root.join("offsite");
+    fixture.config.backup_offsite_keep = 2;
+    let home = fixture.root.join("homes/shop");
+    let backups = home.join(".r3panel/backups");
+    fs::create_dir_all(&backups).unwrap();
+    for id in 1..=3 {
+        let name = format!("r3panel-backup-{id}-{}.tar.gz", 100 + id);
+        let bytes = format!("archive-{id}").repeat(id as usize);
+        fs::write(backups.join(&name), bytes.as_bytes()).unwrap();
+        let checksum = sha256_file(&backups.join(&name)).unwrap();
+        let offsite = copy_backup_offsite(
+            &fixture.config,
+            "shop",
+            &home,
+            &format!(".r3panel/backups/{name}"),
+            bytes.len() as u64,
+            &checksum,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&offsite).unwrap(), bytes.as_bytes().to_vec());
+        assert_eq!(
+            fs::metadata(&offsite).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let dir = fixture.config.backup_offsite_dir.join("shop");
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names
+        .iter()
+        .any(|name| name.starts_with("r3panel-backup-2-")));
+    assert!(names
+        .iter()
+        .any(|name| name.starts_with("r3panel-backup-3-")));
+    assert!(!names
+        .iter()
+        .any(|name| name.starts_with("r3panel-backup-1-")));
+    let error = copy_backup_offsite(
+        &fixture.config,
+        "shop",
+        &home,
+        ".r3panel/backups/r3panel-backup-3-103.tar.gz",
+        1,
+        "wrong",
+    )
+    .unwrap_err();
+    assert!(error.contains("size mismatch"), "{error}");
 }
 
 #[test]

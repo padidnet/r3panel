@@ -52,6 +52,8 @@ pub enum ActionKind {
     UpdateDomain,
     /// Queue DNS verification for a domain.
     VerifyDomain,
+    /// Import or clear a custom certificate/key pair for a domain.
+    SetCustomTls,
     /// Remove a domain binding.
     RemoveDomain,
     /// Add an SSH public key.
@@ -508,6 +510,12 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: P_NONE,
             form_fields: P_NONE,
         },
+        SetCustomTls => ActionSpec {
+            operation_id: "setUserDomainCustomTls",
+            path_params: P_USER_HOST,
+            body_params: &["cert_pem", "key_pem"],
+            form_fields: &["cert_pem", "key_pem"],
+        },
         RemoveDomain => ActionSpec {
             operation_id: "deleteUserDomain",
             path_params: P_USER_HOST,
@@ -677,7 +685,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 44] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 45] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -697,6 +705,7 @@ pub const ALL_ACTION_KINDS: [ActionKind; 44] = [
     ActionKind::AddDomain,
     ActionKind::UpdateDomain,
     ActionKind::VerifyDomain,
+    ActionKind::SetCustomTls,
     ActionKind::RemoveDomain,
     ActionKind::AddKey,
     ActionKind::RemoveKey,
@@ -748,6 +757,7 @@ impl ActionKind {
             AddDomain => "Add domain",
             UpdateDomain => "Update domain",
             VerifyDomain => "Verify domain",
+            SetCustomTls => "Import custom TLS certificate",
             RemoveDomain => "Remove domain",
             AddKey => "Add SSH key",
             RemoveKey => "Remove SSH key",
@@ -881,6 +891,7 @@ pub fn palette_for(
                 add(UpdateDomain, "Update domain", ctx.clone());
                 add(DeleteDomainRoute, "Delete domain path route", ctx.clone());
                 add(VerifyDomain, "Verify domain", ctx.clone());
+                add(SetCustomTls, "Import custom TLS", ctx.clone());
                 add(RemoveDomain, "Remove domain", ctx);
             }
         }
@@ -1328,6 +1339,17 @@ fn field_default(
             "TLS mode",
             domain.map(|d| d.tls_mode.clone()).unwrap_or_default(),
             "off, on or redirect",
+        ),
+        (SetCustomTls, "cert_pem") => text(
+            "Certificate PEM",
+            String::new(),
+            "PEM certificate (chain allowed); empty clears custom TLS",
+        ),
+        (SetCustomTls, "key_pem") => (
+            "Private key PEM",
+            String::new(),
+            FieldKind::Secret,
+            "PEM private key matching the certificate",
         ),
         (AddKey, "user_id") => text("User", user_default, "username or numeric id"),
         (AddKey, "name") => text("Name", String::new(), "key label"),
@@ -2037,6 +2059,23 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 user_id,
                 username,
                 host,
+            })
+        }
+        SetCustomTls => {
+            let (user_id, username, host) = context_domain(&form.context, data)?;
+            let cert_pem = v("cert_pem").to_string();
+            let key_pem = v("key_pem").to_string();
+            if cert_pem.trim().is_empty() != key_pem.trim().is_empty() {
+                return Err(
+                    "provide both cert_pem and key_pem, or leave both empty to clear".to_string(),
+                );
+            }
+            Ok(Effect::SetCustomTls {
+                user_id,
+                username,
+                host,
+                cert_pem,
+                key_pem,
             })
         }
         RemoveDomain => {

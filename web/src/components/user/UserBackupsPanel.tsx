@@ -78,6 +78,10 @@ export function UserBackupsPanel(props: { user: User }) {
           <Show when={job.size_bytes > 0}>
             <span class="hint">{formatBytes(job.size_bytes)}</span>
           </Show>
+          <Show when={job.offsite_path}>
+            <Badge tone="good">off-host copy verified</Badge>
+            <span class="hint mono">{job.offsite_path}</span>
+          </Show>
           <Show when={job.error}>
             <span class="hint">{job.error}</span>
           </Show>
@@ -101,7 +105,7 @@ export function UserBackupsPanel(props: { user: User }) {
     <div class="stack">
       <Card
         title="Full account backups"
-        subtitle="Archives include home files (excluding .r3panel) and every active database. Archives live under .r3panel/backups and count against the quota; restore overwrites files and database tables in place."
+        subtitle="Archives include home files (excluding .r3panel) and every active database. Archives live under .r3panel/backups and count against the quota; when root configures scheduling/off-host storage, verified root-owned copies are noted below. Restore overwrites files and database tables in place."
         actions={
           <span class="row-actions">
             <Button type="button" size="sm" variant="secondary" onClick={() => void jobsActions.refetch()}>
@@ -123,7 +127,7 @@ export function UserBackupsPanel(props: { user: User }) {
           <DataTable columns={columns} rows={jobs() ?? []} empty="No account backup jobs yet." />
         </Show>
         <p class="hint">
-          Download or upload export archives through Files/SFTP. Restoring an archive for another installation requires the same username.
+          Download or upload export archives through Files/SFTP. Restoring an archive for another installation requires the same username. Root-configured off-host restore drills copy the verified off-host archive back into <code class="mono">.r3panel/backups/</code> and use Import archive (see the operations runbook).
         </p>
       </Card>
 

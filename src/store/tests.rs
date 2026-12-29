@@ -34,8 +34,8 @@ fn add(store: &mut Store, name: &str, id_floor: i64) -> User {
 #[test]
 fn schema_is_applied_once() {
     let mut store = open("schema");
-    assert_eq!(store.schema_version().unwrap(), 27);
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.schema_version().unwrap(), 28);
+    assert_eq!(store.migrate().unwrap(), 28);
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn v1_database_migrates_to_current_clean_model() {
         connection.execute_batch(SCHEMA_V1).unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = add(&mut store, "shop", 30_000);
     store
         .add_domain(
@@ -72,7 +72,7 @@ fn v8_database_migrates_cleanly_to_v10() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     assert!(store.users().unwrap().is_empty());
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.state, "stopped");
@@ -650,7 +650,7 @@ fn v13_database_migrates_to_v14_with_packages() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.package_id, None);
     let fields = PackageFields {
@@ -691,7 +691,7 @@ fn v14_database_migrates_to_v15_with_bandwidth_tables() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = add(&mut store, "shop", 30_000);
     let cursor = BandwidthCursor {
         path: "/tmp/bandwidth.log".to_string(),
@@ -781,7 +781,7 @@ fn v15_database_migrates_to_v16_with_api_tokens() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = add(&mut store, "shop", 30_000);
     let token = store
         .add_api_token(
@@ -862,7 +862,7 @@ fn v16_database_migrates_to_current_with_resource_limits_and_helper_state() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let helper = store.helper_state().unwrap();
     assert_eq!(helper.total_runs, 0);
     store.record_helper_run(10, 12, true, "").unwrap();
@@ -927,7 +927,7 @@ fn v17_database_migrates_to_current_with_update_jobs() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     assert!(store.latest_update_job().unwrap().is_none());
     let job = store.add_update_job("0.9.0", 10).unwrap();
     assert_eq!(job.status, "pending");
@@ -1058,7 +1058,7 @@ fn snapshot_copies_state_to_a_new_file() {
     let snapshot = temp_db("snapshot-target");
     store.snapshot_to(&snapshot).unwrap();
     let copy = Store::open(&snapshot).unwrap();
-    assert_eq!(copy.schema_version().unwrap(), 27);
+    assert_eq!(copy.schema_version().unwrap(), 28);
     assert_eq!(copy.users().unwrap().len(), 1);
     // VACUUM INTO refuses to overwrite an existing file.
     assert!(store.snapshot_to(&snapshot).is_err());
@@ -1093,7 +1093,7 @@ fn v18_database_migrates_to_v19_with_email() {
         }
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = add(&mut store, "shop", 30_000);
     assert_eq!(user.email, "");
     store.set_email("shop", "shop@example.com", 2).unwrap();
@@ -1136,7 +1136,7 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
     }
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), 25);
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = store.user(30_000).unwrap().unwrap();
     let existing = store.app_by_id(1).unwrap().unwrap();
     let preserved = store.app_by_id(existing.id).unwrap().unwrap();
@@ -1213,7 +1213,7 @@ fn v25_database_migrates_to_v26_with_php_apps_status_and_deployments() {
 }
 
 #[test]
-fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
+fn v26_database_migrates_to_v28_with_suspension_totp_and_notifications() {
     let path = temp_db("migrate-v26");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -1240,7 +1240,7 @@ fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
     }
     let mut store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), 26);
-    assert_eq!(store.migrate().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
     let user = store.user(30_000).unwrap().unwrap();
     let suspended = store
         .suspend_user(user.id, "abuse report", 10)
@@ -1298,6 +1298,128 @@ fn v26_database_migrates_to_v27_with_suspension_totp_and_notifications() {
     assert_eq!(store.unread_notifications(user.id).unwrap(), 0);
     store.delete_totp(user.id).unwrap();
     assert!(store.totp(user.id).unwrap().is_none());
+}
+
+#[test]
+fn v27_database_migrates_to_v28_with_backup_and_custom_tls_metadata() {
+    let path = temp_db("migrate-v27");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        for schema in [
+            SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, SCHEMA_V14, SCHEMA_V15,
+            SCHEMA_V16, SCHEMA_V17, SCHEMA_V18, SCHEMA_V19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22,
+            SCHEMA_V23, SCHEMA_V24, SCHEMA_V25, SCHEMA_V26, SCHEMA_V27,
+        ] {
+            connection.execute_batch(schema).unwrap();
+        }
+    }
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO users
+                     (id, username, display_name, email, password_hash, role, disabled, root,
+                      php, state, quota_mb, quota_inodes, created_at, updated_at)
+                 VALUES (30000, 'shop', '', '', 'hash', 'user', 0, '/home/shop',
+                         '8.2', 'stopped', 512, 0, 1, 1);
+                 UPDATE meta SET value = '30001' WHERE key = 'next_id';
+                 INSERT INTO domains
+                     (host, user_id, web_path, php, verify_token, status)
+                 VALUES ('shop.example.com', 30000, 'public_html', '8.2', 'token', 'pending');
+                 INSERT INTO account_backups (user_id, operation, archive_path, created_at)
+                 VALUES (30000, 'backup', 'backup.tar.gz', 1);",
+            )
+            .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 27);
+    assert_eq!(store.migrate().unwrap(), 28);
+    let domain = store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.tls_source, "acme");
+    let backups = store.account_backups(30_000).unwrap();
+    assert_eq!(backups[0].offsite_path, "");
+}
+
+#[test]
+fn custom_tls_and_scheduled_backups_round_trip() {
+    let mut store = open("custom-tls-backups");
+    let user = add(&mut store, "shop", 30_000);
+    store
+        .add_domain(
+            "shop.example.com",
+            user.id,
+            "public_html",
+            "8.2",
+            &"a".repeat(64),
+        )
+        .unwrap();
+    let sealed = crate::secrets::SealedSecret {
+        nonce: "a".repeat(24),
+        ciphertext: "b".repeat(64),
+    };
+    assert!(store
+        .set_domain_custom_tls("shop.example.com", &sealed, 10)
+        .unwrap());
+    let domain = store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.tls_source, "custom");
+    assert_eq!(domain.tls_mode, "on");
+    assert_eq!(domain.tls_status, "pending");
+    assert_eq!(
+        store.domain_custom_tls("shop.example.com").unwrap(),
+        Some(sealed.clone())
+    );
+    assert!(!store
+        .set_domain_custom_tls("missing.example.com", &sealed, 10)
+        .unwrap());
+    assert!(store
+        .clear_domain_custom_tls("shop.example.com", 11)
+        .unwrap());
+    let domain = store.domain("shop.example.com").unwrap().unwrap();
+    assert_eq!(domain.tls_source, "acme");
+    assert_eq!(domain.tls_status, "pending");
+    assert!(store
+        .domain_custom_tls("shop.example.com")
+        .unwrap()
+        .is_none());
+
+    let hour = 3_600;
+    let now = 1_000_000;
+    let scheduled = store.schedule_due_account_backups(hour, now).unwrap();
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(scheduled[0].user_id, user.id);
+    assert!(scheduled[0].offsite_path.is_empty());
+    assert!(store
+        .schedule_due_account_backups(hour, now + 10)
+        .unwrap()
+        .is_empty());
+    let job = store
+        .claim_account_backup(scheduled[0].id, now + 1)
+        .unwrap()
+        .unwrap();
+    store
+        .complete_account_backup(
+            job.id,
+            "backups/r3panel-backup.tar.gz",
+            "/mnt/offsite/shop/r3panel-backup.tar.gz",
+            42,
+            &"c".repeat(64),
+            now + 2,
+        )
+        .unwrap();
+    let completed = store.account_backup(job.id).unwrap().unwrap();
+    assert_eq!(
+        completed.offsite_path,
+        "/mnt/offsite/shop/r3panel-backup.tar.gz"
+    );
+    assert!(store
+        .schedule_due_account_backups(hour, now + 20)
+        .unwrap()
+        .is_empty());
+    let due = store
+        .schedule_due_account_backups(hour, now + hour + 10)
+        .unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].user_id, user.id);
 }
 
 #[test]

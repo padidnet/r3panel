@@ -87,6 +87,14 @@ pub struct Config {
     pub verified_db: PathBuf,
     /// Root-only staging directory for backup/restore jobs.
     pub backup_work_dir: PathBuf,
+    /// Root-owned directory holding per-user app logs.
+    pub app_log_dir: PathBuf,
+    /// Automatically queue a full-account backup every N hours (0 disables).
+    pub backup_schedule_hours: u64,
+    /// Root-owned off-host directory receiving verified backup copies; empty disables.
+    pub backup_offsite_dir: PathBuf,
+    /// Number of newest offsite copies retained per account (0 keeps all).
+    pub backup_offsite_keep: u32,
     /// DNS TXT lookup binary (`dig` by default).
     pub dns_txt_bin: String,
     /// Minimum seconds between verification attempts for one host.
@@ -177,6 +185,10 @@ impl Default for Config {
             quota_backend: "auto".to_string(),
             verified_db: PathBuf::from("/var/lib/r3panel-verified/verified.db"),
             backup_work_dir: PathBuf::from("/var/backups/r3panel/work"),
+            app_log_dir: PathBuf::from("/var/log/r3panel/apps"),
+            backup_schedule_hours: 0,
+            backup_offsite_dir: PathBuf::new(),
+            backup_offsite_keep: 14,
             dns_txt_bin: "dig".to_string(),
             domain_verify_interval: 300,
             domain_reverify_days: 30,
@@ -381,6 +393,40 @@ impl Config {
                 }
                 "verified_db" => config.verified_db = absolute(key, value)?,
                 "backup_work_dir" => config.backup_work_dir = absolute(key, value)?,
+                "app_log_dir" => config.app_log_dir = absolute(key, value)?,
+                "backup_schedule_hours" => {
+                    config.backup_schedule_hours =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "backup_schedule_hours must be an integer".to_string(),
+                        })?;
+                    if config.backup_schedule_hours > 744 {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "backup_schedule_hours must be between 0 and 744".to_string(),
+                        });
+                    }
+                }
+                "backup_offsite_dir" => {
+                    config.backup_offsite_dir = if value.is_empty() {
+                        PathBuf::new()
+                    } else {
+                        absolute(key, value)?
+                    };
+                }
+                "backup_offsite_keep" => {
+                    config.backup_offsite_keep =
+                        value.parse().map_err(|_| ConfigError::Syntax {
+                            line: index + 1,
+                            message: "backup_offsite_keep must be an integer".to_string(),
+                        })?;
+                    if config.backup_offsite_keep > 365 {
+                        return Err(ConfigError::Syntax {
+                            line: index + 1,
+                            message: "backup_offsite_keep must be between 0 and 365".to_string(),
+                        });
+                    }
+                }
                 "dns_txt_bin" => config.dns_txt_bin = word(key, value)?,
                 "domain_verify_interval" => {
                     config.domain_verify_interval =
@@ -796,6 +842,26 @@ mod tests {
         assert!(Config::parse("bandwidth_policy = suspend\n").is_err());
         assert!(Config::parse("bandwidth_warn_percent = 101\n").is_err());
         assert!(Config::parse("bandwidth_retention_months = 121\n").is_err());
+    }
+
+    #[test]
+    fn backup_and_app_log_settings_are_validated() {
+        let config = Config::default();
+        assert_eq!(config.app_log_dir, PathBuf::from("/var/log/r3panel/apps"));
+        assert_eq!(config.backup_schedule_hours, 0);
+        assert!(config.backup_offsite_dir.as_os_str().is_empty());
+        assert_eq!(config.backup_offsite_keep, 14);
+        let parsed = Config::parse(
+            "app_log_dir = /srv/logs/apps\nbackup_schedule_hours = 6\nbackup_offsite_dir = /mnt/offsite\nbackup_offsite_keep = 3\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.backup_schedule_hours, 6);
+        assert_eq!(parsed.backup_offsite_dir, PathBuf::from("/mnt/offsite"));
+        assert_eq!(parsed.backup_offsite_keep, 3);
+        assert!(Config::parse("backup_schedule_hours = 745\n").is_err());
+        assert!(Config::parse("backup_offsite_dir = relative\n").is_err());
+        assert!(Config::parse("backup_offsite_keep = 366\n").is_err());
+        assert!(Config::parse("app_log_dir = relative\n").is_err());
     }
 
     #[test]

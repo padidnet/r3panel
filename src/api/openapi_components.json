@@ -219,6 +219,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "offsite_path": {
+          "type": "string"
+        },
         "operation": {
           "enum": [
             "backup",
@@ -262,6 +265,7 @@
         "error",
         "finished_at",
         "id",
+        "offsite_path",
         "operation",
         "progress",
         "size_bytes",
@@ -1387,6 +1391,13 @@
           ],
           "type": "string"
         },
+        "tls_source": {
+          "enum": [
+            "acme",
+            "custom"
+          ],
+          "type": "string"
+        },
         "tls_status": {
           "enum": [
             "disabled",
@@ -1428,6 +1439,7 @@
         "tls_error",
         "tls_expires_at",
         "tls_mode",
+        "tls_source",
         "tls_status",
         "txt_name",
         "txt_value",
@@ -1970,6 +1982,22 @@
       },
       "required": [
         "confirm"
+      ],
+      "type": "object"
+    },
+    "SetDomainCustomTls": {
+      "additionalProperties": false,
+      "properties": {
+        "cert_pem": {
+          "type": "string"
+        },
+        "key_pem": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cert_pem",
+        "key_pem"
       ],
       "type": "object"
     },

@@ -220,6 +220,9 @@
             "minimum": 1,
             "type": "integer"
           },
+          "offsite_path": {
+            "type": "string"
+          },
           "operation": {
             "enum": [
               "backup",
@@ -263,6 +266,7 @@
           "error",
           "finished_at",
           "id",
+          "offsite_path",
           "operation",
           "progress",
           "size_bytes",
@@ -1388,6 +1392,13 @@
             ],
             "type": "string"
           },
+          "tls_source": {
+            "enum": [
+              "acme",
+              "custom"
+            ],
+            "type": "string"
+          },
           "tls_status": {
             "enum": [
               "disabled",
@@ -1429,6 +1440,7 @@
           "tls_error",
           "tls_expires_at",
           "tls_mode",
+          "tls_source",
           "tls_status",
           "txt_name",
           "txt_value",
@@ -1971,6 +1983,22 @@
         },
         "required": [
           "confirm"
+        ],
+        "type": "object"
+      },
+      "SetDomainCustomTls": {
+        "additionalProperties": false,
+        "properties": {
+          "cert_pem": {
+            "type": "string"
+          },
+          "key_pem": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cert_pem",
+          "key_pem"
         ],
         "type": "object"
       },
@@ -6827,6 +6855,69 @@
         }
       ]
     },
+    "/v1/users/{user_id}/domains/{host}/tls/custom": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        },
+        {
+          "$ref": "#/components/parameters/Host"
+        }
+      ],
+      "put": {
+        "operationId": "setUserDomainCustomTls",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDomainCustomTls"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMedia"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": [],
+            "csrfToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Import or clear a customer certificate and private key for a domain"
+      }
+    },
     "/v1/users/{user_id}/domains/{host}/verify": {
       "parameters": [
         {
@@ -7339,5 +7430,5 @@
       "url": "https://panel.example.com"
     }
   ],
-  "x-r3panel-schema-version": 27
+  "x-r3panel-schema-version": 28
 }

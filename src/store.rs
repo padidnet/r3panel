@@ -44,7 +44,8 @@ const SCHEMA_V24: &str = include_str!("../migrations/0024.sql");
 const SCHEMA_V25: &str = include_str!("../migrations/0025.sql");
 const SCHEMA_V26: &str = include_str!("../migrations/0026.sql");
 const SCHEMA_V27: &str = include_str!("../migrations/0027.sql");
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_V28: &str = include_str!("../migrations/0028.sql");
+const SCHEMA_VERSION: i64 = 28;
 /// Default retention for audit and read-notification rows in seconds.
 pub const AUDIT_RETENTION_SECONDS: i64 = 90 * 24 * 60 * 60;
 /// Maximum retained notifications per user inbox.
@@ -139,6 +140,8 @@ pub struct Domain {
     pub failed_at: Option<i64>,
     /// Per-domain TLS mode: `off`, `on` or `redirect`.
     pub tls_mode: String,
+    /// Certificate source: `acme` or `custom`.
+    pub tls_source: String,
     /// Certificate state: `disabled`, `pending`, `active` or `error`.
     pub tls_status: String,
     /// Certificate notAfter timestamp when active.
@@ -390,7 +393,7 @@ pub struct UserUsage {
     pub io_read_bytes: u64,
     /// Slice block IO write bytes.
     pub io_write_bytes: u64,
-    /// Bytes used by app logs under `<home>/logs/apps`.
+    /// Bytes used by app logs under `app_log_dir/<username>`.
     pub app_log_bytes: u64,
     /// Bytes used by cron logs under `<home>/logs/cron`.
     pub cron_log_bytes: u64,
@@ -412,6 +415,8 @@ pub struct AccountBackup {
     /// Relative archive path under the user home (destination for backups,
     /// source for restore/import).
     pub archive_path: String,
+    /// Root-owned off-host copy path when offsite storage is configured.
+    pub offsite_path: String,
     /// Archive size in bytes when known.
     pub size_bytes: u64,
     /// Archive SHA-256 checksum when known.
@@ -803,6 +808,7 @@ impl Store {
             self.conn.execute_batch(SCHEMA_V25)?;
             self.conn.execute_batch(SCHEMA_V26)?;
             self.conn.execute_batch(SCHEMA_V27)?;
+            self.conn.execute_batch(SCHEMA_V28)?;
             return self.schema_version();
         }
         if version == 1 {
@@ -907,6 +913,10 @@ impl Store {
         }
         if version == 26 {
             self.conn.execute_batch(SCHEMA_V27)?;
+            version = 27;
+        }
+        if version == 27 {
+            self.conn.execute_batch(SCHEMA_V28)?;
         }
         self.schema_version()
     }
@@ -1560,7 +1570,7 @@ impl Store {
             "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
                     php_extensions_json, spa_fallback, app_id, target_port,
                     verify_token, verify_status, verified_at, checked_at, failed_at,
-                    tls_mode, tls_status, tls_expires_at, tls_checked_at, tls_error
+                    tls_mode, tls_source, tls_status, tls_expires_at, tls_checked_at, tls_error
                FROM domains ORDER BY host",
         )?;
         let rows = statement.query_map([], row_to_domain)?;
@@ -1579,7 +1589,7 @@ impl Store {
                 "SELECT host, user_id, target_kind, web_path, php, php_settings_json,
                         php_extensions_json, spa_fallback, app_id, target_port,
                         verify_token, verify_status, verified_at, checked_at, failed_at,
-                        tls_mode, tls_status, tls_expires_at, tls_checked_at, tls_error
+                        tls_mode, tls_source, tls_status, tls_expires_at, tls_checked_at, tls_error
                    FROM domains WHERE host = ?1",
                 params![host],
                 row_to_domain,
@@ -1659,6 +1669,83 @@ impl Store {
             params![mode, status, expires_at, checked_at, error, host],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Store a sealed custom certificate/key bundle for one domain and mark
+    /// the domain as custom TLS pending helper convergence.
+    pub fn set_domain_custom_tls(
+        &mut self,
+        host: &str,
+        sealed: &secrets::SealedSecret,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        if self.domain_owner(host)?.is_none() {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO domain_custom_tls
+                 (domain_host, nonce, ciphertext, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(domain_host) DO UPDATE SET
+                 nonce = excluded.nonce,
+                 ciphertext = excluded.ciphertext,
+                 updated_at = excluded.updated_at",
+            params![host, sealed.nonce, sealed.ciphertext, now],
+        )?;
+        tx.execute(
+            "UPDATE domains
+                SET tls_source = 'custom',
+                    tls_mode = CASE WHEN tls_mode = 'off' THEN 'on' ELSE tls_mode END,
+                    tls_status = 'pending', tls_expires_at = NULL,
+                    tls_checked_at = NULL, tls_error = ''
+              WHERE host = ?1",
+            params![host],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Remove a domain's custom certificate and return it to ACME/mode state.
+    pub fn clear_domain_custom_tls(&mut self, host: &str, _now: i64) -> Result<bool, StoreError> {
+        if self.domain_owner(host)?.is_none() {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM domain_custom_tls WHERE domain_host = ?1",
+            params![host],
+        )?;
+        tx.execute(
+            "UPDATE domains
+                SET tls_source = 'acme',
+                    tls_status = CASE WHEN tls_mode = 'off' THEN 'disabled' ELSE 'pending' END,
+                    tls_expires_at = NULL, tls_checked_at = NULL, tls_error = ''
+              WHERE host = ?1",
+            params![host],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Load the sealed custom certificate/key bundle for one domain.
+    pub fn domain_custom_tls(
+        &self,
+        host: &str,
+    ) -> Result<Option<secrets::SealedSecret>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT nonce, ciphertext FROM domain_custom_tls WHERE domain_host = ?1",
+                params![host],
+                |row| {
+                    Ok(secrets::SealedSecret {
+                        nonce: row.get(0)?,
+                        ciphertext: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// Record a successful verification for display purposes.
@@ -2175,6 +2262,7 @@ impl Store {
             operation: operation.to_string(),
             status: "pending".to_string(),
             archive_path: archive_path.to_string(),
+            offsite_path: String::new(),
             size_bytes: 0,
             checksum_sha256: String::new(),
             stage: String::new(),
@@ -2189,7 +2277,7 @@ impl Store {
     /// All account backup/restore jobs for one user, newest first.
     pub fn account_backups(&self, user_id: i64) -> Result<Vec<AccountBackup>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT id, user_id, operation, status, archive_path, size_bytes,
+            "SELECT id, user_id, operation, status, archive_path, offsite_path, size_bytes,
                     checksum_sha256, stage, progress, error, created_at,
                     started_at, finished_at
                FROM account_backups WHERE user_id = ?1 ORDER BY id DESC",
@@ -2207,7 +2295,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, user_id, operation, status, archive_path, size_bytes,
+                "SELECT id, user_id, operation, status, archive_path, offsite_path, size_bytes,
                         checksum_sha256, stage, progress, error, created_at,
                         started_at, finished_at
                    FROM account_backups WHERE id = ?1",
@@ -2222,7 +2310,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, user_id, operation, status, archive_path, size_bytes,
+                "SELECT id, user_id, operation, status, archive_path, offsite_path, size_bytes,
                         checksum_sha256, stage, progress, error, created_at,
                         started_at, finished_at
                    FROM account_backups
@@ -2232,6 +2320,72 @@ impl Store {
                 row_to_account_backup,
             )
             .optional()?)
+    }
+
+    /// Queue due scheduled backups for eligible accounts.
+    ///
+    /// `interval_seconds` is the root-configured cadence. Accounts with an
+    /// active backup/restore job are skipped, as are suspended/deleting users.
+    pub fn schedule_due_account_backups(
+        &mut self,
+        interval_seconds: i64,
+        now: i64,
+    ) -> Result<Vec<AccountBackup>, StoreError> {
+        if interval_seconds <= 0 {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.transaction()?;
+        let mut statement = tx.prepare(
+            "SELECT u.id FROM users u
+              WHERE u.role = 'user'
+                AND u.state NOT IN ('deleted', 'deleting', 'suspended')
+                AND NOT EXISTS (
+                    SELECT 1 FROM account_backups b
+                     WHERE b.user_id = u.id AND b.status IN ('pending', 'running')
+                )
+                AND COALESCE(
+                    (SELECT MAX(COALESCE(b.finished_at, b.started_at, b.created_at))
+                       FROM account_backups b
+                      WHERE b.user_id = u.id AND b.operation = 'backup'), 0
+                ) <= ?1
+              ORDER BY u.id",
+        )?;
+        let cutoff = now.saturating_sub(interval_seconds);
+        let user_ids: Vec<i64> = statement
+            .query_map(params![cutoff], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut jobs = Vec::new();
+        for user_id in user_ids {
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO account_backups
+                     (user_id, operation, archive_path, created_at)
+                 VALUES (?1, 'backup', '', ?2)",
+                params![user_id, now],
+            )?;
+            if inserted == 0 {
+                continue;
+            }
+            let id = tx.last_insert_rowid();
+            jobs.push(AccountBackup {
+                id,
+                user_id,
+                operation: "backup".to_string(),
+                status: "pending".to_string(),
+                archive_path: String::new(),
+                offsite_path: String::new(),
+                size_bytes: 0,
+                checksum_sha256: String::new(),
+                stage: String::new(),
+                progress: 0,
+                error: String::new(),
+                created_at: now,
+                started_at: None,
+                finished_at: None,
+            });
+        }
+        tx.commit()?;
+        Ok(jobs)
     }
 
     /// Mark interrupted running backup jobs failed and return pending job ids.
@@ -2290,10 +2444,12 @@ impl Store {
     }
 
     /// Record a completed backup/restore job.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete_account_backup(
         &mut self,
         id: i64,
         archive_path: &str,
+        offsite_path: &str,
         size_bytes: u64,
         checksum_sha256: &str,
         now: i64,
@@ -2301,10 +2457,17 @@ impl Store {
         self.conn.execute(
             "UPDATE account_backups
                 SET status = 'completed', stage = 'completed', progress = 100,
-                    archive_path = ?1, size_bytes = ?2, checksum_sha256 = ?3,
-                    error = '', finished_at = ?4
-              WHERE id = ?5",
-            params![archive_path, size_bytes as i64, checksum_sha256, now, id],
+                    archive_path = ?1, offsite_path = ?2, size_bytes = ?3,
+                    checksum_sha256 = ?4, error = '', finished_at = ?5
+              WHERE id = ?6",
+            params![
+                archive_path,
+                offsite_path,
+                size_bytes as i64,
+                checksum_sha256,
+                now,
+                id
+            ],
         )?;
         Ok(())
     }
@@ -4226,10 +4389,11 @@ fn row_to_domain(row: &Row<'_>) -> rusqlite::Result<Domain> {
         checked_at: row.get(13)?,
         failed_at: row.get(14)?,
         tls_mode: row.get(15)?,
-        tls_status: row.get(16)?,
-        tls_expires_at: row.get(17)?,
-        tls_checked_at: row.get(18)?,
-        tls_error: row.get(19)?,
+        tls_source: row.get(16)?,
+        tls_status: row.get(17)?,
+        tls_expires_at: row.get(18)?,
+        tls_checked_at: row.get(19)?,
+        tls_error: row.get(20)?,
     })
 }
 
@@ -4326,14 +4490,15 @@ fn row_to_account_backup(row: &Row<'_>) -> rusqlite::Result<AccountBackup> {
         operation: row.get(2)?,
         status: row.get(3)?,
         archive_path: row.get(4)?,
-        size_bytes: row.get::<_, i64>(5)? as u64,
-        checksum_sha256: row.get(6)?,
-        stage: row.get(7)?,
-        progress: row.get::<_, i64>(8)? as u32,
-        error: row.get(9)?,
-        created_at: row.get(10)?,
-        started_at: row.get(11)?,
-        finished_at: row.get(12)?,
+        offsite_path: row.get(5)?,
+        size_bytes: row.get::<_, i64>(6)? as u64,
+        checksum_sha256: row.get(7)?,
+        stage: row.get(8)?,
+        progress: row.get::<_, i64>(9)? as u32,
+        error: row.get(10)?,
+        created_at: row.get(11)?,
+        started_at: row.get(12)?,
+        finished_at: row.get(13)?,
     })
 }
 

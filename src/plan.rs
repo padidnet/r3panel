@@ -562,7 +562,7 @@ pub fn app_unit(
     .map_err(|error| error.to_string())?;
     let exec_start = crate::apps::systemd_exec_start(&argv);
     let env_file = names::app_env_file(&config.run_dir, &account.username, &app.name);
-    let log_file = names::app_log(&config.user_root, &account.username, &app.name);
+    let log_file = names::app_log_in(&config.app_log_dir, &account.username, &app.name);
     let netns = names::netns_path(&account.username).display().to_string();
     let home_text = home.display().to_string();
     Ok(format!(
@@ -1244,7 +1244,7 @@ mod tests {
         assert!(!app_unit.contains("/bin/sh -c"));
         assert!(app_unit.contains("Slice=user-30000.slice"));
         assert!(app_unit.contains("NetworkNamespacePath=/run/netns/r3panel-shop"));
-        assert!(app_unit.contains("StandardOutput=append:/home/shop/logs/apps/bot.log"));
+        assert!(app_unit.contains("StandardOutput=append:/var/log/r3panel/apps/shop/bot.log"));
         assert!(app_unit.contains("BindReadOnlyPaths=/run/mysqld/mysqld.sock"));
         let php_app = crate::store::App {
             runtime: "php".to_string(),
