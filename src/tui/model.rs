@@ -422,6 +422,19 @@ pub enum Effect {
         /// Target release version (`X.Y.Z`).
         target_version: String,
     },
+    /// Queue a chmod/compress/extract file operation.
+    FileOperation {
+        /// Owning user id.
+        user_id: i64,
+        /// Display username.
+        username: String,
+        /// Operation kind.
+        kind: String,
+        /// Relative path under the account home.
+        path: String,
+        /// Optional octal mode for chmod.
+        mode: Option<String>,
+    },
     /// Create a user.
     AddUser {
         /// Username.

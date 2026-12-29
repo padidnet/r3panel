@@ -22,6 +22,7 @@ pub(crate) enum Handler {
     MarkNotificationsRead,
     AdminerAuthorize,
     FilesAuthorize,
+    RequestFileOperation,
     ListApiTokens,
     CreateApiToken,
     RevokeApiToken,
@@ -172,6 +173,12 @@ const ME_RESPONSE: Schema = Schema::Inline(
     r##"{"type":"object","required":["user","csrf"],"properties":{"user":{"$ref":"#/components/schemas/User"},"csrf":{"type":"string"}}}"##,
 );
 const TEXT_SCHEMA: Schema = Schema::Inline(r##"{"type":"string"}"##);
+const FILE_OPERATION_REQUEST: Schema = Schema::Inline(
+    r##"{"type":"object","required":["kind","path"],"properties":{"kind":{"type":"string","enum":["chmod","compress","extract"]},"path":{"type":"string","maxLength":1024},"mode":{"type":"string","nullable":true}},"additionalProperties":false}"##,
+);
+const FILE_OPERATION_RESULT: Schema = Schema::Inline(
+    r##"{"type":"object","required":["id","status","message"],"properties":{"id":{"type":"string"},"status":{"type":"string","enum":["pending","completed"],"description":"completed when the helper finished within the request wait window, otherwise pending"},"message":{"type":"string"}}}"##,
+);
 
 pub(crate) const ROUTES: &[Route] = &[
     route(
@@ -403,6 +410,18 @@ pub(crate) const ROUTES: &[Route] = &[
         None,
         204,
         None,
+    ),
+    route(
+        "POST",
+        "/v1/users/{user_id}/files/operations",
+        Handler::RequestFileOperation,
+        "requestFileOperation",
+        "Queue a chmod, compress or extract operation for the user's files",
+        AuthKind::SessionOrToken,
+        true,
+        Some(FILE_OPERATION_REQUEST),
+        202,
+        Some(FILE_OPERATION_RESULT),
     ),
     route(
         "GET",

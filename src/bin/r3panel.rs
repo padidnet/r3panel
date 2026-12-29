@@ -52,6 +52,11 @@ Commands:
                                   manage hosting package definitions and limits and feature gates
   app add|update|delete|list|start|stop|restart|deploy|logs|diagnostics <user> ...
                                   manage long-running Python/Node/Lua/PHP/binary apps
+  files chmod <user> <path> <mode>
+  files compress <user> <path>
+  files extract <user> <path>
+  files operation <user> --kind K --path P [--mode M] [--json]
+                                  queue chmod/compress/extract helper file operations
   php versions [--json]           list installed PHP versions and actual enabled extensions
   php inventory [--json]          host PHP binary/service/pool/module inventory
   status                          print panel status and resource counts
@@ -167,6 +172,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         "user" => users::run(&config_path, &rest[1..]),
         "package" => package(&config_path, &rest[1..]),
         "app" => app_admin::run(&config_path, &rest[1..]),
+        "files" => files_command(&config_path, &rest[1..]),
         "php" => php_command(&config_path, &rest[1..]),
         "status" | "audit" | "metrics" | "jobs" => sys::run(&config_path, &rest),
         "tui" => {
@@ -1464,6 +1470,114 @@ fn domain_route(
 }
 
 #[allow(clippy::cognitive_complexity)]
+#[allow(clippy::cognitive_complexity)]
+fn files_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
+    let config = config::Config::load(config_path)?;
+    let database = config.state_dir.join("state.db");
+    let mut store = store::Store::open(&database)?;
+    store.migrate()?;
+    let json = json_flag(args);
+    let args: Vec<&String> = args.iter().filter(|arg| arg.as_str() != "--json").collect();
+    let (kind, user_value, path, mode) = match args.first().map(|arg| arg.as_str()) {
+        Some("chmod") => {
+            if args.len() != 4 {
+                return Err("usage: files chmod <user> <path> <mode> [--json]".into());
+            }
+            (
+                "chmod".to_string(),
+                args[1].as_str(),
+                args[2].clone(),
+                Some(args[3].clone()),
+            )
+        }
+        Some("compress") => {
+            if args.len() != 3 {
+                return Err("usage: files compress <user> <path> [--json]".into());
+            }
+            (
+                "compress".to_string(),
+                args[1].as_str(),
+                args[2].clone(),
+                None,
+            )
+        }
+        Some("extract") => {
+            if args.len() != 3 {
+                return Err("usage: files extract <user> <path> [--json]".into());
+            }
+            ("extract".to_string(), args[1].as_str(), args[2].clone(), None)
+        }
+        Some("operation") => {
+            if args.len() < 2 {
+                return Err("usage: files operation <user> --kind K --path P [--mode M]".into());
+            }
+            let mut index = 2;
+            let mut kind = String::new();
+            let mut path = String::new();
+            let mut mode = None;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--kind" => {
+                        kind = args
+                            .get(index + 1)
+                            .ok_or("--kind needs a value")?
+                            .to_string();
+                        index += 2;
+                    }
+                    "--path" => {
+                        path = args
+                            .get(index + 1)
+                            .ok_or("--path needs a value")?
+                            .to_string();
+                        index += 2;
+                    }
+                    "--mode" => {
+                        mode = Some(
+                            args.get(index + 1)
+                                .ok_or("--mode needs a value")?
+                                .to_string(),
+                        );
+                        index += 2;
+                    }
+                    other => return Err(format!("unknown files operation option `{other}`").into()),
+                }
+            }
+            if kind.is_empty() || path.is_empty() {
+                return Err("files operation needs --kind and --path".into());
+            }
+            (kind, args[1].as_str(), path, mode)
+        }
+        _ => {
+            return Err(
+                "usage: files chmod <user> <path> <mode> | files compress <user> <path> | files extract <user> <path> | files operation <user> --kind K --path P [--mode M]"
+                    .into(),
+            )
+        }
+    };
+    let user_id = resolve_user(&store, user_value)?;
+    let outcome = control::request_file_operation(
+        &mut store,
+        &config,
+        user_id,
+        &kind,
+        &path,
+        mode.as_deref(),
+        None,
+        30_000,
+        now()?,
+    )?;
+    if json {
+        print_json(json!({
+            "id": outcome.id,
+            "status": outcome.status,
+            "message": outcome.message,
+        }));
+    } else {
+        println!("{}", outcome.message);
+    }
+    Ok(())
+}
+
 fn php_command(config_path: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
     let config = config::Config::load(config_path)?;
     let json = json_flag(args);

@@ -165,7 +165,7 @@ ensure_dir() {
 install_packages() {
     [ "$NO_PACKAGES" -eq 1 ] && return 0
     command -v apt-get >/dev/null 2>&1 || fail "apt-get is required unless --no-packages is used"
-    packages="nginx mariadb-server cron openssh-server curl wget tar openssl ca-certificates bind9-dnsutils acl composer"
+    packages="nginx mariadb-server cron openssh-server curl wget tar unzip openssl ca-certificates bind9-dnsutils acl composer"
     DEBIAN_FRONTEND=noninteractive apt-get update
     desired_versions=${R3PANEL_PHP_VERSIONS:-"8.2 8.3 8.4 8.5"}
     php_packages=

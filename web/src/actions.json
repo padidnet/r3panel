@@ -726,5 +726,19 @@
       "cert_pem",
       "key_pem"
     ]
+  },
+  {
+    "key": "fileOperation",
+    "operationId": "requestFileOperation",
+    "method": "POST",
+    "path": "/v1/users/{user_id}/files/operations",
+    "path_params": [
+      "user_id"
+    ],
+    "body_params": [
+      "kind",
+      "path",
+      "mode"
+    ]
   }
 ]

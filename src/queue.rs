@@ -151,6 +151,92 @@ pub fn remove_update_check_request(run_dir: &Path) -> io::Result<()> {
     remove_marker(run_dir, UPDATE_CHECK_REQUEST)
 }
 
+/// File-operation request suffix in the private queue directory.
+pub const FILE_OPERATION_SUFFIX: &str = ".fop";
+/// File-operation result suffix in the private queue directory.
+pub const FILE_OPERATION_RESULT_SUFFIX: &str = ".fres";
+
+/// Validate a file-operation id (random lowercase hex, bounded).
+pub fn valid_file_operation_id(id: &str) -> bool {
+    (16..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Write one atomic file-operation request into the queue directory.
+pub fn request_file_operation(run_dir: &Path, id: &str, payload: &str) -> io::Result<()> {
+    if !valid_file_operation_id(id) || payload.len() > 4096 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file operation request",
+        ));
+    }
+    let queue = dir(run_dir);
+    ensure_queue_dir(&queue)?;
+    let target = queue.join(format!("{id}{FILE_OPERATION_SUFFIX}"));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = queue.join(format!(".{id}.{nonce}.tmp"));
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(payload.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&temp, &target)?;
+    Ok(())
+}
+
+/// Read and remove a file-operation result, ignoring missing/non-regular files.
+pub fn take_file_operation_result(run_dir: &Path, id: &str) -> io::Result<Option<String>> {
+    if !valid_file_operation_id(id) {
+        return Ok(None);
+    }
+    let queue = dir(run_dir);
+    let path = queue.join(format!("{id}{FILE_OPERATION_RESULT_SUFFIX}"));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() || metadata.len() > 4096 {
+        let _ = fs::remove_file(&path);
+        return Ok(None);
+    }
+    let bytes = fs::read(&path)?;
+    let _ = fs::remove_file(&path);
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file operation result"))
+}
+
+/// Read a file-operation request name, returning validated ids.
+pub fn file_operation_requests(run_dir: &Path) -> io::Result<Vec<String>> {
+    let queue = dir(run_dir);
+    let entries = match fs::read_dir(&queue) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name.strip_suffix(FILE_OPERATION_SUFFIX) else {
+            continue;
+        };
+        if valid_file_operation_id(id) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// Parse a request file name, returning a validated tenant id.
 ///
 /// This is the only place the file-name grammar lives, and it is fuzzed.

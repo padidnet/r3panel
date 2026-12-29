@@ -155,3 +155,27 @@ export function RefreshIcon(props: IconProps) {
     </Svg>
   );
 }
+
+export function PermissionsIcon(props: IconProps) {
+  return (
+    <Svg class={props.class}>
+      <path fill="currentColor" d="M8 1a3.5 3.5 0 0 0-3.5 3.5V6H3.5A1.5 1.5 0 0 0 2 7.5v6A1.5 1.5 0 0 0 3.5 15h9a1.5 1.5 0 0 0 1.5-1.5v-6A1.5 1.5 0 0 0 12.5 6h-1V4.5A3.5 3.5 0 0 0 8 1zm-2.5 3.5a2.5 2.5 0 0 1 5 0V6h-5V4.5zM8 8a1 1 0 0 1 .5 1.866V11.5a.5.5 0 0 1-1 0V9.866A1 1 0 0 1 8 8z" />
+    </Svg>
+  );
+}
+
+export function CompressIcon(props: IconProps) {
+  return (
+    <Svg class={props.class}>
+      <path fill="currentColor" d="M2 2.5A1.5 1.5 0 0 1 3.5 1h9A1.5 1.5 0 0 1 14 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13.5v-11zM7.5 2v2h1V2h-1zm0 3v2h1V5h-1zm0 3v2h1V8h-1zm-.5 3.5V13h2v-1.5H7z" />
+    </Svg>
+  );
+}
+
+export function ExtractIcon(props: IconProps) {
+  return (
+    <Svg class={props.class}>
+      <path fill="currentColor" d="M2 2.5A1.5 1.5 0 0 1 3.5 1h9A1.5 1.5 0 0 1 14 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13.5v-11zM8 3v5.3L6.35 6.65l-.7.7L8 9.7l2.35-2.35-.7-.7L8 8.3V3H8zm-3 9h6v-1H5v1z" />
+    </Svg>
+  );
+}

@@ -92,6 +92,8 @@ pub enum ActionKind {
     UpdateApp,
     /// Delete a long-running app.
     DeleteApp,
+    /// Queue a chmod, compress or extract operation for a user's files.
+    FileOperation,
     /// Start, stop or restart an app.
     AppAction,
     /// Add a sub-path route to a domain.
@@ -643,6 +645,12 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
             body_params: &["action"],
             form_fields: F_APP_ACTION,
         },
+        FileOperation => ActionSpec {
+            operation_id: "requestFileOperation",
+            path_params: P_USER,
+            body_params: &["kind", "path", "mode"],
+            form_fields: &["kind", "path", "mode"],
+        },
         AddDomainRoute => ActionSpec {
             operation_id: "addDomainRoute",
             path_params: P_USER_HOST,
@@ -685,7 +693,7 @@ pub fn spec(kind: ActionKind) -> ActionSpec {
 }
 
 /// All action kinds in stable catalog order.
-pub const ALL_ACTION_KINDS: [ActionKind; 45] = [
+pub const ALL_ACTION_KINDS: [ActionKind; 46] = [
     ActionKind::AddUser,
     ActionKind::SetUserPassword,
     ActionKind::SetUserDisabled,
@@ -731,6 +739,7 @@ pub const ALL_ACTION_KINDS: [ActionKind; 45] = [
     ActionKind::SetAuditLimit,
     ActionKind::CheckUpdate,
     ActionKind::RequestUpdate,
+    ActionKind::FileOperation,
 ];
 
 impl ActionKind {
@@ -783,6 +792,7 @@ impl ActionKind {
             SetAuditLimit => "Set audit limit",
             CheckUpdate => "Check for latest version",
             RequestUpdate => "Queue update job",
+            FileOperation => "File operation",
         }
     }
 
@@ -857,6 +867,7 @@ pub fn palette_for(
                     (AppAction, "Start/stop/restart/deploy app"),
                     (CreateAccountBackup, "Create account backup"),
                     (RestoreAccountBackup, "Restore account backup"),
+                    (FileOperation, "File operation (chmod/compress/extract)"),
                 ] {
                     add(kind, label, ctx.clone());
                 }
@@ -1390,6 +1401,9 @@ fn field_default(
             data.update.latest_version().unwrap_or_default().to_string(),
             "X.Y.Z release version",
         ),
+        (FileOperation, "kind") => text("Kind", "chmod".to_string(), "chmod, compress or extract"),
+        (FileOperation, "path") => text("Path", String::new(), "relative to the account home"),
+        (FileOperation, "mode") => text("Mode", "", "octal mode for chmod; empty otherwise"),
         (AddCronJob, "user_id") => text("User", user_default, "username or numeric id"),
         (AddCronJob, "schedule") => text("Schedule", String::new(), "five cron fields"),
         (AddCronJob, "command") => text("Command", String::new(), "command line"),
@@ -2084,6 +2098,22 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 user_id,
                 username,
                 host,
+            })
+        }
+        FileOperation => {
+            let (user_id, username) = context_user(&form.context, data)?;
+            let kind = required(v("kind"), "kind")?.to_ascii_lowercase();
+            if !matches!(kind.as_str(), "chmod" | "compress" | "extract") {
+                return Err("`kind` must be chmod, compress or extract".to_string());
+            }
+            let path = required(v("path"), "path")?.to_string();
+            let mode = trim(v("mode")).to_string();
+            Ok(Effect::FileOperation {
+                user_id,
+                username,
+                kind,
+                path,
+                mode: if mode.is_empty() { None } else { Some(mode) },
             })
         }
         AddKey => {

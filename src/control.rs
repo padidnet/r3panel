@@ -122,6 +122,8 @@ pub enum ControlError {
     Totp(String),
     /// A package feature gate rejects the requested mutation.
     Feature(String),
+    /// A tenant file operation was rejected or failed.
+    File(String),
 }
 
 impl fmt::Display for ControlError {
@@ -166,6 +168,7 @@ impl fmt::Display for ControlError {
             Self::AppInUse(id) => write!(f, "app {id} is still referenced by a domain or route"),
             Self::Totp(message) => write!(f, "{message}"),
             Self::Feature(message) => write!(f, "{message}"),
+            Self::File(message) => write!(f, "{message}"),
         }
     }
 }
@@ -2829,6 +2832,155 @@ pub fn app_log_lines(
         lines = lines.split_off(lines.len() - max);
     }
     Ok((path_text, lines))
+}
+
+/// Result of one queued tenant file operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileOperationOutcome {
+    /// Random operation id used in the queue spool.
+    pub id: String,
+    /// `completed` or `pending`.
+    pub status: String,
+    /// Human-readable result or queued message.
+    pub message: String,
+}
+
+/// Normalize an octal file mode to three canonical octal digits (`0644` -> `644`).
+pub fn normalize_file_mode(value: &str) -> Result<String, ControlError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 4 {
+        return Err(ControlError::File(
+            "mode must be one to four octal digits (for example 644 or 0755)".to_string(),
+        ));
+    }
+    if !trimmed.bytes().all(|byte| (b'0'..=b'7').contains(&byte)) {
+        return Err(ControlError::File(
+            "mode must contain only octal digits 0-7".to_string(),
+        ));
+    }
+    let parsed = u32::from_str_radix(trimmed, 8)
+        .map_err(|_| ControlError::File("invalid octal mode".to_string()))?;
+    if parsed > 0o777 {
+        return Err(ControlError::File(
+            "mode may not set special bits (maximum 0777)".to_string(),
+        ));
+    }
+    Ok(format!("{parsed:03o}"))
+}
+
+/// Validate and queue one tenant file operation (chmod, compress or extract).
+///
+/// The request is written into the private helper queue spool and the user id
+/// is queued so systemd wakes `r3panel-helper`. When `wait_millis` is nonzero
+/// this polls for the helper's bounded result file.
+#[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
+pub fn request_file_operation(
+    store: &mut store::Store,
+    config: &config::Config,
+    user_id: i64,
+    kind: &str,
+    path: &str,
+    mode: Option<&str>,
+    actor: Option<i64>,
+    wait_millis: u64,
+    now: i64,
+) -> Result<FileOperationOutcome, ControlError> {
+    hosting::validate_id(user_id)?;
+    reject_active_rename(store, user_id)?;
+    let user = store
+        .user(user_id)?
+        .ok_or(ControlError::MissingUser(user_id))?;
+    if matches!(user.state.as_str(), "deleted" | "deleting" | "suspended") {
+        return Err(ControlError::Feature(
+            "file operations are not available for this account state".to_string(),
+        ));
+    }
+    let limits = effective_limits(store, &user)?;
+    if !limits.webdav_enabled {
+        return Err(ControlError::Feature(
+            "WebDAV/Files is disabled for this account".to_string(),
+        ));
+    }
+    let kind = kind.trim().to_ascii_lowercase();
+    if !matches!(kind.as_str(), "chmod" | "compress" | "extract") {
+        return Err(ControlError::File(
+            "kind must be chmod, compress or extract".to_string(),
+        ));
+    }
+    if path.is_empty() || path.len() > 1024 {
+        return Err(ControlError::File(
+            "path must be 1-1024 bytes relative to the account home".to_string(),
+        ));
+    }
+    crate::files::validate_relative(path)
+        .map_err(|error| ControlError::File(format!("path: {error}")))?;
+    let normalized_mode = match mode {
+        Some(value) if !value.trim().is_empty() => Some(normalize_file_mode(value)?),
+        _ => None,
+    };
+    if kind == "chmod" {
+        if normalized_mode.is_none() {
+            return Err(ControlError::File(
+                "mode is required for chmod (for example 644 or 755)".to_string(),
+            ));
+        }
+    } else if normalized_mode.is_some() {
+        return Err(ControlError::File(
+            "mode is only accepted for chmod".to_string(),
+        ));
+    }
+    if kind == "extract" {
+        let lower = path.to_ascii_lowercase();
+        if !(lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".zip")) {
+            return Err(ControlError::File(
+                "extract supports .tar.gz, .tgz and .zip archives".to_string(),
+            ));
+        }
+    }
+    let id = token::random_hex(16)?;
+    let payload = serde_json::json!({
+        "id": id,
+        "user_id": user_id,
+        "kind": kind,
+        "path": path,
+        "mode": normalized_mode,
+    });
+    queue::request_file_operation(&config.run_dir, &id, &payload.to_string())?;
+    queue::enqueue(&config.run_dir, user_id)?;
+    audit(
+        store,
+        actor,
+        user_id,
+        "files.operation",
+        &format!("{kind} {path}"),
+        now,
+    )?;
+    let mut outcome = FileOperationOutcome {
+        id: id.clone(),
+        status: "pending".to_string(),
+        message: format!("{kind} queued"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_millis);
+    while wait_millis > 0 && std::time::Instant::now() < deadline {
+        if let Some(raw) = queue::take_file_operation_result(&config.run_dir, &id)? {
+            let value: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|_| ControlError::File("malformed helper result".to_string()))?;
+            let ok = value.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
+            let message = value
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("file operation failed")
+                .to_string();
+            if !ok {
+                return Err(ControlError::File(message));
+            }
+            outcome.status = "completed".to_string();
+            outcome.message = message;
+            return Ok(outcome);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(outcome)
 }
 
 /// A newly created API token: metadata plus the one-time plaintext secret.

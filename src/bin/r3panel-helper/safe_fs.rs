@@ -11,8 +11,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use rustix::fs::{
-    fchmod, fchown, mkdirat, open, openat2, renameat, unlinkat, AtFlags, FileType, Gid, Mode,
-    OFlags, RawDir, ResolveFlags, Uid, CWD,
+    fchmod, fchown, fstat, mkdirat, open, openat2, renameat, unlinkat, AtFlags, FileType, Gid,
+    Mode, OFlags, RawDir, ResolveFlags, Uid, CWD,
 };
 use rustix::io::Errno;
 
@@ -249,6 +249,48 @@ impl Dir {
             return Err(format!("{name}: file is too large"));
         }
         Ok(Some(bytes))
+    }
+
+    /// Whether any child entry exists (regular file, directory or other),
+    /// without following symlinks.
+    pub fn exists(&self, name: &str) -> Result<bool, String> {
+        match openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(format!("{name}: {error}")),
+        }
+    }
+
+    /// Validate a child owned by `uid` and return whether it is a directory.
+    pub fn stat_owned(&self, name: &str, uid: u32) -> Result<bool, String> {
+        let fd = openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE)
+            .map_err(|error| format!("{name}: {error}"))?;
+        let file = File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| format!("{name}: {error}"))?;
+        if metadata.uid() != uid || !(metadata.is_file() || metadata.is_dir()) {
+            return Err(format!(
+                "{name}: must be a regular file or directory owned by the user"
+            ));
+        }
+        Ok(metadata.is_dir())
+    }
+
+    /// Change the mode of a regular child file or directory owned by `uid`
+    /// without following symlinks.
+    pub fn chmod_owned(&self, name: &str, mode: u32, uid: u32) -> Result<(), String> {
+        let fd = openat2(&self.fd, name, OPEN_READ, Mode::empty(), RESOLVE)
+            .map_err(|error| format!("{name}: {error}"))?;
+        let metadata = fstat(&fd).map_err(|error| format!("{name}: {error}"))?;
+        if metadata.st_uid != uid
+            || !(metadata.st_mode & 0o170000 == 0o100000 || metadata.st_mode & 0o170000 == 0o040000)
+        {
+            return Err(format!(
+                "{name}: must be a regular file or directory owned by the user"
+            ));
+        }
+        fchmod(&fd, Mode::from_raw_mode(mode)).map_err(|error| format!("{name}: {error}"))
     }
 
     /// Whether a child is an existing regular file, without following symlinks.

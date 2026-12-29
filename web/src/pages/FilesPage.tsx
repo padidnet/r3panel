@@ -27,7 +27,7 @@ import {
   splitPath,
   type DufsPathItem,
 } from "../lib/dufs";
-import { apiErrorMessage } from "../lib/api";
+import { api, apiErrorMessage } from "../lib/api";
 import { currentUser } from "../lib/session";
 import { useRole } from "../lib/role";
 import "../styles/files.css";
@@ -44,7 +44,20 @@ interface MoveTarget {
 type NameDialog =
   | { kind: "new-folder" }
   | { kind: "new-file" }
-  | { kind: "move"; target: MoveTarget };
+  | { kind: "move"; target: MoveTarget }
+  | { kind: "chmod"; entryName: string; fullPath: string };
+
+interface ArchiveTarget {
+  kind: "compress" | "extract";
+  entryName: string;
+  fullPath: string;
+}
+
+interface FileOperationResponse {
+  id: string;
+  status: string;
+  message: string;
+}
 
 interface DeleteTarget {
   displayName: string;
@@ -160,6 +173,7 @@ export function FilesPage() {
   const uploads = useDufsUploads(() => { void refetch(); });
 
   const [nameDialog, setNameDialog] = createSignal<NameDialog | null>(null);
+  const [archiveTarget, setArchiveTarget] = createSignal<ArchiveTarget | null>(null);
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | null>(null);
   const [overwriteTarget, setOverwriteTarget] = createSignal<OverwriteTarget | null>(null);
   const [dragging, setDragging] = createSignal(false);
@@ -225,6 +239,44 @@ export function FilesPage() {
     });
   }
 
+  function openChmodForEntry(entry: DufsPathItem): void {
+    setNameDialog({
+      kind: "chmod",
+      entryName: entry.name,
+      fullPath: joinPath(path(), entry.name),
+    });
+  }
+
+  function openArchiveForEntry(entry: DufsPathItem, kind: "compress" | "extract"): void {
+    setArchiveTarget({
+      kind,
+      entryName: entry.name,
+      fullPath: joinPath(path(), entry.name),
+    });
+  }
+
+  async function runFileOperation(body: {
+    kind: "chmod" | "compress" | "extract";
+    path: string;
+    mode?: string;
+  }): Promise<FileOperationResponse> {
+    const account = user();
+    if (!account) throw new Error("No active account");
+    return api.post<FileOperationResponse>(`/v1/users/${account.id}/files/operations`, body);
+  }
+
+  async function confirmArchive(): Promise<void> {
+    const target = archiveTarget();
+    if (!target) return;
+    const result = await runFileOperation({ kind: target.kind, path: target.fullPath });
+    setArchiveTarget(null);
+    toast.success(result.message);
+    refresh();
+    if (result.status === "pending") {
+      window.setTimeout(refresh, 1500);
+    }
+  }
+
   function openDeleteForViewer(): void {
     const active = fileName();
     setDeleteTarget({
@@ -267,6 +319,20 @@ export function FilesPage() {
       toast.success(`Created file ${raw}`);
       const split = splitPath(joinPath(path(), raw));
       navigate(filesHref({ path: split.dir, file: split.name, mode: "edit" }));
+      return;
+    }
+    if (dialog.kind === "chmod") {
+      const result = await runFileOperation({
+        kind: "chmod",
+        path: dialog.fullPath,
+        mode: raw,
+      });
+      setNameDialog(null);
+      toast.success(result.message);
+      refresh();
+      if (result.status === "pending") {
+        window.setTimeout(refresh, 1500);
+      }
       return;
     }
     const target = dialog.target;
@@ -367,6 +433,7 @@ export function FilesPage() {
     if (!dialog) return "";
     if (dialog.kind === "new-folder") return "New folder";
     if (dialog.kind === "new-file") return "New file";
+    if (dialog.kind === "chmod") return `Permissions for ${dialog.entryName}`;
     return `Move or rename ${dialog.target.entryName}`;
   };
 
@@ -378,6 +445,17 @@ export function FilesPage() {
     }
     if (dialog.kind === "new-file") {
       return [{ name: "name", label: "File name", required: true, placeholder: "notes.txt" }];
+    }
+    if (dialog.kind === "chmod") {
+      return [
+        {
+          name: "name",
+          label: "Mode (octal)",
+          required: true,
+          placeholder: "644",
+          hint: "For example 644 for files or 755 for executable files/folders.",
+        },
+      ];
     }
     return [
       {
@@ -391,7 +469,9 @@ export function FilesPage() {
 
   const dialogInitial = () => {
     const dialog = nameDialog();
-    return dialog?.kind === "move" ? { name: dialog.target.fullPath } : { name: "" };
+    if (dialog?.kind === "move") return { name: dialog.target.fullPath };
+    if (dialog?.kind === "chmod") return { name: "644" };
+    return { name: "" };
   };
 
   const dialogSubmitLabel = () => {
@@ -399,6 +479,7 @@ export function FilesPage() {
     if (!dialog) return "Save";
     if (dialog.kind === "new-folder") return "Create folder";
     if (dialog.kind === "new-file") return "Create file";
+    if (dialog.kind === "chmod") return "Change permissions";
     return "Move";
   };
 
@@ -457,6 +538,9 @@ export function FilesPage() {
                         index={data()}
                         onMove={openMoveForEntry}
                         onDelete={openDeleteForEntry}
+                        onChmod={openChmodForEntry}
+                        onCompress={(entry) => openArchiveForEntry(entry, "compress")}
+                        onExtract={(entry) => openArchiveForEntry(entry, "extract")}
                       />
                     )}
                   </Show>
@@ -515,6 +599,18 @@ export function FilesPage() {
         danger
         onConfirm={confirmOverwrite}
         onClose={() => setOverwriteTarget(null)}
+      />
+      <ConfirmDialog
+        open={archiveTarget() !== null}
+        title={archiveTarget()?.kind === "extract" ? "Extract archive" : "Compress entry"}
+        message={
+          archiveTarget()?.kind === "extract"
+            ? `Extract \`${archiveTarget()?.entryName ?? ""}\` into a new folder next to the archive?`
+            : `Create \`${archiveTarget()?.entryName ?? ""}.tar.gz\` in this folder?`
+        }
+        confirmLabel={archiveTarget()?.kind === "extract" ? "Extract" : "Compress"}
+        onConfirm={confirmArchive}
+        onClose={() => setArchiveTarget(null)}
       />
       <ConfirmDialog
         open={deleteTarget() !== null}

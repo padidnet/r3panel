@@ -15,11 +15,14 @@ import {
 } from "../../lib/dufs";
 import { EmptyState } from "../ui/Feedback";
 import {
+  CompressIcon,
   DeleteIcon,
   DownloadIcon,
   EditIcon,
+  ExtractIcon,
   FileKindIcon,
   MoveIcon,
+  PermissionsIcon,
   ViewIcon,
 } from "./icons";
 
@@ -46,9 +49,16 @@ export function FileTable(props: {
   index: DufsIndex;
   onMove: (entry: DufsPathItem) => void;
   onDelete: (entry: DufsPathItem) => void;
+  onChmod: (entry: DufsPathItem) => void;
+  onCompress: (entry: DufsPathItem) => void;
+  onExtract: (entry: DufsPathItem) => void;
 }) {
   const rows = () => props.index.paths ?? [];
   const dirUrl = () => filesDirUrl(props.username, props.path);
+  function isArchive(name: string): boolean {
+    const lower = name.toLowerCase();
+    return lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".zip");
+  }
 
   function sortHref(column: string): string {
     const order = props.sort === column ? (props.order === "desc" ? "asc" : "desc") : "desc";
@@ -164,6 +174,37 @@ export function FileTable(props: {
                             >
                               <MoveIcon />
                             </button>
+                          </Show>
+                          <Show when={canMove()}>
+                            <button
+                              type="button"
+                              class="file-action"
+                              title="Change permissions"
+                              aria-label="Change permissions"
+                              onClick={() => props.onChmod(entry)}
+                            >
+                              <PermissionsIcon />
+                            </button>
+                            <button
+                              type="button"
+                              class="file-action"
+                              title="Compress to .tar.gz"
+                              aria-label="Compress to .tar.gz"
+                              onClick={() => props.onCompress(entry)}
+                            >
+                              <CompressIcon />
+                            </button>
+                            <Show when={!directory && isArchive(entry.name)}>
+                              <button
+                                type="button"
+                                class="file-action"
+                                title="Extract archive"
+                                aria-label="Extract archive"
+                                onClick={() => props.onExtract(entry)}
+                              >
+                                <ExtractIcon />
+                              </button>
+                            </Show>
                           </Show>
                           <Show when={indexCanDelete(props.index)}>
                             <button

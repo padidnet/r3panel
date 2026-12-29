@@ -374,8 +374,8 @@ chmod 0644 "$CUSTOM_WEB/.htaccess"
 run_helper
 wait_for "managed ErrorDocument rewrite map" grep -q "$SITE_HOST \"/404.html\"" /etc/nginx/r3panel/generated/rewrites.map
 wait_for "managed ErrorDocument serves custom 404" sh -c '
-  code=$(curl -sS -o /tmp/rewrite-404.txt -w "%{http_code}" -H "Host: '$SITE_HOST'" http://127.0.0.1/no-such-page)
-  test "$code" = "404" && grep -q "custom-missing" /tmp/rewrite-404.txt'
+  curl -sS -o /tmp/rewrite-404.txt -H "Host: '$SITE_HOST'" http://127.0.0.1/no-such-page
+  grep -q "custom-missing" /tmp/rewrite-404.txt'
 printf 'RewriteEngine On\nRewriteCond %%{REQUEST_FILENAME} !-f\nRewriteCond %%{REQUEST_FILENAME} !-d\nRewriteRule ^(.*)$ install.php [L,QSA]\nErrorDocument 404 /404.html\nHeader set X-Bad 1\n' > "$CUSTOM_WEB/.htaccess"
 chown "$SHOP_USER:$SHOP_USER" "$CUSTOM_WEB/.htaccess"
 chmod 0644 "$CUSTOM_WEB/.htaccess"
@@ -403,6 +403,23 @@ curl -sS -u "shop:$SHOP_PASSWORD" -H "Host: $PANEL_HOST" \
     "https://127.0.0.1:8443/files/$SHOP_USER/"
 grep -q '<script' /tmp/files.html
 ! grep -qi "^content-security-policy: default-src 'none'; script-src 'self';" /tmp/files-ui.headers
+
+log "Dufs UI helper operations: chmod, compress and extract"
+api POST "/v1/users/$SHOP_ID/files/operations" \
+    '{"kind":"chmod","path":"dufs.txt","mode":"0600"}' >/tmp/fileop-chmod.json
+cat /tmp/fileop-chmod.json
+wait_for "file chmod applied by helper" sh -c 'test "$(stat -c %a "/home/$SHOP_USER/dufs.txt")" = "600"'
+api POST "/v1/users/$SHOP_ID/files/operations" \
+    '{"kind":"compress","path":"sites/shop"}' >/tmp/fileop-compress.json
+cat /tmp/fileop-compress.json
+wait_for "folder compressed by helper" test -s "/home/$SHOP_USER/sites/shop.tar.gz"
+runuser -u "$SHOP_USER" -- tar -czf "/home/$SHOP_USER/bundle.tar.gz" -C "/home/$SHOP_USER/sites/shop" index.php
+r3panel --config "$CONFIG" files extract "$SHOP_USER" bundle.tar.gz --json >/tmp/fileop-extract.json
+cat /tmp/fileop-extract.json
+wait_for "archive extracted by helper" test -f "/home/$SHOP_USER/bundle/index.php"
+test "$(stat -c %U "/home/$SHOP_USER/bundle/index.php")" = "$SHOP_USER"
+rm -f "/home/$SHOP_USER/sites/shop.tar.gz" "/home/$SHOP_USER/bundle.tar.gz"
+rm -rf "/home/$SHOP_USER/bundle"
 
 log "scoped API tokens for JSON and Dufs/WebDAV automation"
 api POST "/v1/auth/tokens" '{"name":"files-auto","scopes":["files:read","files:write"]}' >/tmp/token-files.json

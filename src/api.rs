@@ -220,6 +220,9 @@ impl App {
             routes::Handler::RevokeApiToken => self.revoke_api_token(request, params[0]),
             routes::Handler::AdminerAuthorize => self.adminer_authorize(request),
             routes::Handler::FilesAuthorize => self.files_authorize(request),
+            routes::Handler::RequestFileOperation => {
+                self.request_file_operation(request, params[0])
+            }
             routes::Handler::Metrics => self.metrics(request),
             routes::Handler::MetricsPrometheus => self.metrics_prometheus(),
             routes::Handler::Status => self.status(request),
@@ -919,6 +922,7 @@ fn required_access(handler: routes::Handler, request: &Request) -> RouteAccess {
         | RestoreUserBackup
         | MarkNotificationsRead
         | AdminerAuthorize => RouteAccess::Scope(AccountWrite),
+        RequestFileOperation => RouteAccess::Scope(FilesWrite),
         FilesAuthorize => {
             let method = request
                 .header("x-original-method")
@@ -1153,6 +1157,7 @@ fn map_control(error: control::ControlError) -> ApiError {
         control::ControlError::Php(error) => ApiError::bad(error.to_string()),
         control::ControlError::Totp(message) => ApiError::bad(message),
         control::ControlError::Feature(message) => ApiError::new(403, "forbidden", message),
+        control::ControlError::File(message) => ApiError::bad(message),
         control::ControlError::AppInUse(_) => ApiError::new(
             409,
             "conflict",

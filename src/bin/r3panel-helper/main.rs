@@ -32,9 +32,9 @@ mod verified;
 use safe_fs::Dir;
 
 use r3panel::{
-    apps, auth, backups, config, control, cron, databases, domains, hosting, keys, map, names,
-    os_password, packages, php, plan, queue, quota, rewrites, secrets, store, tls, txt, update_job,
-    usage,
+    apps, auth, backups, config, control, cron, databases, domains, files, hosting, keys, map,
+    names, os_password, packages, php, plan, queue, quota, rewrites, secrets, store, tls, txt,
+    update_job, usage,
 };
 
 const UPDATE_BIN: &str = "/usr/local/sbin/r3panel-update";
@@ -1559,6 +1559,7 @@ fn reconcile(
     let retain_after = now() - store::AUDIT_RETENTION_SECONDS;
     let _ = store.prune_audit(retain_after);
     let _ = store.prune_notifications_read(retain_after);
+    process_file_operations(config, store)?;
     let mut verified = verified::Verified::open(&config.verified_db)?;
     let mut routing_changed = process_renames(config, store, runner)?;
     sync_slices(config, store, runner)?;
@@ -5356,6 +5357,320 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(())
+}
+
+fn normalize_file_mode(value: &str) -> Result<(String, u32), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4
+        || !trimmed.bytes().all(|byte| (b'0'..=b'7').contains(&byte))
+    {
+        return Err("mode must be one to four octal digits (for example 644)".to_string());
+    }
+    let parsed = u32::from_str_radix(trimmed, 8).map_err(|_| "invalid octal mode".to_string())?;
+    if parsed > 0o777 {
+        return Err("mode may not set special bits (maximum 0777)".to_string());
+    }
+    Ok((format!("{parsed:03o}"), parsed))
+}
+
+fn open_home_parent(home_path: &Path, relative: &str) -> Result<(Dir, String, PathBuf), String> {
+    files::validate_relative(relative).map_err(|error| format!("path: {error}"))?;
+    let parts: Vec<&str> = relative.split('/').collect();
+    let (name, parents) = parts
+        .split_last()
+        .ok_or_else(|| "path is empty".to_string())?;
+    let mut parent = Dir::open(home_path)?;
+    let mut absolute = home_path.to_path_buf();
+    for component in parents {
+        parent = parent.child(component)?;
+        absolute.push(component);
+    }
+    Ok((parent, (*name).to_string(), absolute))
+}
+
+fn tenant_command_output(
+    program: &str,
+    args: &[String],
+    uid: u32,
+    gid: u32,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(program);
+    command.args(args).uid(uid).gid(gid).stdin(Stdio::null());
+    let output = command
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{program} failed ({}): {}",
+            output.status,
+            tls::short_error(&stderr, 300)
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// Process atomic file-operation requests written by the panel into the
+/// private queue spool. Every operation is revalidated here and runs either
+/// through anchored no-follow file descriptors (chmod) or as the tenant uid
+/// (tar/unzip), never as root on tenant-controlled paths.
+fn process_file_operations(config: &config::Config, store: &store::Store) -> Result<(), String> {
+    let queue_path = queue::dir(&config.run_dir);
+    if !queue_path.is_dir() {
+        return Ok(());
+    }
+    let queue_dir = Dir::open(&queue_path)?;
+    let requests = queue::file_operation_requests(&config.run_dir)
+        .map_err(|error| format!("file operation queue: {error}"))?;
+    for id in requests {
+        let request_name = format!("{id}.fop");
+        let bytes = match queue_dir.read_optional(&request_name, 4096) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error) => {
+                let _ = write_file_operation_result(&queue_dir, &id, false, &error);
+                let _ = queue_dir.remove_file(&request_name);
+                continue;
+            }
+        };
+        let outcome = (|| -> Result<String, String> {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| "request is not valid UTF-8".to_string())?;
+            let value: Value =
+                serde_json::from_str(text).map_err(|_| "request is not valid JSON".to_string())?;
+            let object = value
+                .as_object()
+                .ok_or_else(|| "request must be a JSON object".to_string())?;
+            if object.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                return Err("request id mismatch".to_string());
+            }
+            execute_file_operation(config, store, object)
+        })();
+        match outcome {
+            Ok(message) => {
+                write_file_operation_result(&queue_dir, &id, true, &message)?;
+            }
+            Err(error) => {
+                write_file_operation_result(&queue_dir, &id, false, &error)?;
+            }
+        }
+        queue_dir.remove_file(&request_name)?;
+    }
+    Ok(())
+}
+
+fn write_file_operation_result(
+    queue_dir: &Dir,
+    id: &str,
+    ok: bool,
+    message: &str,
+) -> Result<(), String> {
+    let bounded = tls::short_error(message, 300);
+    let result = json!({"id": id, "ok": ok, "message": bounded}).to_string();
+    let result_name = format!("{id}.fres");
+    let temporary = format!(".{id}.fres.tmp");
+    let root_owner = if cfg!(test) { None } else { Some((0, 0)) };
+    let _ = queue_dir.remove_file(&temporary);
+    queue_dir.write(&temporary, result.as_bytes(), 0o644, root_owner)?;
+    queue_dir.rename(&temporary, &result_name)
+}
+
+#[allow(clippy::cognitive_complexity)]
+fn execute_file_operation(
+    config: &config::Config,
+    store: &store::Store,
+    request: &serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    let user_id = request
+        .get("user_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "missing user_id".to_string())?;
+    let user = store
+        .user(user_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "user does not exist".to_string())?;
+    if matches!(user.state.as_str(), "deleted" | "deleting" | "suspended") {
+        return Err("file operations are not available for this account state".to_string());
+    }
+    let limits = user_effective_limits(store, &user)?;
+    if !limits.webdav_enabled {
+        return Err("WebDAV/Files is disabled for this account".to_string());
+    }
+    let kind = request
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing kind".to_string())?;
+    let path = request
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing path".to_string())?;
+    if path.is_empty() || path.len() > 1024 {
+        return Err("path must be 1-1024 bytes relative to the account home".to_string());
+    }
+    let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
+    let home_path = names::home(&config.user_root, &user.username);
+    let (parent, name, parent_absolute) = open_home_parent(&home_path, path)?;
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("invalid target name".to_string());
+    }
+    match kind {
+        "chmod" => {
+            let mode = request
+                .get("mode")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing mode".to_string())?;
+            let (canonical, mode_value) = normalize_file_mode(mode)?;
+            parent.chmod_owned(&name, mode_value, uid)?;
+            Ok(format!("mode {canonical}"))
+        }
+        "compress" => {
+            parent.stat_owned(&name, uid)?;
+            let archive_name = format!("{name}.tar.gz");
+            if archive_name.len() > 240 {
+                return Err("archive name is too long".to_string());
+            }
+            if parent.exists(&archive_name)? {
+                return Err(format!("archive already exists: {archive_name}"));
+            }
+            let request_id = request
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing id".to_string())?;
+            let temporary = format!(".r3panel-{request_id}.tar.gz");
+            if parent.exists(&temporary)? {
+                parent.remove_file(&temporary)?;
+            }
+            let archive_absolute = parent_absolute.join(&temporary);
+            let args = vec![
+                "-czf".to_string(),
+                archive_absolute.display().to_string(),
+                "-C".to_string(),
+                parent_absolute.display().to_string(),
+                name.clone(),
+            ];
+            let result = (|| -> Result<(), String> {
+                run_tenant_command("tar", &args, uid, uid, None, None)?;
+                if parent.stat_owned(&temporary, uid)? {
+                    return Err("compression produced an unexpected directory".to_string());
+                }
+                if parent.exists(&archive_name)? {
+                    return Err(format!("archive already exists: {archive_name}"));
+                }
+                parent.rename(&temporary, &archive_name)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = parent.remove_file(&temporary);
+                return Err(error);
+            }
+            Ok(format!("created {archive_name}"))
+        }
+        "extract" => {
+            if parent.stat_owned(&name, uid)? {
+                return Err("only archive files can be extracted".to_string());
+            }
+            let lower = name.to_ascii_lowercase();
+            let (base, format) = if lower.ends_with(".tar.gz") {
+                (&name[..name.len() - 7], "tar.gz")
+            } else if lower.ends_with(".tgz") {
+                (&name[..name.len() - 4], "tgz")
+            } else if lower.ends_with(".zip") {
+                (&name[..name.len() - 4], "zip")
+            } else {
+                return Err("extract supports .tar.gz, .tgz and .zip archives".to_string());
+            };
+            if base.is_empty() || base == "." || base == ".." || base.len() > 200 {
+                return Err("archive name does not yield a valid directory name".to_string());
+            }
+            if parent.exists(base)? {
+                return Err(format!("destination already exists: {base}"));
+            }
+            let archive_absolute = parent_absolute.join(&name);
+            let destination_absolute = parent_absolute.join(base);
+            let _destination = parent.ensure_child(base, 0o755, Some((uid, uid)))?;
+            let result = (|| -> Result<(), String> {
+                if format == "zip" {
+                    let list = tenant_command_output(
+                        "unzip",
+                        &["-Z1".to_string(), archive_absolute.display().to_string()],
+                        uid,
+                        uid,
+                    )?;
+                    for line in String::from_utf8_lossy(&list).lines() {
+                        let entry = line.trim_end_matches('\r');
+                        if entry.is_empty() {
+                            continue;
+                        }
+                        let trimmed = entry.trim_end_matches('/');
+                        if trimmed.is_empty()
+                            || trimmed.starts_with('/')
+                            || trimmed
+                                .split('/')
+                                .any(|part| part.is_empty() || part == "." || part == "..")
+                            || entry.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+                        {
+                            return Err("archive contains an unsafe member path".to_string());
+                        }
+                    }
+                    run_tenant_command(
+                        "unzip",
+                        &[
+                            "-q".to_string(),
+                            archive_absolute.display().to_string(),
+                            "-d".to_string(),
+                            destination_absolute.display().to_string(),
+                        ],
+                        uid,
+                        uid,
+                        None,
+                        None,
+                    )?;
+                } else {
+                    let list = tenant_command_output(
+                        "tar",
+                        &["-tzvf".to_string(), archive_absolute.display().to_string()],
+                        uid,
+                        uid,
+                    )?;
+                    for line in String::from_utf8_lossy(&list).lines() {
+                        match line.as_bytes().first() {
+                            None => continue,
+                            Some(b'-') | Some(b'd') => {}
+                            _ => {
+                                return Err(
+                                    "archive contains symlinks or special members".to_string()
+                                )
+                            }
+                        }
+                    }
+                    run_tenant_command(
+                        "tar",
+                        &[
+                            "-xzf".to_string(),
+                            archive_absolute.display().to_string(),
+                            "-C".to_string(),
+                            destination_absolute.display().to_string(),
+                            "--no-same-owner".to_string(),
+                            "--no-same-permissions".to_string(),
+                            "--no-overwrite-dir".to_string(),
+                        ],
+                        uid,
+                        uid,
+                        None,
+                        None,
+                    )?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = parent.remove_tree(base);
+                return Err(error);
+            }
+            Ok(format!("extracted to {base}"))
+        }
+        _ => Err("unsupported file operation kind".to_string()),
+    }
 }
 
 fn parse_crontab_text(text: &str) -> Result<Vec<(String, String)>, String> {

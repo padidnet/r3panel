@@ -91,6 +91,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current user and CSRF token */
+        get: operations["me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/notifications": {
         parameters: {
             query?: never;
@@ -125,23 +142,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/auth/me": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Current user and CSRF token */
-        get: operations["me"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/auth/password": {
         parameters: {
             query?: never;
@@ -154,6 +154,43 @@ export interface paths {
         /** Change own password */
         post: operations["changePassword"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List API tokens for the current user (session auth) */
+        get: operations["listApiTokens"];
+        put?: never;
+        /** Create a scoped API token for the current user (session auth) */
+        post: operations["createApiToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/auth/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: components["parameters"]["TokenId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke an API token for the current user (session auth) */
+        delete: operations["revokeApiToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -222,43 +259,6 @@ export interface paths {
         /** Start TOTP enrollment and return a pending secret (session auth) */
         post: operations["setupTotp"];
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/auth/tokens": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List API tokens for the current user (session auth) */
-        get: operations["listApiTokens"];
-        put?: never;
-        /** Create a scoped API token for the current user (session auth) */
-        post: operations["createApiToken"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/auth/tokens/{token_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                token_id: components["parameters"]["TokenId"];
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Revoke an API token for the current user (session auth) */
-        delete: operations["revokeApiToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -602,7 +602,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start, stop or restart a user app */
+        /** Start, stop, restart or deploy a user app */
         post: operations["appAction"];
         delete?: never;
         options?: never;
@@ -644,6 +644,45 @@ export interface paths {
         get: operations["getUserAppLogs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        /** List full-account backup and restore jobs */
+        get: operations["listUserBackups"];
+        put?: never;
+        /** Queue a full-account backup archive job */
+        post: operations["createUserBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/users/{user_id}/backups/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a full-account restore or archive import job */
+        post: operations["restoreUserBackup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -917,6 +956,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{user_id}/domains/{host}/tls/custom": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Import or clear a customer certificate and private key for a domain */
+        put: operations["setUserDomainCustomTls"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users/{user_id}/domains/{host}/verify": {
         parameters: {
             query?: never;
@@ -937,20 +996,19 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/users/{user_id}/domains/{host}/tls/custom": {
+    "/v1/users/{user_id}/files/operations": {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 user_id: components["parameters"]["UserId"];
-                host: components["parameters"]["Host"];
             };
             cookie?: never;
         };
         get?: never;
-        /** Import or clear a customer certificate and private key for a domain */
-        put: operations["setUserDomainCustomTls"];
-        post?: never;
+        put?: never;
+        /** Queue a chmod, compress or extract operation for the user's files */
+        post: operations["requestFileOperation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1056,10 +1114,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/users/{user_id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        /** Get latest disk, database, quota and slice resource usage for a user */
+        get: operations["getUserUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AccountBackup: {
+            archive_path: string;
+            checksum_sha256: string;
+            created_at: number;
+            error: string;
+            finished_at: number | null;
+            id: number;
+            offsite_path: string;
+            /** @enum {string} */
+            operation: "backup" | "restore";
+            progress: number;
+            size_bytes: number;
+            stage: string;
+            started_at: number | null;
+            /** @enum {string} */
+            status: "pending" | "running" | "completed" | "failed";
+            user_id: number;
+        };
         ApiToken: {
             created_at: number;
             expires_at: number | null;
@@ -1161,24 +1256,6 @@ export interface components {
             unlimited: boolean;
             used_bytes: number;
             warned: boolean;
-        };
-        AccountBackup: {
-            archive_path: string;
-            checksum_sha256: string;
-            created_at: number;
-            error: string;
-            finished_at: number | null;
-            id: number;
-            offsite_path: string;
-            /** @enum {string} */
-            operation: "backup" | "restore";
-            progress: number;
-            size_bytes: number;
-            stage: string;
-            started_at: number | null;
-            /** @enum {string} */
-            status: "pending" | "running" | "completed" | "failed";
-            user_id: number;
         };
         Branding: {
             description: string;
@@ -1362,10 +1439,13 @@ export interface components {
              */
             target_kind: "php" | "static" | "app";
             target_port?: number | null;
-            tls_checked_at?: number | null;
+            tls_checked_at: number | null;
             tls_error: string;
-            tls_expires_at?: number | null;
-            /** @enum {string} */
+            tls_expires_at: number | null;
+            /**
+             * @default off
+             * @enum {string}
+             */
             tls_mode: "off" | "on" | "redirect";
             /** @enum {string} */
             tls_source: "acme" | "custom";
@@ -1410,9 +1490,6 @@ export interface components {
             csrf: string;
             user: components["schemas"]["User"];
         };
-        Ok: {
-            ok: boolean;
-        };
         Notification: {
             category: string;
             created_at: number;
@@ -1427,24 +1504,8 @@ export interface components {
             all?: boolean;
             id?: number;
         };
-        TotpCode: {
-            code: string;
-        };
-        TotpDisable: {
-            code: string;
-            password: string;
-        };
-        TotpRecoveryCodes: {
-            recovery_codes: string[];
-        };
-        TotpSetup: {
-            otpauth_uri: string;
-            secret: string;
-        };
-        TotpStatus: {
-            enabled: boolean;
-            pending: boolean;
-            recovery_codes_remaining: number;
+        Ok: {
+            ok: boolean;
         };
         Package: {
             bandwidth_mb: number;
@@ -1526,17 +1587,17 @@ export interface components {
             confirm: true;
             target_version: string;
         };
+        RestoreUserBackup: {
+            archive_path?: string;
+            backup_id?: number;
+            confirm: boolean;
+        };
         SetDomainCustomTls: {
             cert_pem: string;
             key_pem: string;
         };
         SetUserPackage: {
             package_id: number | null;
-        };
-        RestoreUserBackup: {
-            archive_path?: string;
-            backup_id?: number;
-            confirm: boolean;
         };
         Status: {
             active_rename_jobs: number;
@@ -1624,6 +1685,25 @@ export interface components {
                 total: number;
             };
             window_seconds: number;
+        };
+        TotpCode: {
+            code: string;
+        };
+        TotpDisable: {
+            code: string;
+            password: string;
+        };
+        TotpRecoveryCodes: {
+            recovery_codes: string[];
+        };
+        TotpSetup: {
+            otpauth_uri: string;
+            secret: string;
+        };
+        TotpStatus: {
+            enabled: boolean;
+            pending: boolean;
+            recovery_codes_remaining: number;
         };
         UpdateApp: {
             /** @default true */
@@ -2078,142 +2158,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    getTotpStatus: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: { "application/json": components["schemas"]["TotpStatus"]; };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    setupTotp: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: { "application/json": components["schemas"]["TotpSetup"]; };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            415: components["responses"]["UnsupportedMedia"];
-        };
-    };
-    enableTotp: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: { "application/json": components["schemas"]["TotpCode"]; };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: { "application/json": components["schemas"]["TotpRecoveryCodes"]; };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            415: components["responses"]["UnsupportedMedia"];
-        };
-    };
-    disableTotp: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: { "application/json": components["schemas"]["TotpDisable"]; };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: { "application/json": components["schemas"]["Ok"]; };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            415: components["responses"]["UnsupportedMedia"];
-        };
-    };
-    listNotifications: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: { "application/json": components["schemas"]["Notification"][]; };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    markNotificationsRead: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: { "application/json": components["schemas"]["NotificationRead"]; };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: { [name: string]: unknown; };
-                content: {
-                    "application/json": {
-                        updated: number;
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            415: components["responses"]["UnsupportedMedia"];
-        };
-    };
     login: {
         parameters: {
             query?: never;
@@ -2292,6 +2236,61 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    listNotifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Notification"][];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    markNotificationsRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationRead"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        updated: number;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
         };
     };
     changePassword: {
@@ -2398,6 +2397,119 @@ export interface operations {
                         id: number;
                         removed: boolean;
                     };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    getTotpStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    disableTotp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpDisable"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ok"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    enableTotp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpRecoveryCodes"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    setupTotp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -3144,6 +3256,32 @@ export interface operations {
             415: components["responses"]["UnsupportedMedia"];
         };
     };
+    getUserAppDiagnostics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                app_id: components["parameters"]["AppId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppDiagnostics"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getUserAppLogs: {
         parameters: {
             query?: never;
@@ -3170,13 +3308,12 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    getUserAppDiagnostics: {
+    listUserBackups: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 user_id: components["parameters"]["UserId"];
-                app_id: components["parameters"]["AppId"];
             };
             cookie?: never;
         };
@@ -3188,12 +3325,76 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AppDiagnostics"];
+                    "application/json": components["schemas"]["AccountBackup"][];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    createUserBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountBackup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    restoreUserBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreUserBackup"];
+            };
+        };
+        responses: {
+            /** @description Queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountBackup"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
         };
     };
     getUserBandwidth: {
@@ -3853,6 +4054,39 @@ export interface operations {
             415: components["responses"]["UnsupportedMedia"];
         };
     };
+    setUserDomainCustomTls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+                host: components["parameters"]["Host"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDomainCustomTls"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Domain"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMedia"];
+        };
+    };
     verifyUserDomain: {
         parameters: {
             query?: never;
@@ -3882,29 +4116,41 @@ export interface operations {
             415: components["responses"]["UnsupportedMedia"];
         };
     };
-    setUserDomainCustomTls: {
+    requestFileOperation: {
         parameters: {
             query?: never;
             header?: never;
             path: {
                 user_id: components["parameters"]["UserId"];
-                host: components["parameters"]["Host"];
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SetDomainCustomTls"];
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "chmod" | "compress" | "extract";
+                    mode?: string | null;
+                    path: string;
+                };
             };
         };
         responses: {
-            /** @description OK */
-            200: {
+            /** @description Queued */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Domain"];
+                    "application/json": {
+                        id: string;
+                        message: string;
+                        /**
+                         * @description completed when the helper finished within the request wait window, otherwise pending
+                         * @enum {string}
+                         */
+                        status: "pending" | "completed";
+                    };
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -4148,6 +4394,31 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMedia"];
+        };
+    };
+    getUserUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserUsage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
 }

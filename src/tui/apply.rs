@@ -82,6 +82,26 @@ fn execute(
                 }
             ))
         }
+        Effect::FileOperation {
+            user_id,
+            kind,
+            path,
+            mode,
+            ..
+        } => {
+            let outcome = ctrl(control::request_file_operation(
+                store,
+                config,
+                *user_id,
+                kind,
+                path,
+                mode.as_deref(),
+                None,
+                30_000,
+                now(),
+            ))?;
+            Ok(format!("{} ({})", outcome.message, outcome.status))
+        }
         Effect::RequestUpdate { target_version } => {
             let job = ctrl(control::request_update(
                 store,
