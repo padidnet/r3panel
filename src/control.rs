@@ -2949,7 +2949,6 @@ pub fn request_file_operation(
         "mode": normalized_mode,
     });
     queue::request_file_operation(&config.run_dir, &id, &payload.to_string())?;
-    queue::enqueue(&config.run_dir, user_id)?;
     audit(
         store,
         actor,

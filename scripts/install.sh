@@ -1049,6 +1049,7 @@ Documentation=https://github.com/padidnet/r3panel
 [Path]
 PathChanged=/run/r3panel/queue
 PathExistsGlob=/run/r3panel/queue/*.req
+PathExistsGlob=/run/r3panel/queue/*.fop
 Unit=r3panel-helper.service
 
 [Install]
