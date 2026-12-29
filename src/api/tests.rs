@@ -4002,12 +4002,12 @@ fn custom_tls_import_is_validated_sealed_and_owner_scoped() {
         Some(&body),
     ));
     assert_eq!(stored.status, 200, "{}", stored.body);
-    let value = value(&stored);
-    assert_eq!(value["tls_source"], json!("custom"));
-    assert_eq!(value["tls_mode"], json!("on"));
-    assert_eq!(value["tls_status"], json!("pending"));
-    assert!(value.get("cert_pem").is_none());
-    assert!(value.get("key_pem").is_none());
+    let stored_value = value(&stored);
+    assert_eq!(stored_value["tls_source"], json!("custom"));
+    assert_eq!(stored_value["tls_mode"], json!("on"));
+    assert_eq!(stored_value["tls_status"], json!("pending"));
+    assert!(stored_value.get("cert_pem").is_none());
+    assert!(stored_value.get("key_pem").is_none());
     let sealed = app
         .store
         .domain_custom_tls("shop.example.com")
