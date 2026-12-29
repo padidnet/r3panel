@@ -5013,12 +5013,12 @@ fn web_file_exists(web: &Dir, path: &str) -> bool {
     let Some(first) = parts.first() else {
         return web.file_exists(name).unwrap_or(false);
     };
-    let mut current = match web.child(*first) {
+    let mut current = match web.child(first) {
         Ok(dir) => dir,
         Err(_) => return false,
     };
     for component in parts.iter().skip(1) {
-        match current.child(*component) {
+        match current.child(component) {
             Ok(dir) => current = dir,
             Err(_) => return false,
         }

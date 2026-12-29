@@ -631,7 +631,7 @@ fn cron_wrapper_spool_replaces_jobs_and_publishes_current() {
 
 #[test]
 fn php_reload_marker_tests_and_reloads_configured_services() {
-    let mut fixture = fixture("php-reload");
+    let fixture = fixture("php-reload");
     let mut runner = Runner::mock();
     queue::request_php_reload(&fixture.config.run_dir).unwrap();
     process_php_reload(&fixture.config, &mut runner).unwrap();

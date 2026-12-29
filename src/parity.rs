@@ -223,7 +223,7 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "restoreUserBackup" => RestoreUserBackup,
         "checkUpdate" => CheckUpdate,
         "requestUpdate" => RequestUpdate,
-        "requestFileOperation" => FileOperation,
+        "requestFileOp" => FileOp,
         "phpReload" => PhpReload,
         _ => return None,
     };
@@ -266,7 +266,7 @@ enum Operation {
     RestoreUserBackup,
     CheckUpdate,
     RequestUpdate,
-    FileOperation,
+    FileOp,
     PhpReload,
 }
 
@@ -476,7 +476,7 @@ impl Operation {
             RestoreUserBackup => &["user_id", "backup_id", "archive_path", "confirm"],
             CheckUpdate => &[],
             RequestUpdate => &["target_version", "confirm"],
-            FileOperation => &["user_id", "kind", "path", "mode"],
+            FileOp => &["user_id", "kind", "path", "mode"],
             PhpReload => &[],
         }
     }
@@ -818,7 +818,7 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
         StartUser | StopUser | SuspendUser | DeleteUser | SetUserPassword | SetUserDisabled
         | SetUserRole | RenameUser | SetDisplayName | SetEmail | SetUserPackage
-        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup | FileOperation => user,
+        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup | FileOp => user,
         SetAuditLimit | CheckUpdate | RequestUpdate | PhpReload => ActionContext::default(),
     }
 }
