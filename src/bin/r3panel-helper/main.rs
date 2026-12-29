@@ -1566,7 +1566,8 @@ fn reconcile(
             || !queue::file_operation_requests(&config.run_dir)
                 .map_err(|error| error.to_string())?
                 .is_empty()
-            || queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())?;
+            || queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())?
+            || pending_cron_requests(config, store)?;
         if !more {
             return Ok(());
         }
@@ -5386,6 +5387,28 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
     fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(())
+}
+
+fn pending_cron_requests(config: &config::Config, store: &store::Store) -> Result<bool, String> {
+    let run = match Dir::open(&config.run_dir) {
+        Ok(run) => run,
+        Err(_) => return Ok(false),
+    };
+    for user in store.users().map_err(|error| error.to_string())? {
+        if user.state != "running" {
+            continue;
+        }
+        let Ok(user_dir) = run.child(&user.username) else {
+            continue;
+        };
+        let Ok(submit) = user_dir.child("cron-submit") else {
+            continue;
+        };
+        if submit.exists("crontab")? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[allow(clippy::cognitive_complexity)]
