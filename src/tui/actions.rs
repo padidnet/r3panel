@@ -1419,7 +1419,7 @@ fn field_default(
         ),
         (FileOperation, "kind") => text("Kind", "chmod".to_string(), "chmod, compress or extract"),
         (FileOperation, "path") => text("Path", String::new(), "relative to the account home"),
-        (FileOperation, "mode") => text("Mode", "", "octal mode for chmod; empty otherwise"),
+        (FileOperation, "mode") => text("Mode", "644".to_string(), "octal mode for chmod"),
         (AddCronJob, "user_id") => text("User", user_default, "username or numeric id"),
         (AddCronJob, "schedule") => text("Schedule", String::new(), "five cron fields"),
         (AddCronJob, "command") => text("Command", String::new(), "command line"),
@@ -2123,13 +2123,21 @@ pub fn parse_form(form: &FormState, data: &Data) -> Result<Effect, String> {
                 return Err("`kind` must be chmod, compress or extract".to_string());
             }
             let path = required(v("path"), "path")?.to_string();
-            let mode = trim(v("mode")).to_string();
+            let mode = if kind == "chmod" {
+                let value = trim(v("mode")).to_string();
+                if value.is_empty() {
+                    return Err("`mode` is required for chmod".to_string());
+                }
+                Some(value)
+            } else {
+                None
+            };
             Ok(Effect::FileOperation {
                 user_id,
                 username,
                 kind,
                 path,
-                mode: if mode.is_empty() { None } else { Some(mode) },
+                mode,
             })
         }
         AddKey => {

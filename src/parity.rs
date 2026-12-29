@@ -818,8 +818,8 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
         StartUser | StopUser | SuspendUser | DeleteUser | SetUserPassword | SetUserDisabled
         | SetUserRole | RenameUser | SetDisplayName | SetEmail | SetUserPackage
-        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup => user,
-        SetAuditLimit | CheckUpdate | RequestUpdate => ActionContext::default(),
+        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup | FileOperation => user,
+        SetAuditLimit | CheckUpdate | RequestUpdate | PhpReload => ActionContext::default(),
     }
 }
 
@@ -865,6 +865,7 @@ fn fill_valid_form(form: &mut FormState) {
             },
             "reason" => "maintenance",
             "path_prefix" => "/api/",
+            "path" => "public_html/index.php",
             "app_id" => match form.kind {
                 ActionKind::UpdateApp | ActionKind::DeleteApp | ActionKind::AppAction => "1",
                 _ => continue,
