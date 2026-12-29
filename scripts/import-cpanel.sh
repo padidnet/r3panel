@@ -355,7 +355,7 @@ if [ -f "$CRON_FILE" ]; then
                     match(rest, /^[^ \t]+/);
                     field=substr(rest, RSTART, RLENGTH);
                     schedule=(i == 0 ? field : schedule " " field);
-                    rest=substr(rest, RLENGTH);
+                    rest=substr(rest, RLENGTH + 1);
                     sub(/^[ \t]+/, "", rest);
                 }
                 print schedule;
