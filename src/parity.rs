@@ -223,7 +223,7 @@ fn cli_parameters(operation_id: &str) -> Option<&'static [&'static str]> {
         "restoreUserBackup" => RestoreUserBackup,
         "checkUpdate" => CheckUpdate,
         "requestUpdate" => RequestUpdate,
-        "requestFileOp" => FileOp,
+        "requestFileOperation" => FileOp,
         "phpReload" => PhpReload,
         _ => return None,
     };
@@ -816,9 +816,21 @@ fn sample_context(kind: ActionKind) -> ActionContext {
         | AddBackup
         | RemoveBackup => database,
         UpdateCronJob | SetCronEnabled | RemoveCronJob => job,
-        StartUser | StopUser | SuspendUser | DeleteUser | SetUserPassword | SetUserDisabled
-        | SetUserRole | RenameUser | SetDisplayName | SetEmail | SetUserPackage
-        | SetUserOverrides | CreateAccountBackup | RestoreAccountBackup | FileOp => user,
+        StartUser
+        | StopUser
+        | SuspendUser
+        | DeleteUser
+        | SetUserPassword
+        | SetUserDisabled
+        | SetUserRole
+        | RenameUser
+        | SetDisplayName
+        | SetEmail
+        | SetUserPackage
+        | SetUserOverrides
+        | CreateAccountBackup
+        | RestoreAccountBackup
+        | ActionKind::FileOperation => user,
         SetAuditLimit | CheckUpdate | RequestUpdate | PhpReload => ActionContext::default(),
     }
 }

@@ -1101,6 +1101,11 @@ while [ "$#" -gt 0 ]; do
         -r) action=remove; shift ;;
         -e) action=edit; shift ;;
         --) shift; break ;;
+        -)
+            [ -z "$file" ] || { echo "crontab: too many arguments" >&2; exit 2; }
+            file=-
+            shift
+            ;;
         -*) echo "crontab: unsupported option $1" >&2; exit 2 ;;
         *)
             [ -z "$file" ] || { echo "crontab: too many arguments" >&2; exit 2; }
