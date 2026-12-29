@@ -1546,7 +1546,8 @@ fn boot(config: &config::Config, store: &store::Store, runner: &mut Runner) -> R
         bandwidth_tally::sync_marker_for_user(config, store, &user, now)?;
         write_ready(config, &user)?;
     }
-    // /run is volatile: recreate per-job cron wrappers and the root include.
+    // /run is volatile: recreate the cron submit spool, wrappers and include.
+    ensure_cron_spool_dir(config)?;
     sync_cron_schedule(config, store, runner)
 }
 
@@ -1567,7 +1568,7 @@ fn reconcile(
                 .map_err(|error| error.to_string())?
                 .is_empty()
             || queue::php_reload_requested(&config.run_dir).map_err(|error| error.to_string())?
-            || pending_cron_requests(config, store)?;
+            || pending_cron_requests(config)?;
         if !more {
             return Ok(());
         }
@@ -1583,6 +1584,7 @@ fn reconcile_once(
     let retain_after = now() - store::AUDIT_RETENTION_SECONDS;
     let _ = store.prune_audit(retain_after);
     let _ = store.prune_notifications_read(retain_after);
+    ensure_cron_spool_dir(config)?;
     process_file_operations(config, store)?;
     process_php_reload(config, runner)?;
     let mut verified = verified::Verified::open(&config.verified_db)?;
@@ -2149,12 +2151,6 @@ fn ensure_run_dir(
     let dir = run.ensure_child(&user.username, mode, owner)?;
     let backend_owner = web_gid.map(|_| (user.id as u32, user.id as u32));
     dir.ensure_child("dufs", 0o700, backend_owner)?;
-    let submit_owner = if web_gid.is_some() {
-        Some((user.id as u32, user.id as u32))
-    } else {
-        None
-    };
-    dir.ensure_child("cron-submit", 0o700, submit_owner)?;
     let log_owner = web_gid.map(|gid| (user.id as u32, gid));
     for version in &config.php_versions {
         dir.ensure_file(&format!("php-fpm-{version}-slow.log"), 0o640, log_owner)?;
@@ -5389,26 +5385,25 @@ fn write_cron_include(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn pending_cron_requests(config: &config::Config, store: &store::Store) -> Result<bool, String> {
+fn ensure_cron_spool_dir(config: &config::Config) -> Result<(), String> {
+    let run = Dir::open(&config.run_dir)?;
+    let owner = if cfg!(test) { None } else { Some((0, 0)) };
+    run.ensure_child("cron-submit", 0o1733, owner)?;
+    Ok(())
+}
+
+fn pending_cron_requests(config: &config::Config) -> Result<bool, String> {
     let run = match Dir::open(&config.run_dir) {
         Ok(run) => run,
         Err(_) => return Ok(false),
     };
-    for user in store.users().map_err(|error| error.to_string())? {
-        if user.state != "running" {
-            continue;
-        }
-        let Ok(user_dir) = run.child(&user.username) else {
-            continue;
-        };
-        let Ok(submit) = user_dir.child("cron-submit") else {
-            continue;
-        };
-        if submit.exists("crontab")? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let Ok(spool) = run.child("cron-submit") else {
+        return Ok(false);
+    };
+    Ok(spool
+        .entry_names()?
+        .iter()
+        .any(|name| name.ends_with(".crontab") && !name.starts_with('.')))
 }
 
 #[allow(clippy::cognitive_complexity)]
@@ -5837,31 +5832,37 @@ fn write_cron_result(config: &config::Config, username: &str, result: &str) -> R
 
 #[allow(clippy::cognitive_complexity)]
 fn sync_cron_requests(config: &config::Config, store: &mut store::Store) -> Result<(), String> {
+    ensure_cron_spool_dir(config)?;
     let now = now();
-    let users = store.users().map_err(|error| error.to_string())?;
-    for user in users {
+    let run = Dir::open(&config.run_dir)?;
+    let spool = run.child("cron-submit")?;
+    let mut names = spool.entry_names()?;
+    names.retain(|name| name.ends_with(".crontab") && !name.starts_with('.'));
+    for name in names {
+        let username = name.trim_end_matches(".crontab");
+        let Some(user) = store
+            .user_by_login(username)
+            .map_err(|error| error.to_string())?
+        else {
+            let _ = spool.remove_file(&name);
+            continue;
+        };
         if user.state != "running" {
+            let _ = spool.remove_file(&name);
             continue;
         }
         let uid = u32::try_from(user.id).map_err(|_| "invalid user id".to_string())?;
-        let run = Dir::open(&config.run_dir)?;
-        let Ok(user_dir) = run.child(&user.username) else {
-            continue;
-        };
-        let Ok(submit) = user_dir.child("cron-submit") else {
-            continue;
-        };
         let read = if cfg!(test) {
-            submit.read_optional("crontab", 65_536)
+            spool.read_optional(&name, 65_536)
         } else {
-            submit.read_optional_owned("crontab", 65_536, uid)
+            spool.read_optional_owned(&name, 65_536, uid)
         };
         let bytes = match read {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,
             Err(error) => {
                 let _ = write_cron_result(config, &user.username, &format!("error: {error}"));
-                let _ = submit.remove_file("crontab");
+                let _ = spool.remove_file(&name);
                 continue;
             }
         };
@@ -5898,11 +5899,11 @@ fn sync_cron_requests(config: &config::Config, store: &mut store::Store) -> Resu
                 format!("error: {error}")
             }
         };
-        // Remove old result before publishing the new one, then remove the
-        // request last so the wrapper cannot observe a partial update.
+        // Publish the new result before removing the request so the wrapper
+        // observes the final status as soon as its wait finishes.
         let _ = write_cron_result(config, &user.username, "");
         write_cron_result(config, &user.username, &message)?;
-        submit.remove_file("crontab")?;
+        spool.remove_file(&name)?;
     }
     Ok(())
 }
@@ -5963,12 +5964,6 @@ fn sync_cron_schedule(
             Err(_) if specs.is_empty() => continue,
             Err(error) => return Err(error),
         };
-        let submit_owner = if runner.is_mock() {
-            None
-        } else {
-            Some((uid, uid))
-        };
-        let _ = dir.ensure_child("cron-submit", 0o700, submit_owner);
         let existing_cron = dir.child("cron").ok();
         if specs.is_empty() && existing_cron.is_none() {
             continue;

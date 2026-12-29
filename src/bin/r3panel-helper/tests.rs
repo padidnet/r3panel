@@ -601,10 +601,10 @@ fn htaccess_front_controller_and_error_document_update_rewrite_map() {
 fn cron_wrapper_spool_replaces_jobs_and_publishes_current() {
     let mut fixture = fixture("cron-wrapper");
     let user = add(&mut fixture, hosting::State::Running);
-    let submit_dir = names::run_dir(&fixture.config.run_dir, &user.username).join("cron-submit");
+    let submit_dir = fixture.config.run_dir.join("cron-submit");
     fs::create_dir_all(&submit_dir).unwrap();
     fs::create_dir_all(names::home(&fixture.config.user_root, &user.username)).unwrap();
-    let request = submit_dir.join("crontab");
+    let request = submit_dir.join(format!("{}.crontab", user.username));
     fs::write(&request, b"MAILTO=\"\"\n*/5 * * * * echo wrapper-one\n").unwrap();
     sync_cron_requests(&fixture.config, &mut fixture.store).unwrap();
     let jobs = fixture.store.cron_jobs(user.id).unwrap();

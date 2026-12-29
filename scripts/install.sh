@@ -315,6 +315,7 @@ chown root:root /var/log/r3panel/apps
 record_line "data_dir|/var/log/r3panel/apps"
 ensure_dir /run/r3panel 0751 r3panel:r3panel-web dir
 ensure_dir /run/r3panel/queue 0700 r3panel:r3panel-web dir
+ensure_dir /run/r3panel/cron-submit 1733 root:root dir
 ensure_dir /run/php 0755 root:root dir
 ensure_dir /run/netns 0755 root:root dir
 if [ ! -d /usr/local/libexec ]; then
@@ -895,6 +896,7 @@ write_file /etc/tmpfiles.d/r3panel.conf 0644 root:root <<'__R3PANEL_EOF__'
 # Runtime directories for r3panel. Install as /etc/tmpfiles.d/r3panel.conf.
 d /run/r3panel       0751 r3panel r3panel-web -
 d /run/r3panel/queue 0700 r3panel r3panel-web -
+d /run/r3panel/cron-submit 1733 root root -
 d /run/php           0755 root root -
 d /run/netns         0755 root root -
 d /var/lib/r3panel-verified 0700 root root -
@@ -1061,7 +1063,7 @@ Description=Watch tenant crontab wrapper submissions
 Documentation=https://github.com/padidnet/r3panel
 
 [Path]
-PathExistsGlob=/run/r3panel/*/cron-submit/crontab
+PathExistsGlob=/run/r3panel/cron-submit/*.crontab
 Unit=r3panel-helper.service
 
 [Install]
@@ -1073,7 +1075,7 @@ write_file /usr/local/bin/crontab 0755 root:root <<'__R3PANEL_CRONTAB__'
 # Restricted crontab-compatible client for r3panel hosting users.
 #
 # Tenant submissions are written to the root-helper-managed run spool
-# (<run>/<user>/cron-submit/crontab); the helper validates and imports them
+# (<run>/cron-submit/<user>.crontab); the helper validates and imports them
 # into SQLite so jobs run through the user's systemd slice dispatcher. System
 # crontabs under /var/spool/cron are never used for hosting users.
 set -u
@@ -1123,7 +1125,8 @@ if [ -n "$file" ] && [ "$action" = list ]; then
     echo "crontab: cannot combine -l with a file" >&2
     exit 2
 fi
-submit_dir="$run_dir/$user/cron-submit"
+submit_dir="$run_dir/cron-submit"
+submit_file="$submit_dir/$user.crontab"
 current="$run_dir/$user/cron/current"
 result="$run_dir/$user/cron/result"
 if [ "$action" = list ]; then
@@ -1134,24 +1137,24 @@ if [ "$action" = list ]; then
     echo "no crontab for $user" >&2
     exit 1
 fi
-if [ ! -d "$submit_dir" ]; then
+if [ ! -d "$submit_dir" ] || [ ! -w "$submit_dir" ]; then
     echo "crontab: cron is disabled for $user" >&2
     exit 1
 fi
 submit() {
-    tmp=$(mktemp "$submit_dir/.crontab.XXXXXX" 2>/dev/null) || {
+    tmp=$(mktemp "$submit_dir/.crontab-$user.XXXXXX" 2>/dev/null) || {
         echo "crontab: cannot create submission" >&2
         exit 1
     }
     chmod 600 "$tmp" || { rm -f "$tmp"; exit 1; }
     cat > "$tmp" || { rm -f "$tmp"; exit 1; }
-    mv -f "$tmp" "$submit_dir/crontab" || { rm -f "$tmp"; exit 1; }
+    mv -f "$tmp" "$submit_file" || { rm -f "$tmp"; exit 1; }
     attempts=0
-    while [ -e "$submit_dir/crontab" ] && [ "$attempts" -lt 300 ]; do
+    while [ -e "$submit_file" ] && [ "$attempts" -lt 300 ]; do
         sleep 0.1 2>/dev/null || sleep 1
         attempts=$((attempts + 1))
     done
-    if [ -e "$submit_dir/crontab" ]; then
+    if [ -e "$submit_file" ]; then
         echo "crontab: helper did not process the request in time" >&2
         exit 1
     fi

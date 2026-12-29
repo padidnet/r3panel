@@ -213,12 +213,15 @@ warning; nothing from `.htaccess` is copied into nginx as raw directives. Edit
 
 `/usr/local/bin/crontab` is a restricted r3panel wrapper, not the system cron
 spool client. `crontab FILE`, `crontab -`, `crontab -e`, `crontab -l`, and
-`crontab -r` write to `<run_dir>/<user>/cron-submit/crontab` (atomic tenant-owned
-spool) and wait for the helper. `r3panel-cron.path` triggers the helper, which
-validates the file (owned by the user, 64 KiB max, five-field entries only,
-`@special` rejected), replaces the user's SQLite cron jobs, publishes the current
-list/result under `<run_dir>/<user>/cron/`, and regenerates the root-owned
-`/etc/cron.d/r3panel` dispatcher. Jobs still run through `systemd-run` in the
+`crontab -r` write `<run_dir>/cron-submit/<user>.crontab` in a root-owned
+sticky `1733` spool directory and wait for the helper. `r3panel-cron.path`
+watches `cron-submit/*.crontab` (fixed parent directory, so nested paths cannot
+miss inotify triggers) and wakes the helper, which validates the file owner,
+size (64 KiB max), five-field entries only, rejects `@special`, replaces the
+user's SQLite cron jobs, publishes the current list/result under
+`<run_dir>/<user>/cron/`, and regenerates the root-owned `/etc/cron.d/r3panel`
+dispatcher. Requests arriving while a helper pass is running are drained in
+follow-up helper passes. Jobs still run through `systemd-run` in the
 user's slice with timeout/memory limits. `/var/spool/cron/crontabs` remains
 unused for tenants.
 

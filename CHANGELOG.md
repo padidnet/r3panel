@@ -26,9 +26,9 @@
 - Managed `.htaccess` rewrite subset (safe front controller, RewriteBase,
   HTTPS redirect, Options -Indexes, ErrorDocument 404) rendered into
   `generated/rewrites.map`; unsupported directives are ignored/reported.
-- Restricted tenant `crontab` wrapper + per-user root-managed run spool synced
-  through `r3panel-helper` into SQLite cron jobs (no `/var/spool/cron` for
-  tenants), with a `r3panel-cron.path` wakeup unit, `crontab -l/-r/-e` support,
+- Restricted tenant `crontab` wrapper + root-owned sticky `/run/r3panel/cron-submit`
+  spool synced through `r3panel-helper` into SQLite cron jobs (no `/var/spool/cron`
+  for tenants), with a `r3panel-cron.path` wakeup unit, `crontab -l/-r/-e` support,
   and `php_shell_exec` config key for trusted bot installers.
 - Real PHP inventory: `php.rs` detects actually enabled modules from host
   `/etc/php/<ver>/{fpm,cli}/conf.d`, per-domain extension validation rejects
