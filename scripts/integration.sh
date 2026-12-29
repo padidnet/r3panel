@@ -958,7 +958,8 @@ test "$(stat -c '%U:%G %a' "/etc/r3panel/tls/domains/$CERT_HASH/cert.pem")" = "r
 test "$(stat -c '%U:%G %a' "/etc/r3panel/tls/domains/$CERT_HASH/key.pem")" = "root:root 600"
 grep -q "server_name $SITE_HOST;" /etc/nginx/r3panel/generated/tls.conf
 wait_for "HTTPS serves site with custom certificate" sh -c '
-  test "$(curl -sS -k --resolve "'"$SITE_HOST"':8444:127.0.0.1" "https://"'"$SITE_HOST"':8444/")" = "db-ok"'
+  host=$1
+  test "$(curl -sS -k --resolve "$host:8444:127.0.0.1" "https://$host:8444/")" = "db-ok"' _ "$SITE_HOST"
 ! runuser -u r3panel -- sqlite3 /var/lib/r3panel/state.db \
     "SELECT ciphertext FROM domain_custom_tls WHERE domain_host = '$SITE_HOST';" | grep -q 'BEGIN CERTIFICATE'
 r3panel --config "$CONFIG" domain tls-custom store "$SITE_HOST" --clear --json >/tmp/tls-clear.json
