@@ -2026,6 +2026,13 @@ The updater is a control-plane updater, not a reinstaller. If a release
 changes nginx directives (for example the first WebUI deployment on a host
 installed from a pre-WebUI release), systemd units (including helper sandbox
 paths), package requirements or host layout, run that release's
-`scripts/install.sh` from the release package during a maintenance window; it
-preserves recognized config keys and creates its own pre-upgrade config backup.
-After the host layout is current, routine releases use `r3panel update <ver>`.
+`scripts/install.sh` from the release package; it preserves recognized config
+keys, creates its own pre-upgrade config backup, keeps existing non-empty
+helper-generated nginx maps (`tenants.map`, `rewrites.map`, `tls.conf`) instead
+of reseeding them, validates `nginx -T` and reloads nginx gracefully. Hosted
+nginx/PHP-FPM/MariaDB/cron/SSHD/Dufs processes and scheduled cron jobs are not
+restarted by the installer re-run; only the panel control-plane units quiesce
+while host files are refreshed. The integration suite continuously probes a
+hosted PHP+MariaDB site during signed update, rollback and an installer re-run
+and fails on any non-matching response or changed hosted-service PID. After the
+host layout is current, routine releases use `r3panel update <ver>`.

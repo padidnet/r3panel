@@ -14,7 +14,7 @@ access to host configuration.
 | nginx | monthly, after staging `nginx -t` | Upgrade package, run `nginx -t`, `systemctl reload nginx`; roll back package + config snapshot if tests fail. `r3panel-helper` regenerates map/TLS includes on its next run. |
 | PHP (`php_versions`) | monthly, or within 7 days of a PHP security release | Upgrade FPM/CLI/extensions, run `php-fpm{version} -t`, reload pools. Follow the upstream supported-version lifecycle; retire EOL versions from `php_versions` and packages. |
 | MariaDB | monthly, plus security releases | Upgrade packages in a window; run `mariadb-check`/test restore before and after; verify tenant `unix_socket` grants and panel database queries. |
-| r3panel | follow releases, at least monthly | Root `r3panel update check` / dashboard update check, then queue the signed update (`r3panel update <version> --confirm` or dashboard). Updates stop only panel/helper units, verify signatures/checksums, back up state and roll back on health failure. |
+| r3panel | follow releases, at least monthly | Root `r3panel update check` / dashboard update check, then queue the signed update (`r3panel update <version> --confirm` or dashboard). Updates stop only panel/helper units, verify signatures/checksums, back up state and roll back on health failure; hosted nginx/PHP-FPM/MariaDB/cron/sshd/Dufs services keep running. Installer re-runs preserve live generated routing/TLS maps and reload nginx gracefully. |
 | ACME client (`lego`) | quarterly and on ACME API changes | Replace `/usr/local/bin/lego` root-owned; verify certificate renewal + `nginx -t`. |
 | Dufs / Adminer theme | with r3panel installer/updater | Installer/updater verifies release digests; do not hand-copy into `/usr/share/r3panel` or `/usr/bin/dufs`. |
 

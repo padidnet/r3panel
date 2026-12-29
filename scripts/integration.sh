@@ -22,12 +22,18 @@ CONFIG=/etc/r3panel/r3panel.conf
 PANEL_HOST=panel.test
 SITE_HOST=shop.test
 SHOP_PASSWORD='shop integration password 123'
+UPDATE_TRAFFIC_PID=
 
 log() { echo "== $*"; }
 # Self-signed HTTPS is used because production cookies are Secure.
 curl() { command curl -k "$@"; }
 on_exit() {
     rc=$?
+    if [ -n "${UPDATE_TRAFFIC_PID:-}" ]; then
+        : > "${UPDATE_TRAFFIC_STOP:-/tmp/update-traffic.stop}" 2>/dev/null || true
+        kill "$UPDATE_TRAFFIC_PID" 2>/dev/null || true
+        wait "$UPDATE_TRAFFIC_PID" 2>/dev/null || true
+    fi
     if [ "$rc" -ne 0 ]; then
         echo "== integration failure diagnostics (exit $rc)" >&2
         journalctl -u r3panel-helper.service -n 120 --no-pager >&2 2>/dev/null || true
@@ -1663,6 +1669,43 @@ update_assert_health() {
         grep -q '"ok":true'
 }
 
+update_traffic_start() {
+    UPDATE_TRAFFIC_STOP=/tmp/update-traffic.stop
+    UPDATE_TRAFFIC_FAIL=/tmp/update-traffic.fail
+    UPDATE_TRAFFIC_OK=/tmp/update-traffic.ok
+    rm -f "$UPDATE_TRAFFIC_STOP" "$UPDATE_TRAFFIC_FAIL" "$UPDATE_TRAFFIC_OK"
+    : > "$UPDATE_TRAFFIC_FAIL"
+    : > "$UPDATE_TRAFFIC_OK"
+    (
+        while [ ! -e "$UPDATE_TRAFFIC_STOP" ]; do
+            body=$(curl -sS --max-time 5 -H "Host: $SITE_HOST" http://127.0.0.1/ 2>/dev/null) || body=fail
+            if [ "$body" = "db-ok" ]; then
+                echo ok >> "$UPDATE_TRAFFIC_OK"
+            else
+                echo "$body" >> "$UPDATE_TRAFFIC_FAIL"
+            fi
+            sleep 0.05
+        done
+    ) &
+    UPDATE_TRAFFIC_PID=$!
+}
+
+update_traffic_stop() {
+    : > "$UPDATE_TRAFFIC_STOP"
+    wait "$UPDATE_TRAFFIC_PID" 2>/dev/null || true
+    UPDATE_TRAFFIC_PID=
+    if [ -s "$UPDATE_TRAFFIC_FAIL" ]; then
+        echo "hosted traffic failed during update:" >&2
+        cat "$UPDATE_TRAFFIC_FAIL" >&2
+        exit 1
+    fi
+    [ -s "$UPDATE_TRAFFIC_OK" ] || {
+        echo "hosted traffic probe made no requests" >&2
+        exit 1
+    }
+    echo "hosted traffic probe passed: $(wc -l < "$UPDATE_TRAFFIC_OK") requests"
+}
+
 update_assert_hosted_unchanged() {
     [ "$(update_unit_pid nginx)" = "$UPDATE_NGINX_PID" ] || {
         echo "update restarted nginx" >&2
@@ -1759,6 +1802,7 @@ grep -q 'refusing downgrade' /tmp/update-downgrade.log
 update_assert_hosted_unchanged
 
 UPDATE_BACKUPS_BEFORE="$(find /var/backups/r3panel/updates -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+update_traffic_start
 if ! "$UPDATE_TOOL" --package "$UPDATE_TEST/success/$UPDATE_PKG_NAME" \
     --trusted-key "$UPDATE_TEST_PUB" >/tmp/update-success.log 2>&1; then
     cat /tmp/update-success.log >&2 || true
@@ -1829,6 +1873,7 @@ grep -q "r3panel rolled back to $UPDATE_REAL_VERSION" /tmp/update-explicit-rollb
 update_assert_health
 update_assert_hosted_unchanged
 [ "$(/usr/local/bin/r3panel version)" = "r3panel $UPDATE_REAL_VERSION" ]
+update_traffic_stop
 
 log "unprivileged CLI queues update job; root helper claims and records it"
 cp -a "$UPDATE_TOOL" /tmp/r3panel-update.real
@@ -1898,6 +1943,41 @@ update_assert_hosted_unchanged
 cp -a /tmp/r3panel-update.real "$UPDATE_TOOL"
 rm -f /tmp/r3panel-update.real /run/r3panel/helper-update-args /run/r3panel/helper-update-status
 rm -rf "$UPDATE_TEST"
+
+log "re-running the installer keeps live routing/TLS state and hosted traffic"
+TENANTS_BEFORE="$(sha256sum /etc/nginx/r3panel/generated/tenants.map | awk '{print $1}')"
+REWRITES_BEFORE="$(sha256sum /etc/nginx/r3panel/generated/rewrites.map | awk '{print $1}')"
+TLS_BEFORE="$(sha256sum /etc/nginx/r3panel/generated/tls.conf | awk '{print $1}')"
+grep -q "$SITE_HOST" /etc/nginx/r3panel/generated/tenants.map
+grep -q 'listen 8444 ssl' /etc/nginx/r3panel/generated/tls.conf
+UPDATE_NGINX_PID="$(update_unit_pid nginx)"
+UPDATE_PHP_PID="$(update_unit_pid php8.2-fpm)"
+UPDATE_MARIADB_PID="$(update_unit_pid mariadb)"
+UPDATE_CRON_PID="$(update_unit_pid cron)"
+UPDATE_SSH_PID="$(update_unit_pid "$UPDATE_SSH_UNIT")"
+UPDATE_DUFS_PID="$(update_unit_pid r3panel-dufs@store.service)"
+update_traffic_start
+if ! "$REPO/scripts/install.sh" --no-packages --bin-dir "$REPO/target/debug" --tls-port 8444 \
+    >/tmp/install-rerun.out 2>/tmp/install-rerun.err; then
+    cat /tmp/install-rerun.out >&2 || true
+    cat /tmp/install-rerun.err >&2 || true
+    exit 1
+fi
+update_traffic_stop
+[ "$(sha256sum /etc/nginx/r3panel/generated/tenants.map | awk '{print $1}')" = "$TENANTS_BEFORE" ] || {
+    echo "installer re-run replaced live tenants.map" >&2
+    exit 1
+}
+[ "$(sha256sum /etc/nginx/r3panel/generated/rewrites.map | awk '{print $1}')" = "$REWRITES_BEFORE" ] || {
+    echo "installer re-run replaced live rewrites.map" >&2
+    exit 1
+}
+[ "$(sha256sum /etc/nginx/r3panel/generated/tls.conf | awk '{print $1}')" = "$TLS_BEFORE" ] || {
+    echo "installer re-run replaced live tls.conf" >&2
+    exit 1
+}
+wait_for "panel healthy after installer re-run" update_assert_health
+update_assert_hosted_unchanged
 
 log "uninstall manifest wizard removes installed assets and optional data"
 if ! "$REPO/scripts/uninstall.sh" --yes --purge-data --remove-hosting >/tmp/uninstall.log 2>&1; then

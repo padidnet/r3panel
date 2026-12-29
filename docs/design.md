@@ -1386,6 +1386,16 @@ accepting HTTPS checksums without a pinned signature, automatic downgrades,
 in-place database migration without an offline backup/preflight, and touching
 nginx/php-fpm/MariaDB/cron/sshd during panel updates.
 
+When a release does require the full installer for host-layout changes, the
+installer treats existing non-empty helper-generated nginx maps (`tenants.map`,
+`rewrites.map`, `tls.conf`) as live state: it keeps them instead of writing the
+empty fresh-install defaults, validates with `nginx -T` and reloads nginx
+gracefully after the panel control-plane units restart. Live hosted-site
+traffic and scheduled cron execution therefore continue through an installer
+re-run as well; the integration test holds a continuous hosted PHP+MariaDB
+probe across update, rollback and installer re-run and asserts zero failed
+responses with unchanged nginx/php-fpm/MariaDB/cron/sshd/Dufs PIDs.
+
 
 ## ADR-062 — Unprivileged update jobs claimed by the privileged helper
 
